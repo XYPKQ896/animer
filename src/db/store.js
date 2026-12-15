@@ -1,0 +1,715 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_SETTINGS = {
+  dandanplayBaseUrl: 'https://api.dandanplay.net',
+  dandanplayAppId: '',
+  dandanplayAppSecret: '',
+  bangumiToken: '',
+  externalPlayerMode: 'proxy', // 'proxy' | 'direct'
+  iinaPath: '',
+  mpvPath: '',
+  skipOpSeconds: 85,
+  autoPlayNext: true,
+  danmakuEnabled: true,
+  danmakuOpacity: 0.85,
+  danmakuFontSize: 22,
+  danmakuSpeed: 1.0,
+  danmakuArea: 0.75,
+  danmakuHideTop: false,
+  danmakuHideBottom: false,
+  danmakuDensity: 1.0,
+  useCdnHlsFallback: true,
+};
+
+let sqliteModule = null;
+try {
+  // Node 22.5+ ships built-in node:sqlite (zero native compilation needed on Apple Silicon!)
+  sqliteModule = await import('node:sqlite');
+} catch {
+  sqliteModule = null;
+}
+
+class SqliteBackend {
+  constructor(dbPath) {
+    const { DatabaseSync } = sqliteModule;
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    this.dbPath = dbPath;
+    this.engine = 'sqlite';
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
+    this.initSchema();
+  }
+
+  initSchema() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS favorites (
+        anime_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        title_cn TEXT DEFAULT '',
+        cover TEXT DEFAULT '',
+        score REAL DEFAULT 0,
+        total_eps INTEGER DEFAULT 0,
+        air_date TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'watching',
+        added_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS watch_history (
+        anime_id TEXT NOT NULL,
+        episode_number REAL NOT NULL,
+        episode_title TEXT DEFAULT '',
+        anime_title TEXT DEFAULT '',
+        anime_title_cn TEXT DEFAULT '',
+        cover TEXT DEFAULT '',
+        source_id TEXT DEFAULT '',
+        source_name TEXT DEFAULT '',
+        route_name TEXT DEFAULT '',
+        stream_url TEXT DEFAULT '',
+        position_sec REAL NOT NULL DEFAULT 0,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (anime_id, episode_number)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_watch_history_updated
+        ON watch_history (updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS source_states (
+        source_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 100,
+        health_status TEXT NOT NULL DEFAULT 'unknown',
+        latency_ms INTEGER,
+        last_checked_at INTEGER,
+        last_error TEXT DEFAULT ''
+      );
+
+      CREATE TABLE IF NOT EXISTS danmaku_bindings (
+        anime_id TEXT NOT NULL,
+        episode_number REAL NOT NULL,
+        dandan_episode_id INTEGER NOT NULL,
+        anime_title TEXT DEFAULT '',
+        episode_title TEXT DEFAULT '',
+        offset_sec REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (anime_id, episode_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS api_cache (
+        cache_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  // ---- Favorites ----
+  listFavorites(status = null) {
+    if (status && status !== 'all') {
+      return this.db
+        .prepare('SELECT * FROM favorites WHERE status = ? ORDER BY updated_at DESC')
+        .all(status);
+    }
+    return this.db.prepare('SELECT * FROM favorites ORDER BY updated_at DESC').all();
+  }
+
+  getFavorite(animeId) {
+    return this.db.prepare('SELECT * FROM favorites WHERE anime_id = ?').get(String(animeId)) || null;
+  }
+
+  upsertFavorite(item) {
+    const now = Date.now();
+    const existing = this.getFavorite(item.anime_id);
+    const addedAt = existing ? existing.added_at : now;
+    this.db
+      .prepare(`
+        INSERT INTO favorites (anime_id, title, title_cn, cover, score, total_eps, air_date, status, added_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id) DO UPDATE SET
+          title = excluded.title,
+          title_cn = excluded.title_cn,
+          cover = excluded.cover,
+          score = excluded.score,
+          total_eps = excluded.total_eps,
+          air_date = excluded.air_date,
+          status = excluded.status,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        String(item.anime_id),
+        String(item.title || ''),
+        String(item.title_cn || ''),
+        String(item.cover || ''),
+        Number(item.score || 0),
+        Number(item.total_eps || 0),
+        String(item.air_date || ''),
+        String(item.status || 'watching'),
+        addedAt,
+        now
+      );
+    return this.getFavorite(item.anime_id);
+  }
+
+  deleteFavorite(animeId) {
+    const res = this.db.prepare('DELETE FROM favorites WHERE anime_id = ?').run(String(animeId));
+    return res.changes > 0;
+  }
+
+  // ---- Watch History & Resume ----
+  listHistory(limit = 50, latestPerAnime = false) {
+    if (latestPerAnime) {
+      return this.db
+        .prepare(`
+          SELECT wh.*
+          FROM watch_history wh
+          INNER JOIN (
+            SELECT anime_id, MAX(updated_at) AS max_updated
+            FROM watch_history
+            GROUP BY anime_id
+          ) latest
+          ON wh.anime_id = latest.anime_id AND wh.updated_at = latest.max_updated
+          ORDER BY wh.updated_at DESC
+          LIMIT ?
+        `)
+        .all(Number(limit));
+    }
+    return this.db
+      .prepare('SELECT * FROM watch_history ORDER BY updated_at DESC LIMIT ?')
+      .all(Number(limit));
+  }
+
+  getAnimeProgress(animeId) {
+    return this.db
+      .prepare('SELECT * FROM watch_history WHERE anime_id = ? ORDER BY episode_number ASC')
+      .all(String(animeId));
+  }
+
+  getEpisodeProgress(animeId, episodeNumber) {
+    return (
+      this.db
+        .prepare('SELECT * FROM watch_history WHERE anime_id = ? AND episode_number = ?')
+        .get(String(animeId), Number(episodeNumber)) || null
+    );
+  }
+
+  upsertProgress(entry) {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO watch_history (
+          anime_id, episode_number, episode_title, anime_title, anime_title_cn, cover,
+          source_id, source_name, route_name, stream_url, position_sec, duration_sec, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id, episode_number) DO UPDATE SET
+          episode_title = CASE WHEN excluded.episode_title != '' THEN excluded.episode_title ELSE watch_history.episode_title END,
+          anime_title = CASE WHEN excluded.anime_title != '' THEN excluded.anime_title ELSE watch_history.anime_title END,
+          anime_title_cn = CASE WHEN excluded.anime_title_cn != '' THEN excluded.anime_title_cn ELSE watch_history.anime_title_cn END,
+          cover = CASE WHEN excluded.cover != '' THEN excluded.cover ELSE watch_history.cover END,
+          source_id = CASE WHEN excluded.source_id != '' THEN excluded.source_id ELSE watch_history.source_id END,
+          source_name = CASE WHEN excluded.source_name != '' THEN excluded.source_name ELSE watch_history.source_name END,
+          route_name = CASE WHEN excluded.route_name != '' THEN excluded.route_name ELSE watch_history.route_name END,
+          stream_url = CASE WHEN excluded.stream_url != '' THEN excluded.stream_url ELSE watch_history.stream_url END,
+          position_sec = excluded.position_sec,
+          duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE watch_history.duration_sec END,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        String(entry.anime_id),
+        Number(entry.episode_number),
+        String(entry.episode_title || ''),
+        String(entry.anime_title || ''),
+        String(entry.anime_title_cn || ''),
+        String(entry.cover || ''),
+        String(entry.source_id || ''),
+        String(entry.source_name || ''),
+        String(entry.route_name || ''),
+        String(entry.stream_url || ''),
+        Math.max(0, Number(entry.position_sec || 0)),
+        Math.max(0, Number(entry.duration_sec || 0)),
+        now
+      );
+    return this.getEpisodeProgress(entry.anime_id, entry.episode_number);
+  }
+
+  deleteHistoryItem(animeId, episodeNumber = null) {
+    if (episodeNumber !== null && episodeNumber !== undefined) {
+      const res = this.db
+        .prepare('DELETE FROM watch_history WHERE anime_id = ? AND episode_number = ?')
+        .run(String(animeId), Number(episodeNumber));
+      return res.changes > 0;
+    }
+    const res = this.db.prepare('DELETE FROM watch_history WHERE anime_id = ?').run(String(animeId));
+    return res.changes > 0;
+  }
+
+  clearHistory() {
+    this.db.exec('DELETE FROM watch_history');
+  }
+
+  // ---- Source States ----
+  listSourceStates() {
+    const rows = this.db.prepare('SELECT * FROM source_states').all();
+    const map = {};
+    for (const row of rows) {
+      map[row.source_id] = {
+        ...row,
+        enabled: Boolean(row.enabled),
+      };
+    }
+    return map;
+  }
+
+  getSourceState(sourceId) {
+    const row = this.db.prepare('SELECT * FROM source_states WHERE source_id = ?').get(String(sourceId));
+    if (!row) return null;
+    return { ...row, enabled: Boolean(row.enabled) };
+  }
+
+  upsertSourceState(sourceId, patch = {}) {
+    const existing = this.getSourceState(sourceId) || {
+      source_id: String(sourceId),
+      enabled: true,
+      priority: 100,
+      health_status: 'unknown',
+      latency_ms: null,
+      last_checked_at: null,
+      last_error: '',
+    };
+    const merged = {
+      source_id: String(sourceId),
+      enabled: patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled ? 1 : 0,
+      priority: patch.priority !== undefined ? Number(patch.priority) : existing.priority,
+      health_status: patch.health_status !== undefined ? String(patch.health_status) : existing.health_status,
+      latency_ms: patch.latency_ms !== undefined ? patch.latency_ms : existing.latency_ms,
+      last_checked_at: patch.last_checked_at !== undefined ? patch.last_checked_at : existing.last_checked_at,
+      last_error: patch.last_error !== undefined ? String(patch.last_error || '') : existing.last_error,
+    };
+    this.db
+      .prepare(`
+        INSERT INTO source_states (source_id, enabled, priority, health_status, latency_ms, last_checked_at, last_error)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET
+          enabled = excluded.enabled,
+          priority = excluded.priority,
+          health_status = excluded.health_status,
+          latency_ms = excluded.latency_ms,
+          last_checked_at = excluded.last_checked_at,
+          last_error = excluded.last_error
+      `)
+      .run(
+        merged.source_id,
+        merged.enabled,
+        merged.priority,
+        merged.health_status,
+        merged.latency_ms,
+        merged.last_checked_at,
+        merged.last_error
+      );
+    return this.getSourceState(sourceId);
+  }
+
+  deleteSourceState(sourceId) {
+    this.db.prepare('DELETE FROM source_states WHERE source_id = ?').run(String(sourceId));
+  }
+
+  // ---- Danmaku Bindings ----
+  getDanmakuBinding(animeId, episodeNumber) {
+    return (
+      this.db
+        .prepare('SELECT * FROM danmaku_bindings WHERE anime_id = ? AND episode_number = ?')
+        .get(String(animeId), Number(episodeNumber)) || null
+    );
+  }
+
+  upsertDanmakuBinding(binding) {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO danmaku_bindings (anime_id, episode_number, dandan_episode_id, anime_title, episode_title, offset_sec, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id, episode_number) DO UPDATE SET
+          dandan_episode_id = excluded.dandan_episode_id,
+          anime_title = excluded.anime_title,
+          episode_title = excluded.episode_title,
+          offset_sec = excluded.offset_sec,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        String(binding.anime_id),
+        Number(binding.episode_number),
+        Number(binding.dandan_episode_id),
+        String(binding.anime_title || ''),
+        String(binding.episode_title || ''),
+        Number(binding.offset_sec || 0),
+        now
+      );
+    return this.getDanmakuBinding(binding.anime_id, binding.episode_number);
+  }
+
+  // ---- API Cache ----
+  getCache(cacheKey) {
+    const row = this.db.prepare('SELECT payload, expires_at FROM api_cache WHERE cache_key = ?').get(String(cacheKey));
+    if (!row) return null;
+    if (row.expires_at < Date.now()) {
+      this.db.prepare('DELETE FROM api_cache WHERE cache_key = ?').run(String(cacheKey));
+      return null;
+    }
+    try {
+      return JSON.parse(row.payload);
+    } catch {
+      return null;
+    }
+  }
+
+  setCache(cacheKey, payload, ttlMs) {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO api_cache (cache_key, payload, expires_at, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+          payload = excluded.payload,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at
+      `)
+      .run(String(cacheKey), JSON.stringify(payload), now + ttlMs, now);
+  }
+
+  clearCache(prefix = '') {
+    if (prefix) {
+      this.db.prepare('DELETE FROM api_cache WHERE cache_key LIKE ?').run(`${prefix}%`);
+    } else {
+      this.db.exec('DELETE FROM api_cache');
+    }
+  }
+
+  // ---- Settings ----
+  getSettings() {
+    const rows = this.db.prepare('SELECT key, value FROM settings').all();
+    const out = { ...DEFAULT_SETTINGS };
+    for (const row of rows) {
+      try {
+        out[row.key] = JSON.parse(row.value);
+      } catch {
+        out[row.key] = row.value;
+      }
+    }
+    return out;
+  }
+
+  updateSettings(patch = {}) {
+    const now = Date.now();
+    const stmt = this.db.prepare(`
+      INSERT INTO settings (key, value, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = excluded.updated_at
+    `);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) continue;
+      stmt.run(String(k), JSON.stringify(v), now);
+    }
+    return this.getSettings();
+  }
+
+  // ---- Export / Import ----
+  exportAll() {
+    return {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      favorites: this.listFavorites(),
+      watch_history: this.db.prepare('SELECT * FROM watch_history ORDER BY updated_at DESC').all(),
+      source_states: this.db.prepare('SELECT * FROM source_states').all(),
+      danmaku_bindings: this.db.prepare('SELECT * FROM danmaku_bindings').all(),
+      settings: this.getSettings(),
+    };
+  }
+
+  importAll(bundle) {
+    if (!bundle || typeof bundle !== 'object') {
+      throw new Error('Invalid backup bundle');
+    }
+    if (Array.isArray(bundle.favorites)) {
+      for (const fav of bundle.favorites) {
+        if (fav?.anime_id) this.upsertFavorite(fav);
+      }
+    }
+    if (Array.isArray(bundle.watch_history)) {
+      for (const item of bundle.watch_history) {
+        if (item?.anime_id && item?.episode_number !== undefined) this.upsertProgress(item);
+      }
+    }
+    if (Array.isArray(bundle.source_states)) {
+      for (const st of bundle.source_states) {
+        if (st?.source_id) this.upsertSourceState(st.source_id, st);
+      }
+    }
+    if (Array.isArray(bundle.danmaku_bindings)) {
+      for (const b of bundle.danmaku_bindings) {
+        if (b?.anime_id && b?.episode_number !== undefined && b?.dandan_episode_id) {
+          this.upsertDanmakuBinding(b);
+        }
+      }
+    }
+    if (bundle.settings && typeof bundle.settings === 'object') {
+      this.updateSettings(bundle.settings);
+    }
+  }
+
+  close() {
+    this.db.close();
+  }
+}
+
+/**
+ * Fallback atomic JSON-file store for older Node (<22.5) environments without node:sqlite.
+ */
+class JsonFallbackBackend {
+  constructor(jsonPath) {
+    this.dbPath = jsonPath;
+    this.engine = 'json-fallback';
+    fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
+    this.state = {
+      favorites: {},
+      watch_history: {},
+      source_states: {},
+      danmaku_bindings: {},
+      api_cache: {},
+      settings: {},
+    };
+    if (fs.existsSync(jsonPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+        this.state = { ...this.state, ...parsed };
+      } catch {
+        // start clean if corrupted
+      }
+    }
+  }
+
+  persist() {
+    const tmp = `${this.dbPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+    fs.renameSync(tmp, this.dbPath);
+  }
+
+  listFavorites(status = null) {
+    let arr = Object.values(this.state.favorites);
+    if (status && status !== 'all') arr = arr.filter((x) => x.status === status);
+    return arr.sort((a, b) => b.updated_at - a.updated_at);
+  }
+
+  getFavorite(animeId) {
+    return this.state.favorites[String(animeId)] || null;
+  }
+
+  upsertFavorite(item) {
+    const id = String(item.anime_id);
+    const now = Date.now();
+    const prev = this.state.favorites[id];
+    this.state.favorites[id] = {
+      anime_id: id,
+      title: String(item.title || ''),
+      title_cn: String(item.title_cn || ''),
+      cover: String(item.cover || ''),
+      score: Number(item.score || 0),
+      total_eps: Number(item.total_eps || 0),
+      air_date: String(item.air_date || ''),
+      status: String(item.status || 'watching'),
+      added_at: prev ? prev.added_at : now,
+      updated_at: now,
+    };
+    this.persist();
+    return this.state.favorites[id];
+  }
+
+  deleteFavorite(animeId) {
+    const id = String(animeId);
+    if (!this.state.favorites[id]) return false;
+    delete this.state.favorites[id];
+    this.persist();
+    return true;
+  }
+
+  listHistory(limit = 50, latestPerAnime = false) {
+    const all = Object.values(this.state.watch_history).sort((a, b) => b.updated_at - a.updated_at);
+    if (!latestPerAnime) return all.slice(0, limit);
+    const seen = new Set();
+    const out = [];
+    for (const row of all) {
+      if (!seen.has(row.anime_id)) {
+        seen.add(row.anime_id);
+        out.push(row);
+      }
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  getAnimeProgress(animeId) {
+    return Object.values(this.state.watch_history)
+      .filter((x) => x.anime_id === String(animeId))
+      .sort((a, b) => a.episode_number - b.episode_number);
+  }
+
+  getEpisodeProgress(animeId, episodeNumber) {
+    return this.state.watch_history[`${animeId}::${Number(episodeNumber)}`] || null;
+  }
+
+  upsertProgress(entry) {
+    const key = `${entry.anime_id}::${Number(entry.episode_number)}`;
+    const prev = this.state.watch_history[key] || {};
+    this.state.watch_history[key] = {
+      anime_id: String(entry.anime_id),
+      episode_number: Number(entry.episode_number),
+      episode_title: String(entry.episode_title || prev.episode_title || ''),
+      anime_title: String(entry.anime_title || prev.anime_title || ''),
+      anime_title_cn: String(entry.anime_title_cn || prev.anime_title_cn || ''),
+      cover: String(entry.cover || prev.cover || ''),
+      source_id: String(entry.source_id || prev.source_id || ''),
+      source_name: String(entry.source_name || prev.source_name || ''),
+      route_name: String(entry.route_name || prev.route_name || ''),
+      stream_url: String(entry.stream_url || prev.stream_url || ''),
+      position_sec: Math.max(0, Number(entry.position_sec || 0)),
+      duration_sec: Math.max(0, Number(entry.duration_sec || prev.duration_sec || 0)),
+      updated_at: Date.now(),
+    };
+    this.persist();
+    return this.state.watch_history[key];
+  }
+
+  deleteHistoryItem(animeId, episodeNumber = null) {
+    let deleted = false;
+    for (const key of Object.keys(this.state.watch_history)) {
+      const row = this.state.watch_history[key];
+      if (row.anime_id === String(animeId) && (episodeNumber === null || row.episode_number === Number(episodeNumber))) {
+        delete this.state.watch_history[key];
+        deleted = true;
+      }
+    }
+    if (deleted) this.persist();
+    return deleted;
+  }
+
+  clearHistory() {
+    this.state.watch_history = {};
+    this.persist();
+  }
+
+  listSourceStates() {
+    return { ...this.state.source_states };
+  }
+
+  getSourceState(sourceId) {
+    return this.state.source_states[String(sourceId)] || null;
+  }
+
+  upsertSourceState(sourceId, patch = {}) {
+    const id = String(sourceId);
+    const prev = this.state.source_states[id] || {
+      source_id: id,
+      enabled: true,
+      priority: 100,
+      health_status: 'unknown',
+      latency_ms: null,
+      last_checked_at: null,
+      last_error: '',
+    };
+    this.state.source_states[id] = { ...prev, ...patch, source_id: id };
+    this.persist();
+    return this.state.source_states[id];
+  }
+
+  deleteSourceState(sourceId) {
+    delete this.state.source_states[String(sourceId)];
+    this.persist();
+  }
+
+  getDanmakuBinding(animeId, episodeNumber) {
+    return this.state.danmaku_bindings[`${animeId}::${Number(episodeNumber)}`] || null;
+  }
+
+  upsertDanmakuBinding(binding) {
+    const key = `${binding.anime_id}::${Number(binding.episode_number)}`;
+    this.state.danmaku_bindings[key] = { ...binding, updated_at: Date.now() };
+    this.persist();
+    return this.state.danmaku_bindings[key];
+  }
+
+  getCache(cacheKey) {
+    const entry = this.state.api_cache[cacheKey];
+    if (!entry) return null;
+    if (entry.expires_at < Date.now()) {
+      delete this.state.api_cache[cacheKey];
+      return null;
+    }
+    return entry.payload;
+  }
+
+  setCache(cacheKey, payload, ttlMs) {
+    this.state.api_cache[cacheKey] = { payload, expires_at: Date.now() + ttlMs, updated_at: Date.now() };
+    this.persist();
+  }
+
+  clearCache(prefix = '') {
+    if (!prefix) {
+      this.state.api_cache = {};
+    } else {
+      for (const k of Object.keys(this.state.api_cache)) {
+        if (k.startsWith(prefix)) delete this.state.api_cache[k];
+      }
+    }
+    this.persist();
+  }
+
+  getSettings() {
+    return { ...DEFAULT_SETTINGS, ...this.state.settings };
+  }
+
+  updateSettings(patch = {}) {
+    this.state.settings = { ...this.state.settings, ...patch };
+    this.persist();
+    return this.getSettings();
+  }
+
+  exportAll() {
+    return {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      favorites: this.listFavorites(),
+      watch_history: Object.values(this.state.watch_history),
+      source_states: Object.values(this.state.source_states),
+      danmaku_bindings: Object.values(this.state.danmaku_bindings),
+      settings: this.getSettings(),
+    };
+  }
+
+  importAll(bundle) {
+    if (Array.isArray(bundle.favorites)) bundle.favorites.forEach((x) => this.upsertFavorite(x));
+    if (Array.isArray(bundle.watch_history)) bundle.watch_history.forEach((x) => this.upsertProgress(x));
+    if (Array.isArray(bundle.source_states)) bundle.source_states.forEach((x) => this.upsertSourceState(x.source_id, x));
+    if (Array.isArray(bundle.danmaku_bindings)) bundle.danmaku_bindings.forEach((x) => this.upsertDanmakuBinding(x));
+    if (bundle.settings) this.updateSettings(bundle.settings);
+  }
+
+  close() {}
+}
+
+export function createStore(config) {
+  if (sqliteModule && sqliteModule.DatabaseSync) {
+    return new SqliteBackend(config.dbPath);
+  }
+  return new JsonFallbackBackend(config.jsonFallbackPath);
+}

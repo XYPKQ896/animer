@@ -1,0 +1,215 @@
+import { api, escapeHtml, formatTime } from '../api.js';
+import { icon } from '../components/icons.js';
+import { showToast } from '../components/toast.js';
+
+const WEEKDAY_LABELS = [
+  { id: 1, short: '周一', full: '星期一' },
+  { id: 2, short: '周二', full: '星期二' },
+  { id: 3, short: '周三', full: '星期三' },
+  { id: 4, short: '周四', full: '星期四' },
+  { id: 5, short: '周五', full: '星期五' },
+  { id: 6, short: '周六', full: '星期六' },
+  { id: 7, short: '周日', full: '星期日' },
+];
+
+function getTodayWeekdayId() {
+  const day = new Date().getDay();
+  return day === 0 ? 7 : day;
+}
+
+export function renderAnimeCard(item) {
+  const title = item.titleCn || item.title || '未命名番剧';
+  const orig = item.title && item.title !== title ? item.title : item.airDate || '';
+  const cover = item.cover || '/demo-upstream/posters/frieren.svg';
+  const scoreHtml =
+    item.score > 0
+      ? `<span class="poster-score">${icon('star')}${Number(item.score).toFixed(1)}</span>`
+      : '';
+  const epBadge =
+    item.totalEpisodes > 0
+      ? `<span class="poster-badge tabular">${item.totalEpisodes} 话</span>`
+      : '';
+
+  return `
+    <article class="anime-card" data-anime-id="${escapeHtml(item.id)}" tabindex="0" role="button">
+      <div class="anime-poster-wrap">
+        <img class="anime-poster" src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" />
+        ${scoreHtml}
+        ${epBadge}
+      </div>
+      <div class="anime-card-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+      <div class="anime-card-sub" title="${escapeHtml(orig)}">${escapeHtml(orig)}</div>
+    </article>
+  `;
+}
+
+export async function renderScheduleView(container, app) {
+  const todayId = getTodayWeekdayId();
+  let selectedDay = app.state.selectedWeekday || todayId;
+
+  container.innerHTML = `
+    <div class="page-container">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">今日放送</h1>
+          <p class="page-subtitle">元数据来自 Bangumi 公开番剧库，播放源与元数据完全解耦</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div class="segmented" id="weekday-segmented">
+            ${WEEKDAY_LABELS.map(
+              (w) => `
+              <button class="segmented-btn ${w.id === selectedDay ? 'active' : ''}" data-day="${w.id}">
+                ${w.short}${w.id === todayId ? '<span class="today-mark" title="今天"></span>' : ''}
+              </button>`
+            ).join('')}
+          </div>
+          <button class="btn btn-sm" id="schedule-refresh-btn" title="刷新放送表">
+            ${icon('refresh')} 刷新
+          </button>
+        </div>
+      </div>
+
+      <div id="schedule-banner-slot"></div>
+      <div id="continue-watching-slot"></div>
+
+      <section class="section-block">
+        <div class="section-header">
+          <h2 class="section-title" id="schedule-day-heading">${WEEKDAY_LABELS.find((w) => w.id === selectedDay)?.full || '今日'}新番</h2>
+          <span style="font-size:12.5px;color:var(--text-tertiary)" id="schedule-count-label"></span>
+        </div>
+        <div id="schedule-grid-slot">
+          <div class="skeleton-grid">${Array.from({ length: 8 }).map(() => '<div class="skeleton-card"></div>').join('')}</div>
+        </div>
+      </section>
+    </div>
+  `;
+
+  let calendarData = null;
+
+  async function loadContinueWatching() {
+    const slot = container.querySelector('#continue-watching-slot');
+    if (!slot) return;
+    try {
+      const { items } = await api.listHistory(4, true);
+      if (!items || items.length === 0) {
+        slot.innerHTML = '';
+        return;
+      }
+      slot.innerHTML = `
+        <section class="section-block">
+          <div class="section-header">
+            <h2 class="section-title">继续观看</h2>
+            <button class="btn btn-ghost btn-sm" id="goto-history-btn">全部历史</button>
+          </div>
+          <div class="continue-strip">
+            ${items
+              .map((h) => {
+                const pct = h.duration_sec > 0 ? Math.min(100, Math.round((h.position_sec / h.duration_sec) * 100)) : 0;
+                const displayTitle = h.anime_title_cn || h.anime_title || `番剧 #${h.anime_id}`;
+                return `
+                  <div class="continue-card" data-resume-anime="${escapeHtml(h.anime_id)}" data-resume-ep="${h.episode_number}" data-resume-source="${escapeHtml(h.source_id || '')}" data-resume-route="${escapeHtml(h.route_name || '')}">
+                    <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                    <div class="continue-meta">
+                      <div class="continue-title">${escapeHtml(displayTitle)}</div>
+                      <div class="continue-sub tabular">第 ${h.episode_number} 话 · ${formatTime(h.position_sec)}${h.duration_sec > 0 ? ' / ' + formatTime(h.duration_sec) : ''}</div>
+                      <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+      `;
+
+      slot.querySelector('#goto-history-btn')?.addEventListener('click', () => {
+        app.navigate('library', { tab: 'history' });
+      });
+
+      slot.querySelectorAll('.continue-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          const id = card.getAttribute('data-resume-anime');
+          const ep = Number(card.getAttribute('data-resume-ep') || 1);
+          const sourceId = card.getAttribute('data-resume-source') || '';
+          const routeName = card.getAttribute('data-resume-route') || '';
+          app.navigate('player', { id, ep, sourceId, routeName });
+        });
+      });
+    } catch {
+      slot.innerHTML = '';
+    }
+  }
+
+  function renderSelectedDay() {
+    if (!calendarData) return;
+    const gridSlot = container.querySelector('#schedule-grid-slot');
+    const heading = container.querySelector('#schedule-day-heading');
+    const countLabel = container.querySelector('#schedule-count-label');
+    const dayObj = (calendarData.days || []).find((d) => Number(d.weekday?.id) === Number(selectedDay));
+    const items = dayObj?.items || [];
+
+    const wd = WEEKDAY_LABELS.find((w) => w.id === selectedDay);
+    if (heading) heading.textContent = `${wd?.full || ''}放送`;
+    if (countLabel) countLabel.textContent = `共 ${items.length} 部`;
+
+    if (items.length === 0) {
+      gridSlot.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-state-title">当日暂无放送条目</div>
+          <div>可以切换其他星期，或按 ⌘K 搜索任意番剧</div>
+        </div>
+      `;
+      return;
+    }
+
+    gridSlot.innerHTML = `<div class="anime-grid">${items.map(renderAnimeCard).join('')}</div>`;
+    gridSlot.querySelectorAll('.anime-card').forEach((card) => {
+      const open = () => app.navigate('detail', { id: card.getAttribute('data-anime-id') });
+      card.addEventListener('click', open);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          open();
+        }
+      });
+    });
+  }
+
+  async function loadCalendar(forceRefresh = false) {
+    const bannerSlot = container.querySelector('#schedule-banner-slot');
+    try {
+      calendarData = await api.getCalendar(forceRefresh);
+      if (calendarData.offline) {
+        bannerSlot.innerHTML = `
+          <div class="banner">
+            <span>当前无法直连 Bangumi API（${escapeHtml(calendarData.error || '离线模式')}），已切换至内置示例目录以便体验完整流程。</span>
+            <button class="btn btn-sm" id="retry-bangumi-btn">重试联网</button>
+          </div>
+        `;
+        bannerSlot.querySelector('#retry-bangumi-btn')?.addEventListener('click', () => loadCalendar(true));
+      } else {
+        bannerSlot.innerHTML = '';
+      }
+      renderSelectedDay();
+    } catch (err) {
+      bannerSlot.innerHTML = `<div class="banner">放送表加载失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  container.querySelectorAll('#weekday-segmented .segmented-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedDay = Number(btn.getAttribute('data-day'));
+      app.state.selectedWeekday = selectedDay;
+      container.querySelectorAll('#weekday-segmented .segmented-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderSelectedDay();
+    });
+  });
+
+  container.querySelector('#schedule-refresh-btn')?.addEventListener('click', async () => {
+    showToast('正在刷新 Bangumi 放送表…');
+    await loadCalendar(true);
+  });
+
+  await Promise.all([loadContinueWatching(), loadCalendar(false)]);
+}

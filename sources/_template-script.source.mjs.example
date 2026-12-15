@@ -1,0 +1,81 @@
+/**
+ * 自定义 JS 动漫源插件模板
+ * 复制此文件到 sources/ 或 ~/Library/Application Support/Animer/sources/，
+ * 重命名为 <your-name>.source.mjs 并在「动漫源」页面点击「重新加载」即可生效。
+ */
+
+export const manifest = {
+  id: 'my-custom-js-source',
+  name: '示例 JS 脚本源',
+  version: '1.0.0',
+  type: 'script',
+  baseUrl: 'https://example-anime-site.com',
+  priority: 15,
+  enabled: true,
+  description: '使用原生 ESM JavaScript 编写的自定义动漫源，支持任意动态签名、加密还原与多线路解析。',
+  headers: {
+    Referer: 'https://example-anime-site.com/',
+  },
+};
+
+/**
+ * 按关键词搜索番剧
+ * @param {string} keyword
+ * @param {object} ctx - { fetch, baseUrl, headers, extractEpisodeNumber }
+ */
+export async function search(keyword, ctx) {
+  const resp = await ctx.fetch(`${manifest.baseUrl}/api/search?q=${encodeURIComponent(keyword)}`);
+  const data = await resp.json();
+  return (data.items || []).map((item) => ({
+    id: String(item.id),
+    title: item.title,
+    cover: item.cover || '',
+    remarks: item.status || '',
+  }));
+}
+
+/**
+ * 获取多线路及分集列表
+ */
+export async function getDetail(sourceAnimeId, ctx) {
+  const resp = await ctx.fetch(`${manifest.baseUrl}/api/anime/${encodeURIComponent(sourceAnimeId)}`);
+  const data = await resp.json();
+  return {
+    id: sourceAnimeId,
+    title: data.title,
+    routes: (data.routes || []).map((r) => ({
+      name: r.name,
+      episodes: (r.episodes || []).map((ep, idx) => ({
+        number: ctx.extractEpisodeNumber(ep.title, idx + 1),
+        title: ep.title,
+        url: ep.playUrl,
+      })),
+    })),
+  };
+}
+
+/**
+ * 解析单集真实视频流地址（直链 MP4 或 .m3u8）及防盗链请求头
+ */
+export async function resolveStream(episodeUrl, ctx) {
+  return {
+    url: episodeUrl,
+    type: episodeUrl.includes('.m3u8') ? 'hls' : 'mp4',
+    headers: {
+      Referer: `${manifest.baseUrl}/`,
+    },
+  };
+}
+
+/**
+ * 可选：自定义源可用性检测
+ */
+export async function healthCheck(ctx) {
+  const start = Date.now();
+  const resp = await ctx.fetch(manifest.baseUrl, { method: 'HEAD' }, 5000);
+  return {
+    ok: resp.ok,
+    latencyMs: Date.now() - start,
+    message: resp.ok ? '源站正常' : `HTTP ${resp.status}`,
+  };
+}

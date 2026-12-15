@@ -1,0 +1,199 @@
+import { api } from './api.js';
+import { hydrateIcons } from './components/icons.js';
+import { closeModal, openQuickSearchModal, openShortcutsModal } from './components/modals.js';
+import { renderDetailView } from './views/detailView.js';
+import { renderLibraryView } from './views/libraryView.js';
+import { renderPlayerView } from './views/playerView.js';
+import { renderScheduleView } from './views/scheduleView.js';
+import { renderSearchView } from './views/searchView.js';
+import { renderSettingsView } from './views/settingsView.js';
+import { renderSourcesView } from './views/sourcesView.js';
+
+const ROUTE_TITLES = {
+  schedule: '今日放送',
+  search: '搜索发现',
+  library: '我的追番',
+  sources: '动漫源管理',
+  settings: '设置',
+  detail: '番剧详情',
+  player: '播放器',
+};
+
+const app = {
+  state: {
+    route: 'schedule',
+    params: {},
+    historyStack: [],
+    selectedWeekday: null,
+    lastSearchQuery: '',
+    activePlaySession: null,
+  },
+  currentTeardown: null,
+
+  setTopbarTitle(title) {
+    const el = document.getElementById('topbar-title');
+    if (el) el.textContent = title;
+  },
+
+  updateSourcesCountBadge(count) {
+    const badge = document.getElementById('nav-sources-count');
+    if (badge) badge.textContent = String(count);
+  },
+
+  async navigate(route, params = {}, { pushHistory = true } = {}) {
+    if (typeof this.currentTeardown === 'function') {
+      try {
+        this.currentTeardown();
+      } catch {
+        // ignore teardown errors
+      }
+      this.currentTeardown = null;
+    }
+
+    if (pushHistory && this.state.route && (this.state.route !== route || JSON.stringify(this.state.params) !== JSON.stringify(params))) {
+      this.state.historyStack.push({ route: this.state.route, params: this.state.params });
+      if (this.state.historyStack.length > 30) this.state.historyStack.shift();
+    }
+
+    this.state.route = route;
+    this.state.params = params;
+
+    // Update URL hash for reloadability
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    }
+    const nextHash = `#/${route}${qs.toString() ? `?${qs.toString()}` : ''}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+
+    // Highlight sidebar item
+    const activeNavRoute = route === 'detail' || route === 'player' ? '' : route;
+    document.querySelectorAll('.sidebar-nav .nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-route') === activeNavRoute);
+    });
+
+    // Show back button on sub-views
+    const backBtn = document.getElementById('topbar-back-btn');
+    if (backBtn) {
+      const showBack = route === 'detail' || route === 'player' || this.state.historyStack.length > 0;
+      backBtn.classList.toggle('hidden', !showBack);
+    }
+
+    this.setTopbarTitle(ROUTE_TITLES[route] || 'Animer');
+
+    const viewport = document.getElementById('viewport');
+    viewport.scrollTop = 0;
+
+    let teardown = null;
+    if (route === 'schedule') {
+      await renderScheduleView(viewport, this, params);
+    } else if (route === 'search') {
+      await renderSearchView(viewport, this, params);
+    } else if (route === 'library') {
+      await renderLibraryView(viewport, this, params);
+    } else if (route === 'sources') {
+      await renderSourcesView(viewport, this, params);
+    } else if (route === 'settings') {
+      await renderSettingsView(viewport, this, params);
+    } else if (route === 'detail') {
+      await renderDetailView(viewport, this, params);
+    } else if (route === 'player') {
+      teardown = await renderPlayerView(viewport, this, params);
+    } else {
+      await renderScheduleView(viewport, this, params);
+    }
+
+    this.currentTeardown = typeof teardown === 'function' ? teardown : null;
+  },
+
+  goBack() {
+    if (this.state.historyStack.length > 0) {
+      const prev = this.state.historyStack.pop();
+      this.navigate(prev.route, prev.params, { pushHistory: false });
+      return;
+    }
+    if (this.state.route === 'player' && this.state.params?.id) {
+      this.navigate('detail', { id: this.state.params.id }, { pushHistory: false });
+      return;
+    }
+    this.navigate('schedule', {}, { pushHistory: false });
+  },
+};
+
+function parseInitialHash() {
+  const hash = window.location.hash || '#/schedule';
+  const clean = hash.replace(/^#\/?/, '');
+  const [routePart, queryPart] = clean.split('?');
+  const route = routePart || 'schedule';
+  const params = {};
+  if (queryPart) {
+    const sp = new URLSearchParams(queryPart);
+    for (const [k, v] of sp.entries()) params[k] = v;
+  }
+  return { route, params };
+}
+
+async function bootstrap() {
+  hydrateIcons(document);
+
+  // Detect native macOS WKWebView shell for seamless traffic light inset spacing
+  if (window.__ANIMER_NATIVE_MACOS__ || navigator.userAgent.includes('AnimerMacApp')) {
+    document.documentElement.classList.add('macos-native-window');
+  }
+
+  // Sidebar navigation (top-level sections reset sub-page back stack)
+  document.querySelectorAll('.sidebar-nav .nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      app.state.historyStack = [];
+      app.navigate(btn.getAttribute('data-route'), {}, { pushHistory: false });
+    });
+  });
+
+  document.getElementById('brand-home-btn')?.addEventListener('click', () => {
+    app.state.historyStack = [];
+    app.navigate('schedule', {}, { pushHistory: false });
+  });
+  document.getElementById('topbar-back-btn')?.addEventListener('click', () => app.goBack());
+  document.getElementById('quick-search-trigger')?.addEventListener('click', () =>
+    openQuickSearchModal((r, p) => app.navigate(r, p))
+  );
+  document.getElementById('shortcuts-help-btn')?.addEventListener('click', () => openShortcutsModal());
+
+  // Global macOS shortcuts: Cmd+K / Ctrl+K for quick search, Esc to close modal
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openQuickSearchModal((r, p) => app.navigate(r, p));
+      return;
+    }
+    if (e.key === 'Escape') {
+      const modalRoot = document.getElementById('modal-root');
+      if (modalRoot && !modalRoot.classList.contains('hidden')) {
+        closeModal();
+      }
+    }
+  });
+
+  // Check backend health & populate source count badge
+  try {
+    const health = await api.health();
+    app.updateSourcesCountBadge(health.sourcesCount || 0);
+    const pillText = document.getElementById('server-status-text');
+    if (pillText) {
+      pillText.textContent = `代理就绪 · ${health.storageEngine === 'sqlite' ? 'SQLite' : 'JSON'}`;
+    }
+  } catch {
+    const dot = document.getElementById('server-status-dot');
+    const txt = document.getElementById('server-status-text');
+    if (dot) dot.className = 'status-dot error';
+    if (txt) txt.textContent = '本地服务未连接';
+  }
+
+  // Navigate to initial route
+  const { route, params } = parseInitialHash();
+  await app.navigate(route, params, { pushHistory: false });
+}
+
+bootstrap();

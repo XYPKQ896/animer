@@ -1,0 +1,129 @@
+# Animer
+
+轻量、干净、贴合 macOS（Apple Silicon）桌面审美的本地看番软件。将**番剧元数据**、**插件化动漫源**、**本地防盗链流媒体代理**、**弹幕**与**外置播放器联动**完全解耦，零 `npm install` 依赖即可秒级启动。
+
+## 核心特性
+
+1. **番剧元数据与发现（Bangumi API v0）**
+   - 每日新番放送表（按星期切换，内置缓存）
+   - 关键词搜索（支持 `⌘K` 快速 Spotlight 检索，按相关度 / 热度 / 评分排序）
+   - 番剧详情页（模糊氛围头图、封面、简介、评分/排名、标签、制作信息、官方分集目录）
+   - 封面图片经本地代理加载，并内置离线示例目录兜底
+2. **插件化动漫源系统**
+   - 与 Bangumi 元数据完全解耦，自动按番名检索并匹配多源多线路，支持自定义源搜索词
+   - 同时支持 **声明式 JSON 规则（`.source.json`）**（`maccms` 苹果 CMS API、`html-rule` 正则嗅探、`static` 静态片单）和 **原生 ESM JavaScript 脚本插件（`.source.mjs`）**
+   - 支持热加载、源可用性测速与延迟记录、应用内可视化编辑与搜索调试器
+   - 内置**开箱可用的测试源（`Animer 内置演示源`）**，提供直链 MP4 与模拟防盗链（`Referer 403` + 无 CORS）HLS `.m3u8` 双线路，首次启动即可完整验证所有功能
+3. **本地流媒体代理与内置影院播放器**
+   - 本地流媒体代理自动处理跨域（CORS）、防盗链（自定义 `Referer` / `Origin` / `User-Agent` / `Cookie`）、HTTP `Range` 拖动以及 `.m3u8` 主/子播放列表、`EXT-X-MAP`、`EXT-X-KEY` 与分片地址的递归重写
+   - 3 级播放引擎：macOS Safari / 原生 `Animer.app` WKWebView 下直接启用 Apple Silicon 硬件原生 HLS；Chrome/Firefox 支持 `hls.js` 及内置零依赖 fMP4 MSE 引擎
+   - 支持换源换线路保留当前进度、倍速（`0.5×–2.0×`）、宽屏/全屏、全套键盘快捷键及**精确到秒的断点续播**
+4. **外置播放器联动（IINA / mpv）**
+   - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
+   - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
+5. **独立弹幕支持（弹弹play 开放平台 API v2）**
+   - 完整实现弹弹play 官方 SHA-256 签名鉴权模式（`X-AppId` / `X-Timestamp` / `X-Signature`），支持自定义中继地址
+   - 按番名与集数自动匹配聚合弹幕，支持手动重搜绑定、时间轴偏移、导入本地 B站/弹弹 XML 弹幕
+   - 高帧率 Retina Canvas 弹幕引擎，支持开关、不透明度、字号、速度、显示区域与顶部/底部屏蔽调节
+6. **本地数据管理（SQLite）**
+   - 使用 Node.js 22 内置 `node:sqlite`（WAL 模式，免编译原生依赖；旧版本自动降级为原子 JSON 存储）
+   - 本地持久化追番收藏（在看 / 想看 / 看过 / 搁置）、观看历史、各源健康状态、弹幕绑定与全部偏好设置，支持一键导出/导入 JSON 备份
+
+---
+
+## 快速启动（macOS Apple Silicon）
+
+环境要求：**Node.js 22+**（推荐使用 Homebrew 安装：`brew install node`）。无需执行 `npm install`。
+
+### 方式一：构建轻量原生 macOS 桌面应用 `Animer.app`（推荐）
+
+使用系统自带的 `swiftc`（Apple Command Line Tools）编译一个仅 ~2MB 的原生暗色 `WKWebView` 桌面外壳（原生红黄绿交通灯、Apple Silicon 硬件 HLS 解码、退出自动关闭本地服务）：
+
+```bash
+npm run build:macos
+open dist/Animer.app
+```
+
+也可以将 `dist/Animer.app` 直接拖入 `/Applications` 目录像普通 macOS 应用一样启动。
+
+### 方式二：双击启动器
+
+直接双击项目根目录的 `Animer.command`，自动启动本地代理服务并在 Safari（支持硬件 HLS）中打开界面。
+
+### 方式三：终端启动
+
+```bash
+npm start
+# 启动后访问 http://127.0.0.1:4820
+```
+
+> 可选：若主要在 Chrome 中使用且需离线播放 MPEG-TS 格式 `.m3u8`，可运行一次 `bash scripts/fetch-hls-vendor.sh` 将 `hls.min.js` 缓存至本地 `public/vendor/`。
+
+---
+
+## 扩展外部动漫源
+
+所有动漫源插件位于 `sources/`（项目内置目录）和用户数据目录下的 `sources/`（原生 `.app` 模式为 `~/Library/Application Support/Animer/sources`，本地开发模式为 `./data/sources`）。
+
+你可以直接在软件内「**动漫源 → 新建规则 / 插件**」创建并热加载，或复制 `sources/` 中的三个模板文件并去掉 `.example` 后缀：
+
+1. **MacCMS / 苹果 CMS JSON 源（`*.source.json`，`type: "maccms"`）**
+   只需填入 `apiUrl`（如 `https://example.com/api.php/provide/vod/`）与 `headers.Referer`，自动拆分多线路与剧集列表。
+2. **HTML 正则解析源（`*.source.json`，`type: "html-rule"`）**
+   配置搜索页、详情页线路/剧集正则以及播放页流地址提取规则，内置 `player_aaaa` 与 `.m3u8`/`.mp4` 自动嗅探。
+3. **JavaScript 插件源（`*.source.mjs`）**
+   导出 `manifest`、`search(keyword, ctx)`、`getDetail(id, ctx)`、`resolveStream(episodeUrl, ctx)` 与可选 `healthCheck(ctx)`，可应对任意复杂加密与动态接口。
+
+---
+
+## 配置弹弹play 弹幕与外置播放器
+
+- **弹弹play 开放弹幕**：前往 [弹弹play 开放弹幕网络文档](https://doc.dandanplay.com/open/) 申请免费 `AppId` 与 `AppSecret`，填入软件「**设置 → 独立弹幕服务**」保存即可（或通过环境变量 `DANDANPLAY_APP_ID` / `DANDANPLAY_APP_SECRET` 注入）。未配置时对内置测试源自动启用演示弹幕。
+- **外置播放器**：通过 Homebrew 安装后自动识别：
+  ```bash
+  brew install --cask iina
+  brew install mpv
+  ```
+
+---
+
+## 播放器快捷键
+
+| 快捷键 | 功能 | 快捷键 | 功能 |
+| :--- | :--- | :--- | :--- |
+| `Space` / `K` | 播放 / 暂停 | `F` | 全屏切换 |
+| `←` / `→` | 快退 / 快进 5 秒 | `W` / `T` | 宽屏影院模式 |
+| `Shift + ←/→` | 快退 / 快进 30 秒 | `D` | 弹幕开关 |
+| `J` / `L` | 快退 / 快进 10 秒 | `N` / `P` | 下一集 / 上一集 |
+| `S` | 跳过片头（默认 85 秒） | `[` / `]` / `\` | 减速 / 加速 / 重置 1.0× |
+| `↑` / `↓` / `M` | 音量调节 / 静音 | `⌘K` / `?` | 全局搜索 / 快捷键面板 |
+
+---
+
+## 目录结构与测试
+
+```text
+animer/
+├── src/
+│   ├── server.js                 # HTTP 路由、静态服务与生命周期管理
+│   ├── config.js                 # 路径与环境变量解析
+│   ├── db/store.js               # SQLite (node:sqlite WAL) 持久化层
+│   └── services/
+│       ├── bangumi.js            # Bangumi API v0 客户端与缓存
+│       ├── proxy.js              # 本地流媒体代理（CORS/Referer/Range/.m3u8 重写）
+│       ├── sourceManager.js      # 插件引擎（MacCMS / HTML 规则 / ESM 脚本热加载）
+│       ├── danmaku.js            # 弹弹play v2 签名客户端、XML 解析与匹配
+│       ├── externalPlayer.js     # IINA / mpv 探测与调用
+│       └── demoUpstream.js       # 内置测试流（含模拟防盗链 403 上游）
+├── sources/                      # 动漫源插件目录与模板
+├── public/                       # 暗色 macOS 桌面风格前端与 Canvas 弹幕引擎
+├── macos/AnimerApp.swift         # Apple Silicon 原生 WKWebView 桌面壳
+├── scripts/                      # macOS .app 构建与工具脚本
+└── tests/                        # 后端自动化集成测试
+```
+
+运行测试：
+
+```bash
+npm test
+```

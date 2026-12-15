@@ -1,0 +1,16 @@
+{
+  "id": "my-maccms-source",
+  "name": "示例 MacCMS 动漫源",
+  "version": "1.0.0",
+  "type": "maccms",
+  "priority": 20,
+  "enabled": true,
+  "baseUrl": "https://example-vod-site.com",
+  "apiUrl": "https://example-vod-site.com/api.php/provide/vod/",
+  "preferM3u8": true,
+  "description": "复制此文件并去掉 .example 后缀，替换为真实 MacCMS JSON API 地址即可直接接入。",
+  "headers": {
+    "Referer": "https://example-vod-site.com/",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+  }
+}

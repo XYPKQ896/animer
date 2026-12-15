@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Animer — macOS 本地看番</title>
+  <meta name="description" content="轻量、现代的 macOS 本地看番软件：Bangumi 番剧元数据、插件化动漫源、本地防盗链流媒体代理、弹弹play 弹幕与 IINA/mpv 外置播放器联动。" />
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left translucent macOS sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="sidebar-drag-area" data-drag-region>
+        <div class="brand-lockup" id="brand-home-btn" role="button" tabindex="0" aria-label="返回首页">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+              <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" stroke="currentColor" stroke-width="1.8" />
+              <path d="M9.6 8.3L16.2 12L9.6 15.7V8.3Z" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-name">Animer</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-group-label">发现与追番</div>
+        <button class="nav-item active" data-route="schedule" id="nav-schedule">
+          <span class="nav-icon" data-icon="calendar"></span>
+          <span>今日放送</span>
+        </button>
+        <button class="nav-item" data-route="search" id="nav-search">
+          <span class="nav-icon" data-icon="search"></span>
+          <span>搜索发现</span>
+        </button>
+        <button class="nav-item" data-route="library" id="nav-library">
+          <span class="nav-icon" data-icon="bookmark"></span>
+          <span>我的追番</span>
+        </button>
+
+        <div class="nav-group-label">源与系统</div>
+        <button class="nav-item" data-route="sources" id="nav-sources">
+          <span class="nav-icon" data-icon="layers"></span>
+          <span>动漫源</span>
+          <span class="nav-badge" id="nav-sources-count">0</span>
+        </button>
+        <button class="nav-item" data-route="settings" id="nav-settings">
+          <span class="nav-icon" data-icon="settings"></span>
+          <span>设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="server-pill" id="server-status-pill" title="本地代理与数据库状态">
+          <span class="status-dot ok" id="server-status-dot"></span>
+          <span class="server-pill-text" id="server-status-text">本地代理就绪</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main workspace -->
+    <div class="main-column">
+      <header class="topbar" data-drag-region>
+        <div class="topbar-left">
+          <button class="icon-btn hidden" id="topbar-back-btn" title="返回上一页 (Esc)" aria-label="返回">
+            <span data-icon="chevron-left"></span>
+          </button>
+          <div class="topbar-breadcrumb" id="topbar-title">今日放送</div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="quick-search-trigger" id="quick-search-trigger" title="快速搜索番剧 (⌘K)">
+            <span class="qst-icon" data-icon="search"></span>
+            <span class="qst-placeholder">搜索 Bangumi 番剧…</span>
+            <kbd class="kbd-hint">⌘K</kbd>
+          </button>
+          <button class="icon-btn" id="shortcuts-help-btn" title="快捷键说明 (?)" aria-label="快捷键说明">
+            <span data-icon="keyboard"></span>
+          </button>
+        </div>
+      </header>
+
+      <main class="viewport" id="viewport" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Toast & Modal containers -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

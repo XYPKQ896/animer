@@ -1,0 +1,490 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createConfig } from './config.js';
+import { createStore } from './db/store.js';
+import { createBangumiService } from './services/bangumi.js';
+import { createDanmakuService } from './services/danmaku.js';
+import { handleDemoUpstream } from './services/demoUpstream.js';
+import { createExternalPlayerService } from './services/externalPlayer.js';
+import { createProxyService } from './services/proxy.js';
+import { createSourceManager } from './services/sourceManager.js';
+import { parseRequestUrl, readJsonBody, readTextBody, sendError, sendJson, setCorsHeaders } from './utils/http.js';
+
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function serveStaticFile(res, filePath) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    return false;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const content = fs.readFileSync(filePath);
+  res.writeHead(200, {
+    'Content-Type': STATIC_MIME[ext] || 'application/octet-stream',
+    'Content-Length': content.length,
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+  });
+  res.end(content);
+  return true;
+}
+
+export async function createAppServer(overrides = {}) {
+  const config = createConfig(overrides);
+  const store = createStore(config);
+  const proxyService = createProxyService();
+
+  let actualOrigin = `http://${config.host}:${config.port}`;
+  const getServerOrigin = () => actualOrigin;
+
+  const bangumiService = createBangumiService(config, store);
+  const sourceManager = createSourceManager(config, store, proxyService, getServerOrigin);
+  const danmakuService = createDanmakuService(config, store);
+  const externalPlayerService = createExternalPlayerService(store);
+
+  await sourceManager.reload();
+
+  async function routeApi(req, res, urlObj) {
+    const { pathname, searchParams } = urlObj;
+    const method = req.method || 'GET';
+
+    if (method === 'OPTIONS') {
+      setCorsHeaders(res);
+      res.writeHead(204);
+      res.end();
+      return true;
+    }
+
+    // ---- Health & System Info ----
+    if (pathname === '/api/health' && method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        app: config.appName,
+        version: config.version,
+        platform: process.platform,
+        arch: process.arch,
+        storageEngine: store.engine,
+        dataDir: config.dataDir,
+        userSourcesDir: config.userSourcesDir,
+        sourcesCount: sourceManager.listSources().length,
+      });
+      return true;
+    }
+
+    // ---- Local Streaming & Image Proxy ----
+    if (pathname.startsWith('/api/proxy/stream/')) {
+      await proxyService.handleStreamProxy(req, res, urlObj);
+      return true;
+    }
+    if (pathname === '/api/proxy/image' && method === 'GET') {
+      await proxyService.handleImageProxy(req, res, urlObj);
+      return true;
+    }
+    if (pathname === '/api/proxy/register' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const session = proxyService.registerSession({
+        url: body.url,
+        headers: body.headers || {},
+        type: body.type || 'auto',
+      });
+      sendJson(res, 200, {
+        ...session,
+        proxyUrl: `${getServerOrigin()}${session.proxyPath}`,
+      });
+      return true;
+    }
+
+    // ---- Bangumi Metadata ----
+    if (pathname === '/api/bangumi/calendar' && method === 'GET') {
+      const refresh = searchParams.get('refresh') === '1';
+      const data = await bangumiService.getCalendar(refresh);
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/bangumi/search' && method === 'GET') {
+      const q = searchParams.get('q') || '';
+      const sort = searchParams.get('sort') || 'match';
+      const limit = Math.min(50, Math.max(1, Number(searchParams.get('limit') || 24)));
+      const offset = Math.max(0, Number(searchParams.get('offset') || 0));
+      const data = await bangumiService.searchSubjects(q, { sort, limit, offset });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/bangumi/test' && method === 'POST') {
+      const data = await bangumiService.testConnection();
+      sendJson(res, 200, data);
+      return true;
+    }
+    const bgmSubjectMatch = /^\/api\/bangumi\/subject\/([^/]+)$/.exec(pathname);
+    if (bgmSubjectMatch && method === 'GET') {
+      const data = await bangumiService.getSubjectDetail(decodeURIComponent(bgmSubjectMatch[1]));
+      sendJson(res, 200, data);
+      return true;
+    }
+
+    // ---- Plugin Sources ----
+    if (pathname === '/api/sources' && method === 'GET') {
+      sendJson(res, 200, {
+        sources: sourceManager.listSources(),
+        builtinDir: config.builtinSourcesDir,
+        userDir: config.userSourcesDir,
+      });
+      return true;
+    }
+    if (pathname === '/api/sources/reload' && method === 'POST') {
+      const result = await sourceManager.reload();
+      sendJson(res, 200, {
+        ...result,
+        sources: sourceManager.listSources(),
+      });
+      return true;
+    }
+    if (pathname === '/api/sources/health' && method === 'POST') {
+      const results = await sourceManager.checkAllHealth();
+      sendJson(res, 200, { results, sources: sourceManager.listSources() });
+      return true;
+    }
+    if (pathname === '/api/sources/search' && method === 'GET') {
+      const q = searchParams.get('q') || '';
+      const idsParam = searchParams.get('ids');
+      const sourceIds = idsParam ? idsParam.split(',').filter(Boolean) : null;
+      const data = await sourceManager.searchAcrossSources(q, { sourceIds });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/sources/custom' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await sourceManager.saveCustomSource({
+        fileName: body.fileName,
+        content: body.content,
+      });
+      sendJson(res, 200, { ...data, sources: sourceManager.listSources() });
+      return true;
+    }
+    if (pathname === '/api/sources/open-dir' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const target = body.scope === 'builtin' ? config.builtinSourcesDir : config.userSourcesDir;
+      sendJson(res, 200, externalPlayerService.revealDirectory(target));
+      return true;
+    }
+
+    const srcActionMatch = /^\/api\/sources\/([^/]+)(?:\/([^/]+))?$/.exec(pathname);
+    if (srcActionMatch) {
+      const sourceId = decodeURIComponent(srcActionMatch[1]);
+      const action = srcActionMatch[2] || '';
+
+      if (!action && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        if (body.enabled !== undefined) sourceManager.setSourceEnabled(sourceId, body.enabled);
+        if (body.priority !== undefined) sourceManager.setSourcePriority(sourceId, body.priority);
+        sendJson(res, 200, { ok: true, sources: sourceManager.listSources() });
+        return true;
+      }
+      if (!action && method === 'DELETE') {
+        const data = await sourceManager.deleteCustomSource(sourceId);
+        sendJson(res, 200, { ...data, sources: sourceManager.listSources() });
+        return true;
+      }
+      if (action === 'health' && method === 'POST') {
+        const data = await sourceManager.checkHealth(sourceId);
+        sendJson(res, 200, data);
+        return true;
+      }
+      if (action === 'code' && method === 'GET') {
+        const data = sourceManager.readSourceFile(sourceId);
+        sendJson(res, 200, data);
+        return true;
+      }
+      if (action === 'search' && method === 'GET') {
+        const q = searchParams.get('q') || '';
+        const data = await sourceManager.searchSingleSource(sourceId, q);
+        sendJson(res, 200, data);
+        return true;
+      }
+      if (action === 'detail' && method === 'GET') {
+        const itemId = searchParams.get('id') || '';
+        const data = await sourceManager.getSourceDetail(sourceId, itemId);
+        sendJson(res, 200, data);
+        return true;
+      }
+      if (action === 'resolve' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const data = await sourceManager.resolveStream(sourceId, body.episodeUrl);
+        sendJson(res, 200, data);
+        return true;
+      }
+    }
+
+    // ---- Danmaku (Dandanplay Open API v2 + Local XML) ----
+    if (pathname === '/api/danmaku/match' && method === 'GET') {
+      const data = await danmakuService.matchAndLoad({
+        animeId: searchParams.get('animeId') || '',
+        title: searchParams.get('title') || '',
+        titleCn: searchParams.get('titleCn') || '',
+        episodeNumber: Number(searchParams.get('episode') || 1),
+        includeDemoFallback: searchParams.get('demo') !== '0',
+      });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/danmaku/search' && method === 'GET') {
+      const q = searchParams.get('q') || '';
+      const ep = searchParams.get('episode') || '';
+      const data = await danmakuService.searchEpisodes(q, ep);
+      sendJson(res, 200, data);
+      return true;
+    }
+    const dmkCommentMatch = /^\/api\/danmaku\/comments\/(\d+)$/.exec(pathname);
+    if (dmkCommentMatch && method === 'GET') {
+      const data = await danmakuService.getComments(Number(dmkCommentMatch[1]));
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/danmaku/bind' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const saved = store.upsertDanmakuBinding({
+        anime_id: body.animeId,
+        episode_number: body.episodeNumber,
+        dandan_episode_id: body.dandanEpisodeId,
+        anime_title: body.animeTitle || '',
+        episode_title: body.episodeTitle || '',
+        offset_sec: Number(body.offsetSec || 0),
+      });
+      sendJson(res, 200, { ok: true, binding: saved });
+      return true;
+    }
+    if (pathname === '/api/danmaku/parse-xml' && method === 'POST') {
+      const xml = await readTextBody(req);
+      const comments = danmakuService.parseBilibiliXml(xml);
+      sendJson(res, 200, { count: comments.length, comments, source: 'local-xml' });
+      return true;
+    }
+    if (pathname === '/api/danmaku/test' && method === 'POST') {
+      const data = await danmakuService.testConnection();
+      sendJson(res, 200, data);
+      return true;
+    }
+
+    // ---- External Players (IINA / mpv) ----
+    if (pathname === '/api/external-players' && method === 'GET') {
+      sendJson(res, 200, externalPlayerService.detectPlayers());
+      return true;
+    }
+    if (pathname === '/api/external-players/launch' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = externalPlayerService.launch({
+        player: body.player,
+        proxyUrl: body.proxyUrl,
+        rawUrl: body.rawUrl,
+        headers: body.headers || {},
+        title: body.title || 'Animer',
+        startSec: Number(body.startSec || 0),
+        mode: body.mode || null,
+      });
+      sendJson(res, data.ok ? 200 : 200, data);
+      return true;
+    }
+
+    // ---- Local Data: Favorites ----
+    if (pathname === '/api/favorites' && method === 'GET') {
+      const status = searchParams.get('status') || 'all';
+      sendJson(res, 200, { items: store.listFavorites(status) });
+      return true;
+    }
+    if (pathname === '/api/favorites' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.anime_id) {
+        sendError(res, 400, '缺少 anime_id');
+        return true;
+      }
+      const saved = store.upsertFavorite(body);
+      sendJson(res, 200, { item: saved });
+      return true;
+    }
+    const favMatch = /^\/api\/favorites\/([^/]+)$/.exec(pathname);
+    if (favMatch && method === 'DELETE') {
+      const deleted = store.deleteFavorite(decodeURIComponent(favMatch[1]));
+      sendJson(res, 200, { deleted });
+      return true;
+    }
+
+    // ---- Local Data: Watch History & Resume ----
+    if (pathname === '/api/history' && method === 'GET') {
+      const limit = Math.min(200, Math.max(1, Number(searchParams.get('limit') || 60)));
+      const latestPerAnime = searchParams.get('latestPerAnime') === '1';
+      sendJson(res, 200, { items: store.listHistory(limit, latestPerAnime) });
+      return true;
+    }
+    if (pathname === '/api/history' && method === 'DELETE') {
+      store.clearHistory();
+      sendJson(res, 200, { cleared: true });
+      return true;
+    }
+    if (pathname === '/api/history/progress' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.anime_id || body.episode_number === undefined) {
+        sendError(res, 400, '缺少 anime_id 或 episode_number');
+        return true;
+      }
+      const saved = store.upsertProgress(body);
+      sendJson(res, 200, { item: saved });
+      return true;
+    }
+    const histMatch = /^\/api\/history\/([^/]+)$/.exec(pathname);
+    if (histMatch && method === 'GET') {
+      const animeId = decodeURIComponent(histMatch[1]);
+      sendJson(res, 200, { items: store.getAnimeProgress(animeId) });
+      return true;
+    }
+    if (histMatch && method === 'DELETE') {
+      const animeId = decodeURIComponent(histMatch[1]);
+      const ep = searchParams.get('episode');
+      const deleted = store.deleteHistoryItem(animeId, ep !== null ? Number(ep) : null);
+      sendJson(res, 200, { deleted });
+      return true;
+    }
+
+    // ---- Settings, Cache & Backup ----
+    if (pathname === '/api/settings' && method === 'GET') {
+      sendJson(res, 200, {
+        settings: store.getSettings(),
+        dataDir: config.dataDir,
+        dbPath: store.dbPath,
+        storageEngine: store.engine,
+      });
+      return true;
+    }
+    if (pathname === '/api/settings' && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updated = store.updateSettings(body);
+      sendJson(res, 200, { settings: updated });
+      return true;
+    }
+    if (pathname === '/api/cache/clear' && method === 'POST') {
+      const body = await readJsonBody(req);
+      store.clearCache(body.prefix || '');
+      sendJson(res, 200, { cleared: true });
+      return true;
+    }
+    if (pathname === '/api/data/export' && method === 'GET') {
+      sendJson(res, 200, store.exportAll());
+      return true;
+    }
+    if (pathname === '/api/data/import' && method === 'POST') {
+      const body = await readJsonBody(req);
+      store.importAll(body);
+      sendJson(res, 200, { imported: true });
+      return true;
+    }
+
+    return false;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const urlObj = parseRequestUrl(req);
+    const { pathname } = urlObj;
+
+    try {
+      // 1. Built-in demo upstream endpoints (MP4 direct, Referer-403 HLS, fallback SVG posters)
+      if (pathname.startsWith('/demo-upstream/')) {
+        if (handleDemoUpstream(req, res, urlObj, config)) return;
+      }
+
+      // 2. REST API & Local Streaming Proxy
+      if (pathname.startsWith('/api/')) {
+        const handled = await routeApi(req, res, urlObj);
+        if (!handled) {
+          sendError(res, 404, `API endpoint not found: ${pathname}`);
+        }
+        return;
+      }
+
+      // 3. Static frontend files & SPA fallback
+      const relPath = pathname === '/' ? '/index.html' : pathname;
+      const safeRel = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
+      const fullPath = path.join(config.publicDir, safeRel);
+      if (fullPath.startsWith(config.publicDir) && serveStaticFile(res, fullPath)) {
+        return;
+      }
+
+      // SPA fallback
+      const indexFile = path.join(config.publicDir, 'index.html');
+      if (serveStaticFile(res, indexFile)) {
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+    } catch (err) {
+      if (!res.headersSent) {
+        sendError(res, 500, err.message || 'Internal Server Error');
+      }
+    }
+  });
+
+  async function start() {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(config.port, config.host, () => {
+        const addr = server.address();
+        const boundPort = typeof addr === 'object' && addr ? addr.port : config.port;
+        actualOrigin = `http://${config.host}:${boundPort}`;
+        resolve();
+      });
+    });
+    return {
+      origin: actualOrigin,
+      port: server.address().port,
+      host: config.host,
+    };
+  }
+
+  async function stop() {
+    await new Promise((resolve) => server.close(() => resolve()));
+    store.close();
+  }
+
+  return {
+    server,
+    config,
+    store,
+    proxyService,
+    bangumiService,
+    sourceManager,
+    danmakuService,
+    externalPlayerService,
+    start,
+    stop,
+    getOrigin: getServerOrigin,
+  };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  const app = await createAppServer();
+  const info = await app.start();
+  console.log(`\n  Animer local server ready -> ${info.origin}`);
+  console.log(`  Storage (${app.store.engine}): ${app.store.dbPath}`);
+  console.log(`  Loaded sources: ${app.sourceManager.listSources().length}\n`);
+
+  const shutdown = async () => {
+    await app.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

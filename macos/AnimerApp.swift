@@ -1,0 +1,266 @@
+import Cocoa
+import WebKit
+
+final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var serverProcess: Process?
+    private let port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        setupMenuBar()
+        setupWindow()
+        startBackendAndLoad()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let proc = serverProcess, proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+        }
+    }
+
+    private func setupMenuBar() {
+        let mainMenu = NSMenu()
+
+        // App menu
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Animer")
+        appMenu.addItem(withTitle: "关于 Animer", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 Animer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Animer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        // Edit menu (enables Cmd+C/V/X/A in text inputs)
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        // View menu
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "显示")
+        let reloadItem = NSMenuItem(title: "重新加载界面", action: #selector(reloadWebView), keyEquivalent: "r")
+        reloadItem.target = self
+        viewMenu.addItem(reloadItem)
+        viewMenu.addItem(withTitle: "进入全屏幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+
+        // Window menu
+        let winItem = NSMenuItem()
+        let winMenu = NSMenu(title: "窗口")
+        winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winItem.submenu = winMenu
+        mainMenu.addItem(winItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupWindow() {
+        let frame = NSRect(x: 0, y: 0, width: 1320, height: 840)
+        window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Animer"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = NSColor(red: 0.055, green: 0.059, blue: 0.071, alpha: 1.0)
+        window.minSize = NSSize(width: 940, height: 620)
+        window.center()
+        window.setFrameAutosaveName("AnimerMainWindow")
+
+        let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.isElementFullscreenEnabled = true
+        config.applicationNameForUserAgent = "AnimerMacApp/1.0"
+
+        let nativeFlagScript = WKUserScript(
+            source: "window.__ANIMER_NATIVE_MACOS__ = true;",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(nativeFlagScript)
+
+        webView = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+
+        window.contentView?.addSubview(webView)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func findNodeBinary() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var candidates = [
+            ProcessInfo.processInfo.environment["ANIMER_NODE_BIN"] ?? "",
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+            "\(home)/.volta/bin/node",
+            "\(home)/.asdf/shims/node",
+        ]
+        // Also scan nvm versions if present
+        let nvmDir = "\(home)/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmDir) {
+            for v in versions.sorted().reversed() {
+                candidates.append("\(nvmDir)/\(v)/bin/node")
+            }
+        }
+        for path in candidates where !path.isEmpty {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        // Fallback: query user's login zsh PATH (covers fnm, mise, custom brew prefixes, etc.)
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        probe.arguments = ["-lc", "command -v node"]
+        let pipe = Pipe()
+        probe.standardOutput = pipe
+        probe.standardError = FileHandle.nullDevice
+        if (try? probe.run()) != nil {
+            probe.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            if let found = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !found.isEmpty,
+               FileManager.default.isExecutableFile(atPath: found) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func resolveAppDirectory() -> String {
+        if let envDir = ProcessInfo.processInfo.environment["ANIMER_APP_DIR"], !envDir.isEmpty {
+            return envDir
+        }
+        if let resPath = Bundle.main.resourcePath {
+            let bundled = (resPath as NSString).appendingPathComponent("app")
+            if FileManager.default.fileExists(atPath: (bundled as NSString).appendingPathComponent("src/server.js")) {
+                return bundled
+            }
+        }
+        return FileManager.default.currentDirectoryPath
+    }
+
+    private func startBackendAndLoad() {
+        let appDir = resolveAppDirectory()
+        let serverJs = (appDir as NSString).appendingPathComponent("src/server.js")
+
+        guard let nodeBin = findNodeBinary() else {
+            showInlineError("未检测到 Node.js（需要 Node 20/22+）。\n请使用 Homebrew 安装：brew install node")
+            return
+        }
+        guard FileManager.default.fileExists(atPath: serverJs) else {
+            showInlineError("未找到 Animer 服务端入口：\(serverJs)")
+            return
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: nodeBin)
+        proc.arguments = [serverJs]
+        proc.currentDirectoryURL = URL(fileURLWithPath: appDir)
+
+        var env = ProcessInfo.processInfo.environment
+        env["ANIMER_APP_MODE"] = "1"
+        env["ANIMER_PORT"] = String(port)
+        env["ANIMER_HOST"] = "127.0.0.1"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\(env["PATH"] ?? "")"
+        proc.environment = env
+
+        do {
+            try proc.run()
+            serverProcess = proc
+        } catch {
+            showInlineError("启动本地后端服务失败：\(error.localizedDescription)")
+            return
+        }
+
+        pollHealthAndOpen(attemptsLeft: 40)
+    }
+
+    private func pollHealthAndOpen(attemptsLeft: Int) {
+        let healthUrl = URL(string: "http://127.0.0.1:\(port)/api/health")!
+        let task = URLSession.shared.dataTask(with: healthUrl) { [weak self] _, response, _ in
+            guard let self = self else { return }
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                DispatchQueue.main.async {
+                    let appUrl = URL(string: "http://127.0.0.1:\(self.port)/")!
+                    self.webView.load(URLRequest(url: appUrl))
+                }
+                return
+            }
+            if attemptsLeft > 0 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+                    self.pollHealthAndOpen(attemptsLeft: attemptsLeft - 1)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self.showInlineError("等待本地服务响应超时（端口 \(self.port)）。请确认端口未被占用。")
+                }
+            }
+        }
+        task.resume()
+    }
+
+    private func showInlineError(_ message: String) {
+        let escaped = message.replacingOccurrences(of: "\n", with: "<br/>")
+        let html = """
+        <!doctype html><html><body style="background:#0e0f12;color:#f2f4f8;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:24px;text-align:center;">
+        <div><h2 style="margin-bottom:10px">Animer 启动遇到问题</h2><p style="color:#a1a8b5;line-height:1.6">\(escaped)</p></div>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    @objc private func reloadWebView() {
+        webView.reload()
+    }
+
+    // Open external target="_blank" or non-localhost links in default macOS browser
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url,
+           let host = url.host,
+           host != "127.0.0.1" && host != "localhost" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AnimerAppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

@@ -1,0 +1,249 @@
+import { api, escapeHtml, formatRelativeTime } from '../api.js';
+import { icon } from '../components/icons.js';
+import { openSourceEditorModal } from '../components/modals.js';
+import { showToast } from '../components/toast.js';
+
+const TYPE_LABELS = {
+  script: 'JS 脚本插件',
+  maccms: 'MacCMS 规则',
+  'html-rule': 'HTML 正则规则',
+  static: '静态片单',
+};
+
+export async function renderSourcesView(container, app) {
+  container.innerHTML = `
+    <div class="page-container">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">动漫源管理</h1>
+          <p class="page-subtitle">插件化规则系统：将 <code>.source.json</code> 或 <code>.source.mjs</code> 放入源目录即可热加载接入</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" id="btn-check-all-sources">${icon('refresh')} 全部测速</button>
+          <button class="btn btn-sm" id="btn-reload-sources">重新加载</button>
+          <button class="btn btn-sm" id="btn-open-sources-dir">${icon('folder')} 打开插件目录</button>
+          <button class="btn btn-primary btn-sm" id="btn-new-source">${icon('plus')} 新建规则 / 插件</button>
+        </div>
+      </div>
+
+      <div id="sources-dir-info" style="margin-bottom:16px"></div>
+      <div id="sources-list-slot"></div>
+
+      <!-- Inline Source Search Debugger -->
+      <section class="panel-card" style="margin-top:24px">
+        <div class="panel-header">
+          <h2 class="panel-title">源搜索调试器</h2>
+          <span style="font-size:12px;color:var(--text-tertiary)">快速验证新接入规则的搜索匹配与响应耗时</span>
+        </div>
+        <form id="source-debug-form" style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="debug-source-select" class="select" style="min-width:200px"></select>
+          <input type="text" id="debug-keyword-input" class="input" style="flex:1;min-width:200px" value="葬送的芙莉莲" placeholder="输入测试番名…" />
+          <button type="submit" class="btn btn-primary btn-sm">${icon('search')} 测试搜索</button>
+        </form>
+        <div id="source-debug-output" style="margin-top:14px"></div>
+      </section>
+    </div>
+  `;
+
+  let sourcesData = [];
+
+  function renderSourceList() {
+    app.updateSourcesCountBadge(sourcesData.length);
+    const listSlot = container.querySelector('#sources-list-slot');
+    const debugSelect = container.querySelector('#debug-source-select');
+
+    debugSelect.innerHTML = sourcesData
+      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${s.type})</option>`)
+      .join('');
+
+    if (sourcesData.length === 0) {
+      listSlot.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-state-title">尚未加载任何动漫源</div>
+          <div>点击右上角「新建规则 / 插件」创建你的第一个源</div>
+        </div>
+      `;
+      return;
+    }
+
+    listSlot.innerHTML = `
+      <div class="source-list">
+        ${sourcesData
+          .map((src) => {
+            const statusTag =
+              src.healthStatus === 'ok'
+                ? `<span class="tag tag-ok tabular"><span class="status-dot ok"></span>可用${src.latencyMs !== null ? ` · ${src.latencyMs}ms` : ''}</span>`
+                : src.healthStatus === 'error'
+                  ? `<span class="tag tag-err"><span class="status-dot error"></span>异常${src.lastError ? ` · ${escapeHtml(src.lastError)}` : ''}</span>`
+                  : `<span class="tag"><span class="status-dot"></span>未检测</span>`;
+
+            return `
+              <div class="source-row" data-source-id="${escapeHtml(src.id)}">
+                <div>
+                  <div class="source-row-head">
+                    <span class="source-name">${escapeHtml(src.name)}</span>
+                    <span class="tag tag-blue">${TYPE_LABELS[src.type] || src.type}</span>
+                    ${src.builtinDemo ? `<span class="tag tag-gold">开箱测试源</span>` : ''}
+                    ${statusTag}
+                  </div>
+                  ${src.description ? `<div class="source-desc">${escapeHtml(src.description)}</div>` : ''}
+                  <div class="source-meta-line">
+                    <span>ID: ${escapeHtml(src.id)}</span>
+                    <span>文件: ${escapeHtml(src.fileName)}</span>
+                    ${src.lastCheckedAt ? `<span>检测: ${formatRelativeTime(src.lastCheckedAt)}</span>` : ''}
+                  </div>
+                </div>
+
+                <div class="source-actions">
+                  <button class="btn btn-sm" data-act="health" data-id="${escapeHtml(src.id)}">测速</button>
+                  <button class="btn btn-sm" data-act="edit" data-id="${escapeHtml(src.id)}">${src.scope === 'builtin' ? '查看源码' : '编辑'}</button>
+                  ${
+                    src.scope !== 'builtin'
+                      ? `<button class="btn btn-danger btn-sm" data-act="delete" data-id="${escapeHtml(src.id)}">${icon('trash')}</button>`
+                      : ''
+                  }
+                  <label class="switch" title="${src.enabled ? '已启用' : '已禁用'}">
+                    <input type="checkbox" data-act="toggle" data-id="${escapeHtml(src.id)}" ${src.enabled ? 'checked' : ''} />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    listSlot.querySelectorAll('[data-act="toggle"]').forEach((chk) => {
+      chk.addEventListener('change', async () => {
+        const id = chk.getAttribute('data-id');
+        try {
+          const res = await api.updateSource(id, { enabled: chk.checked });
+          sourcesData = res.sources;
+          showToast(chk.checked ? '已启用该动漫源' : '已禁用该动漫源');
+        } catch (err) {
+          showToast(`状态更新失败：${err.message}`);
+          chk.checked = !chk.checked;
+        }
+      });
+    });
+
+    listSlot.querySelectorAll('[data-act="health"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        btn.disabled = true;
+        btn.textContent = '检测中…';
+        try {
+          const res = await api.checkSourceHealth(id);
+          showToast(`${res.ok ? '可用' : '异常'}：${res.message} (${res.latencyMs}ms)`);
+          await loadSources();
+        } catch (err) {
+          showToast(`检测失败：${err.message}`);
+          btn.disabled = false;
+          btn.textContent = '测速';
+        }
+      });
+    });
+
+    listSlot.querySelectorAll('[data-act="edit"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        try {
+          const codeRes = await api.getSourceCode(id);
+          openSourceEditorModal({
+            fileName: codeRes.fileName,
+            content: codeRes.content,
+            readOnly: codeRes.scope === 'builtin',
+            onSaved: () => loadSources(),
+          });
+        } catch (err) {
+          showToast(`读取源码失败：${err.message}`);
+        }
+      });
+    });
+
+    listSlot.querySelectorAll('[data-act="delete"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        try {
+          const res = await api.deleteSource(id);
+          sourcesData = res.sources;
+          showToast(`已删除动漫源 ${id}`);
+          renderSourceList();
+        } catch (err) {
+          showToast(`删除失败：${err.message}`);
+        }
+      });
+    });
+  }
+
+  async function loadSources() {
+    const res = await api.listSources();
+    sourcesData = res.sources || [];
+    container.querySelector('#sources-dir-info').innerHTML = `
+      <div class="banner banner-info" style="margin:0;font-size:12.5px">
+        <span>自定义插件目录：<code class="selectable">${escapeHtml(res.userDir)}</code>（也自动扫描内置模板目录 <code class="selectable">${escapeHtml(res.builtinDir)}</code>）</span>
+      </div>
+    `;
+    renderSourceList();
+  }
+
+  container.querySelector('#btn-check-all-sources').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api.checkAllSourcesHealth();
+      sourcesData = res.sources;
+      renderSourceList();
+      const okCount = (res.results || []).filter((r) => r.ok).length;
+      showToast(`测速完成：${okCount} / ${(res.results || []).length} 个源可用`);
+    } catch (err) {
+      showToast(`测速失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelector('#btn-reload-sources').addEventListener('click', async () => {
+    const res = await api.reloadSources();
+    sourcesData = res.sources || [];
+    renderSourceList();
+    if (res.errors?.length) {
+      showToast(`已加载 ${res.count} 个源，${res.errors.length} 个文件存在语法错误`, { duration: 4500 });
+    } else {
+      showToast(`热加载成功，共 ${res.count} 个动漫源`);
+    }
+  });
+
+  container.querySelector('#btn-open-sources-dir').addEventListener('click', async () => {
+    const res = await api.openSourcesDir('user');
+    if (res.ok) showToast(`已在系统文件管理器中打开：${res.path}`);
+    else showToast(res.path ? `插件目录：${res.path}` : res.message || '无法打开目录');
+  });
+
+  container.querySelector('#btn-new-source').addEventListener('click', () => {
+    openSourceEditorModal({ onSaved: () => loadSources() });
+  });
+
+  container.querySelector('#source-debug-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sourceId = container.querySelector('#debug-source-select').value;
+    const kw = container.querySelector('#debug-keyword-input').value.trim();
+    const out = container.querySelector('#source-debug-output');
+    if (!sourceId || !kw) return;
+    out.innerHTML = `<div style="font-size:12.5px;color:var(--text-secondary)">正在调用源「${escapeHtml(sourceId)}」搜索「${escapeHtml(kw)}」…</div>`;
+    try {
+      const res = await api.searchSingleSource(sourceId, kw);
+      out.innerHTML = `
+        <div style="font-size:12.5px;color:var(--green);margin-bottom:8px" class="tabular">
+          返回 ${res.items.length} 条结果 · 耗时 ${res.latencyMs}ms
+        </div>
+        <pre class="selectable" style="margin:0;padding:12px;border-radius:8px;background:#101216;border:1px solid var(--border-hairline);font-family:var(--font-mono);font-size:12px;max-height:240px;overflow:auto">${escapeHtml(JSON.stringify(res.items.slice(0, 5), null, 2))}</pre>
+      `;
+    } catch (err) {
+      out.innerHTML = `<div class="banner" style="margin:0">搜索失败：${escapeHtml(err.message)}</div>`;
+    }
+  });
+
+  await loadSources();
+}

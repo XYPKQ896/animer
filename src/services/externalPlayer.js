@@ -1,0 +1,192 @@
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+function whichBinary(name) {
+  try {
+    const out = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function firstExisting(candidates = []) {
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+export function createExternalPlayerService(store) {
+  function detectPlayers() {
+    const settings = store.getSettings();
+    const home = os.homedir();
+    const isMac = process.platform === 'darwin';
+
+    const iinaCli = firstExisting([
+      settings.iinaPath,
+      '/Applications/IINA.app/Contents/MacOS/iina-cli',
+      path.join(home, 'Applications/IINA.app/Contents/MacOS/iina-cli'),
+      '/opt/homebrew/bin/iina-cli',
+      '/usr/local/bin/iina-cli',
+      whichBinary('iina-cli'),
+    ]);
+
+    const iinaApp = isMac
+      ? firstExisting(['/Applications/IINA.app', path.join(home, 'Applications/IINA.app')])
+      : null;
+
+    const mpvBin = firstExisting([
+      settings.mpvPath,
+      '/opt/homebrew/bin/mpv',
+      '/usr/local/bin/mpv',
+      '/Applications/mpv.app/Contents/MacOS/mpv',
+      path.join(home, 'Applications/mpv.app/Contents/MacOS/mpv'),
+      whichBinary('mpv'),
+    ]);
+
+    return {
+      platform: process.platform,
+      arch: process.arch,
+      mode: settings.externalPlayerMode || 'proxy',
+      players: {
+        iina: {
+          id: 'iina',
+          name: 'IINA',
+          installed: Boolean(iinaCli || iinaApp),
+          cliPath: iinaCli,
+          appPath: iinaApp,
+          method: iinaCli ? 'cli' : iinaApp ? 'url-scheme' : 'unavailable',
+          installHint: 'brew install --cask iina',
+        },
+        mpv: {
+          id: 'mpv',
+          name: 'mpv',
+          installed: Boolean(mpvBin),
+          cliPath: mpvBin,
+          method: mpvBin ? 'cli' : 'unavailable',
+          installHint: 'brew install mpv',
+        },
+      },
+    };
+  }
+
+  function buildLaunchSpec({ player, proxyUrl, rawUrl, headers = {}, title = '', startSec = 0, mode = null }) {
+    const detected = detectPlayers();
+    const useMode = mode || detected.mode || 'proxy';
+    const playUrl = useMode === 'direct' && rawUrl ? rawUrl : proxyUrl || rawUrl;
+    if (!playUrl) {
+      throw new Error('缺少可播放的视频流地址');
+    }
+
+    const cleanTitle = String(title || 'Animer').replace(/[\r\n]+/g, ' ').trim();
+    const safeStart = Math.max(0, Math.floor(Number(startSec || 0)));
+    const headerPairs = Object.entries(headers || {})
+      .filter(([k, v]) => k && v)
+      .map(([k, v]) => `${k}: ${v}`);
+
+    if (player === 'iina') {
+      const info = detected.players.iina;
+      if (!info.installed) {
+        return {
+          ok: false,
+          notInstalled: true,
+          player: 'iina',
+          playUrl,
+          message: '未检测到本机安装 IINA，请先安装或在「设置」中指定 iina-cli 路径。',
+          installHint: info.installHint,
+        };
+      }
+
+      if (info.cliPath) {
+        const args = [`--mpv-force-media-title=${cleanTitle}`];
+        if (safeStart > 1) args.push(`--mpv-start=${safeStart}`);
+        if (useMode === 'direct' && headerPairs.length > 0) {
+          args.push(`--mpv-http-header-fields=${headerPairs.join(',')}`);
+        }
+        args.push(playUrl);
+        return { ok: true, command: info.cliPath, args, playUrl, method: 'cli' };
+      }
+
+      // macOS IINA URL scheme fallback
+      const iinaUrl = `iina://weblink?url=${encodeURIComponent(playUrl)}`;
+      return {
+        ok: true,
+        command: 'open',
+        args: ['-a', 'IINA', iinaUrl],
+        playUrl,
+        method: 'url-scheme',
+      };
+    }
+
+    if (player === 'mpv') {
+      const info = detected.players.mpv;
+      if (!info.installed) {
+        return {
+          ok: false,
+          notInstalled: true,
+          player: 'mpv',
+          playUrl,
+          message: '未检测到本机安装 mpv，请先通过 Homebrew 安装或在「设置」中指定路径。',
+          installHint: info.installHint,
+        };
+      }
+
+      const args = [`--force-media-title=${cleanTitle}`, '--keep-open=yes'];
+      if (safeStart > 1) args.push(`--start=${safeStart}`);
+      if (useMode === 'direct' && headerPairs.length > 0) {
+        args.push(`--http-header-fields=${headerPairs.join(',')}`);
+      }
+      args.push(playUrl);
+      return { ok: true, command: info.cliPath, args, playUrl, method: 'cli' };
+    }
+
+    throw new Error(`不支持的外置播放器: ${player}`);
+  }
+
+  function launch(options) {
+    const spec = buildLaunchSpec(options);
+    if (!spec.ok) return spec;
+
+    const child = spawn(spec.command, spec.args, {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+
+    return {
+      ok: true,
+      player: options.player,
+      method: spec.method,
+      command: spec.command,
+      playUrl: spec.playUrl,
+      message: `已调用 ${options.player.toUpperCase()} 播放`,
+    };
+  }
+
+  function revealDirectory(dirPath) {
+    if (!dirPath || !fs.existsSync(dirPath)) {
+      return { ok: false, message: '目录不存在' };
+    }
+    const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'linux' ? 'xdg-open' : null;
+    if (!cmd) {
+      return { ok: false, path: dirPath, message: '当前系统不支持自动打开目录' };
+    }
+    try {
+      const child = spawn(cmd, [dirPath], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return { ok: true, path: dirPath };
+    } catch (err) {
+      return { ok: false, path: dirPath, message: err.message };
+    }
+  }
+
+  return {
+    detectPlayers,
+    buildLaunchSpec,
+    launch,
+    revealDirectory,
+  };
+}

@@ -1,0 +1,35 @@
+{
+  "id": "my-html-source",
+  "name": "示例 HTML 正则解析源",
+  "version": "1.0.0",
+  "type": "html-rule",
+  "priority": 30,
+  "enabled": true,
+  "baseUrl": "https://example-anime-site.com",
+  "description": "复制此文件并去掉 .example 后缀，按目标站点的搜索页、详情页与播放页结构调整正则即可。",
+  "headers": {
+    "Referer": "https://example-anime-site.com/"
+  },
+  "search": {
+    "url": "https://example-anime-site.com/search?wd={{keyword}}",
+    "itemRegex": "<a[^>]+href=\"(/anime/\\d+)\"[^>]*title=\"([^\"]+)\"",
+    "idGroup": 1,
+    "titleGroup": 2
+  },
+  "detail": {
+    "url": "{{baseUrl}}{{id}}",
+    "routeBlockRegex": "<div class=\"playlist\"[^>]*data-route=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</div>",
+    "routeNameGroup": 1,
+    "routeBodyGroup": 2,
+    "episodeRegex": "<a[^>]+href=\"(/play/[^\"]+)\"[^>]*>([^<]+)</a>",
+    "episodeUrlGroup": 1,
+    "episodeTitleGroup": 2
+  },
+  "stream": {
+    "mode": "m3u8-sniff",
+    "regex": "\"url\"\\s*:\\s*\"(https?:\\\\?/\\\\?/[^\"]+\\.m3u8[^\"]*)\"",
+    "urlGroup": 1,
+    "base64Decode": false,
+    "urlDecode": false
+  }
+}

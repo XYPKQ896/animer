@@ -1,0 +1,400 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createAppServer } from '../src/server.js';
+import { generateDandanSignature, parseBilibiliXml } from '../src/services/danmaku.js';
+
+async function startMockServer(handler) {
+  const srv = http.createServer(handler);
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  return {
+    origin: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => srv.close(resolve)),
+  };
+}
+
+test('Animer end-to-end backend verification', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-test-'));
+  const app = await createAppServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: path.join(tmpDir, 'data'),
+    userSourcesDir: path.join(tmpDir, 'user-sources'),
+  });
+  const { origin } = await app.start();
+
+  t.after(async () => {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await t.test('1. Health endpoint & SQLite WAL store ready', async () => {
+    const resp = await fetch(`${origin}/api/health`);
+    assert.equal(resp.status, 200);
+    const body = await resp.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.storageEngine, 'sqlite');
+    assert.ok(body.sourcesCount >= 1);
+  });
+
+  await t.test('2. Built-in demo source search, detail, and health check persisted', async () => {
+    const searchResp = await fetch(`${origin}/api/sources/search?q=${encodeURIComponent('葬送的芙莉莲')}`);
+    assert.equal(searchResp.status, 200);
+    const searchData = await searchResp.json();
+    const demo = searchData.results.find((r) => r.sourceId === 'animer-builtin-demo');
+    assert.ok(demo && demo.ok && demo.items.length === 1);
+    assert.equal(demo.items[0].routes.length, 2);
+
+    const hcResp = await fetch(`${origin}/api/sources/animer-builtin-demo/health`, { method: 'POST' });
+    const hc = await hcResp.json();
+    assert.equal(hc.ok, true);
+    assert.equal(hc.healthStatus, 'ok');
+
+    const listResp = await fetch(`${origin}/api/sources`);
+    const listData = await listResp.json();
+    const persisted = listData.sources.find((s) => s.id === 'animer-builtin-demo');
+    assert.equal(persisted.healthStatus, 'ok');
+    assert.equal(typeof persisted.latencyMs, 'number');
+  });
+
+  await t.test('3. Local streaming proxy bypasses Referer 403, adds CORS, rewrites .m3u8, and supports Range', async () => {
+    // Direct upstream access WITHOUT Referer/Token MUST fail with 403 and no CORS
+    const directBlocked = await fetch(`${origin}/demo-upstream/protected-hls/master.m3u8`);
+    assert.equal(directBlocked.status, 403);
+    assert.equal(directBlocked.headers.get('access-control-allow-origin'), null);
+
+    // Resolve via built-in demo source (Route 2: protected HLS)
+    const resolveHlsResp = await fetch(`${origin}/api/sources/animer-builtin-demo/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        episodeUrl: `${origin}/demo-upstream/protected-hls/master.m3u8?ep=1`,
+      }),
+    });
+    assert.equal(resolveHlsResp.status, 200);
+    const resolvedHls = await resolveHlsResp.json();
+    assert.equal(resolvedHls.type, 'hls');
+    assert.ok(resolvedHls.proxyPath.includes('/api/proxy/stream/'));
+
+    // Fetch master playlist via proxy -> HTTP 200 + CORS + rewritten variant URI
+    const masterResp = await fetch(`${origin}${resolvedHls.proxyPath}`);
+    assert.equal(masterResp.status, 200);
+    assert.equal(masterResp.headers.get('access-control-allow-origin'), '*');
+    const masterText = await masterResp.text();
+    assert.ok(masterText.includes('#EXTM3U'));
+    const variantLine = masterText.split('\n').find((l) => l.startsWith('/api/proxy/stream/'));
+    assert.ok(variantLine, 'Master playlist variant URI should be rewritten to proxy path');
+
+    // Fetch child 720p media playlist via proxy -> init.mp4 & seg_000.m4s rewritten
+    const mediaResp = await fetch(`${origin}${variantLine}`);
+    assert.equal(mediaResp.status, 200);
+    const mediaText = await mediaResp.text();
+    const initMatch = /#EXT-X-MAP:URI="([^"]+)"/.exec(mediaText);
+    assert.ok(initMatch && initMatch[1].startsWith('/api/proxy/stream/'), 'EXT-X-MAP URI should be rewritten');
+    const segLine = mediaText.split('\n').find((l) => l.startsWith('/api/proxy/stream/'));
+    assert.ok(segLine, 'Segment URI should be rewritten');
+
+    // Fetch init.mp4 and first .m4s segment through proxy -> 200 + binary payload
+    const initResp = await fetch(`${origin}${initMatch[1]}`);
+    assert.equal(initResp.status, 200);
+    assert.equal(initResp.headers.get('access-control-allow-origin'), '*');
+    const initBuf = await initResp.arrayBuffer();
+    assert.ok(initBuf.byteLength > 200);
+
+    const segResp = await fetch(`${origin}${segLine}`);
+    assert.equal(segResp.status, 200);
+    const segBuf = await segResp.arrayBuffer();
+    assert.ok(segBuf.byteLength > 10000);
+
+    // Verify Direct MP4 proxy supports byte-range seeking (206 Partial Content)
+    const resolveMp4Resp = await fetch(`${origin}/api/sources/animer-builtin-demo/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ episodeUrl: `${origin}/demo-upstream/direct/ep01.mp4` }),
+    });
+    const resolvedMp4 = await resolveMp4Resp.json();
+    const rangeResp = await fetch(`${origin}${resolvedMp4.proxyPath}`, {
+      headers: { Range: 'bytes=0-1023' },
+    });
+    assert.equal(rangeResp.status, 206);
+    assert.equal(rangeResp.headers.get('access-control-allow-origin'), '*');
+    assert.match(rangeResp.headers.get('content-range') || '', /^bytes 0-1023\/\d+$/);
+    const chunk = await rangeResp.arrayBuffer();
+    assert.equal(chunk.byteLength, 1024);
+  });
+
+  await t.test('4. Declarative MacCMS & HTML-Rule custom plugins hot-load, search, parse routes, and delete cleanly', async () => {
+    const mockUpstream = await startMockServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (u.pathname === '/api.php/provide/vod/') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            code: 1,
+            list: [
+              {
+                vod_id: 777,
+                vod_name: '葬送的芙莉莲',
+                vod_remarks: '全28集',
+                vod_play_from: '普通线路$$$高速M3U8',
+                vod_play_url: '第01集$https://cdn.example/1.mp4$$$第01集$https://cdn.example/1.m3u8#第02集$https://cdn.example/2.m3u8',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (u.pathname === '/html/search') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<div class="list"><a href="/html/anime/99" title="孤独摇滚！">孤独摇滚！</a></div>');
+        return;
+      }
+      if (u.pathname === '/html/anime/99') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<div class="eps"><a href="/html/play/99-1">第01话</a><a href="/html/play/99-2">第02话</a></div>');
+        return;
+      }
+      if (u.pathname === '/html/play/99-1') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<script>var player_aaaa={"url":"https://stream.example/bocchi-01.m3u8"};</script>');
+        return;
+      }
+      res.writeHead(200);
+      res.end('ok');
+    });
+
+    t.after(() => mockUpstream.close());
+
+    // Save MacCMS rule via API
+    const saveMac = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'mock-mac.source.json',
+        content: JSON.stringify({
+          id: 'mock-maccms',
+          name: 'Mock MacCMS',
+          type: 'maccms',
+          apiUrl: `${mockUpstream.origin}/api.php/provide/vod/`,
+          preferM3u8: true,
+        }),
+      }),
+    });
+    assert.equal(saveMac.status, 200);
+
+    const macSearch = await (await fetch(`${origin}/api/sources/mock-maccms/search?q=芙莉莲`)).json();
+    assert.equal(macSearch.items.length, 1);
+    assert.equal(macSearch.items[0].routes[0].name, '高速M3U8');
+    assert.equal(macSearch.items[0].routes[0].episodes.length, 2);
+
+    // Save HTML scraping rule via API
+    const saveHtml = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'mock-html.source.json',
+        content: JSON.stringify({
+          id: 'mock-html',
+          name: 'Mock HTML Rule',
+          type: 'html-rule',
+          baseUrl: mockUpstream.origin,
+          search: {
+            url: `${mockUpstream.origin}/html/search?wd={{keyword}}`,
+            itemRegex: '<a[^>]+href="([^"]+)"[^>]*title="([^"]+)"',
+            idGroup: 1,
+            titleGroup: 2,
+          },
+          detail: {
+            url: '{{baseUrl}}{{id}}',
+            episodeRegex: '<a[^>]+href="(/html/play/[^"]+)"[^>]*>([^<]+)</a>',
+            episodeUrlGroup: 1,
+            episodeTitleGroup: 2,
+          },
+          stream: { mode: 'm3u8-sniff' },
+        }),
+      }),
+    });
+    assert.equal(saveHtml.status, 200);
+
+    const htmlSearch = await (await fetch(`${origin}/api/sources/mock-html/search?q=孤独摇滚`)).json();
+    assert.equal(htmlSearch.items[0].title, '孤独摇滚！');
+    const htmlDet = await (await fetch(`${origin}/api/sources/mock-html/detail?id=${encodeURIComponent(htmlSearch.items[0].id)}`)).json();
+    assert.equal(htmlDet.routes[0].episodes.length, 2);
+    const htmlStream = await (
+      await fetch(`${origin}/api/sources/mock-html/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episodeUrl: htmlDet.routes[0].episodes[0].url }),
+      })
+    ).json();
+    assert.equal(htmlStream.rawUrl, 'https://stream.example/bocchi-01.m3u8');
+    assert.equal(htmlStream.type, 'hls');
+
+    // Delete custom sources cleanly
+    await fetch(`${origin}/api/sources/mock-maccms`, { method: 'DELETE' });
+    await fetch(`${origin}/api/sources/mock-html`, { method: 'DELETE' });
+  });
+
+  await t.test('5. Dandanplay SHA-256 signature, auto-match against mock API, and XML parser', async () => {
+    const expected = crypto
+      .createHash('sha256')
+      .update('testApp1735660800/api/v2/comment/123450001testSecret')
+      .digest('base64');
+    assert.equal(generateDandanSignature('testApp', 1735660800, '/api/v2/comment/123450001', 'testSecret'), expected);
+
+    const seenHeaders = [];
+    const mockDandan = await startMockServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      seenHeaders.push({
+        path: u.pathname,
+        appId: req.headers['x-appid'],
+        ts: req.headers['x-timestamp'],
+        sig: req.headers['x-signature'],
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (u.pathname === '/api/v2/search/episodes') {
+        res.end(
+          JSON.stringify({
+            success: true,
+            animes: [
+              {
+                animeId: 18001,
+                animeTitle: '葬送的芙莉莲',
+                episodes: [{ episodeId: 180010001, episodeTitle: '第1话 冒险的终点' }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (u.pathname === '/api/v2/comment/180010001') {
+        res.end(
+          JSON.stringify({
+            count: 2,
+            comments: [
+              { cid: 1, p: '1.25,1,16777215,u1', m: '神回预定' },
+              { cid: 2, p: '5.5,5,16711680,u2', m: '顶部红字测试' },
+            ],
+          })
+        );
+        return;
+      }
+      res.end('{}');
+    });
+    t.after(() => mockDandan.close());
+
+    await fetch(`${origin}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dandanplayBaseUrl: mockDandan.origin,
+        dandanplayAppId: 'myApp',
+        dandanplayAppSecret: 'mySecret',
+      }),
+    });
+
+    const matchResp = await fetch(
+      `${origin}/api/danmaku/match?animeId=400602&titleCn=${encodeURIComponent('葬送的芙莉莲')}&episode=1`
+    );
+    const matchData = await matchResp.json();
+    assert.equal(matchData.matched, true);
+    assert.equal(matchData.count, 2);
+    assert.equal(matchData.comments[0].text, '神回预定');
+    assert.equal(matchData.comments[1].mode, 'top');
+    assert.equal(matchData.comments[1].color, '#ff0000');
+    assert.equal(seenHeaders[0].appId, 'myApp');
+    assert.equal(
+      seenHeaders[0].sig,
+      generateDandanSignature('myApp', seenHeaders[0].ts, '/api/v2/search/episodes', 'mySecret')
+    );
+
+    // Local Bilibili XML danmaku parsing
+    const xmlComments = parseBilibiliXml(
+      '<i><d p="12.3,1,25,16777215,0,0,0,0">第一条XML弹幕</d><d p="20.0,4,25,65280,0,0,0,0">底部绿字</d></i>'
+    );
+    assert.equal(xmlComments.length, 2);
+    assert.equal(xmlComments[0].time, 12.3);
+    assert.equal(xmlComments[1].mode, 'bottom');
+    assert.equal(xmlComments[1].color, '#00ff00');
+  });
+
+  await t.test('6. External player launch spec (IINA & mpv) with resume timestamp & headers', async () => {
+    const fakeBin = path.join(tmpDir, 'fake-mpv');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    app.store.updateSettings({ mpvPath: fakeBin, iinaPath: fakeBin });
+
+    const mpvProxySpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      rawUrl: 'https://cdn.example/video.m3u8',
+      headers: { Referer: 'https://ref.example/' },
+      title: '芙莉莲 EP01',
+      startSec: 142,
+      mode: 'proxy',
+    });
+    assert.equal(mpvProxySpec.ok, true);
+    assert.ok(mpvProxySpec.args.includes('--start=142'));
+    assert.ok(mpvProxySpec.args.includes('--force-media-title=芙莉莲 EP01'));
+    assert.equal(mpvProxySpec.args.at(-1), `${origin}/api/proxy/stream/tok/playlist.m3u8`);
+
+    const iinaDirectSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'iina',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      rawUrl: 'https://cdn.example/video.m3u8',
+      headers: { Referer: 'https://ref.example/' },
+      title: '芙莉莲 EP01',
+      startSec: 88,
+      mode: 'direct',
+    });
+    assert.equal(iinaDirectSpec.ok, true);
+    assert.ok(iinaDirectSpec.args.includes('--mpv-start=88'));
+    assert.ok(iinaDirectSpec.args.some((a) => a.includes('Referer: https://ref.example/')));
+  });
+
+  await t.test('7. Favorites, exact-second watch history, and JSON export/import persistence', async () => {
+    await fetch(`${origin}/api/favorites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anime_id: '400602',
+        title: '葬送のフリーレン',
+        title_cn: '葬送的芙莉莲',
+        score: 8.9,
+        total_eps: 28,
+        status: 'watching',
+      }),
+    });
+
+    const favs = await (await fetch(`${origin}/api/favorites?status=watching`)).json();
+    assert.equal(favs.items.length, 1);
+    assert.equal(favs.items[0].title_cn, '葬送的芙莉莲');
+
+    await fetch(`${origin}/api/history/progress`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        anime_id: '400602',
+        episode_number: 1,
+        episode_title: '第 01 话',
+        anime_title_cn: '葬送的芙莉莲',
+        source_id: 'animer-builtin-demo',
+        route_name: '线路二 · HLS 防盗链 (.m3u8)',
+        position_sec: 7.4,
+        duration_sec: 12.0,
+      }),
+    });
+
+    const hist = await (await fetch(`${origin}/api/history/400602`)).json();
+    assert.equal(hist.items.length, 1);
+    assert.equal(hist.items[0].position_sec, 7.4);
+
+    const exported = await (await fetch(`${origin}/api/data/export`)).json();
+    assert.equal(exported.favorites.length, 1);
+    assert.equal(exported.watch_history.length, 1);
+  });
+});

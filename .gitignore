@@ -1,0 +1,20 @@
+# Local runtime data & database
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Built macOS application bundle
+dist/
+*.app/
+*.dmg
+
+# Optional local vendor downloads
+public/vendor/hls.min.js
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.log
+node_modules/
