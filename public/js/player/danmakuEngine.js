@@ -182,7 +182,7 @@ export class DanmakuEngine {
       width: textWidth,
       track: slot.track,
       y: slot.y,
-      x: comment.mode === 'scroll' ? this.width + 8 : (this.width - textWidth) / 2,
+      x: comment.mode === 'scroll' ? this.width + 8 : Math.max(14, (this.width - Math.min(textWidth, this.width - 28)) / 2),
       speed: speedPx,
       ttl: 4.2,
     });
@@ -241,10 +241,17 @@ export class DanmakuEngine {
     ctx.lineWidth = Math.max(2.4, this.config.fontSize * 0.13);
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
 
+    const fixedMaxWidth = Math.max(120, this.width - 28);
     for (const item of this.active) {
-      ctx.strokeText(item.text, item.x, item.y);
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, item.x, item.y);
+      if (item.mode === 'scroll') {
+        ctx.strokeText(item.text, item.x, item.y);
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, item.x, item.y);
+      } else {
+        ctx.strokeText(item.text, item.x, item.y, fixedMaxWidth);
+        ctx.fillStyle = item.color;
+        ctx.fillText(item.text, item.x, item.y, fixedMaxWidth);
+      }
     }
     ctx.restore();
   }

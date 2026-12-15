@@ -530,6 +530,7 @@ kbd {
 }
 
 .textarea {
+  width: 100%;
   height: auto;
   padding: 10px 12px;
   font-family: var(--font-mono);

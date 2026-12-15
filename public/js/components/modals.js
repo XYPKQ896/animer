@@ -221,6 +221,32 @@ const SOURCE_TEMPLATES = {
       2
     ),
   },
+  kazumi: {
+    fileName: 'custom-kazumi.source.json',
+    content: JSON.stringify(
+      {
+        api: '5',
+        type: 'anime',
+        name: '自定义 Kazumi 规则',
+        version: '1.0',
+        muliSources: true,
+        useWebview: true,
+        useNativePlayer: true,
+        usePost: false,
+        userAgent: '',
+        baseURL: 'https://example-anime.com/',
+        searchURL: 'https://example-anime.com/search?wd=@keyword',
+        searchList: "//div[@class='list']/div[@class='item']",
+        searchName: '//a/text()',
+        searchResult: '//a',
+        chapterRoads: "//div[@class='playlist']",
+        chapterResult: '//a',
+        referer: 'https://example-anime.com/',
+      },
+      null,
+      2
+    ),
+  },
   script: {
     fileName: 'custom-plugin.source.mjs',
     content: `export const manifest = {
@@ -284,7 +310,8 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
         isNew
           ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                <span style="font-size:12.5px;color:var(--text-secondary)">选择模板：</span>
-               <button class="btn btn-sm" data-tpl="maccms">MacCMS JSON 规则</button>
+               <button class="btn btn-sm" data-tpl="maccms">MacCMS 规则</button>
+               <button class="btn btn-sm" data-tpl="kazumi">Kazumi XPath 规则</button>
                <button class="btn btn-sm" data-tpl="html">HTML 正则规则</button>
                <button class="btn btn-sm" data-tpl="script">JS 脚本插件 (.mjs)</button>
              </div>`
@@ -345,3 +372,236 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
     }
   );
 }
+
+/**
+ * Community Rule Batch Importer Modal:
+ * Supports Kazumi JSON / Base64 / index.json URL, TVBox / ZyPlayer MacCMS JSON/XML subscriptions, and Animer rules.
+ */
+export function openCommunityImportModal({ onImported = null } = {}) {
+  let mode = 'paste'; // 'paste' | 'url' | 'file'
+  let previewData = null;
+  let selectedSet = new Set();
+
+  openModal(
+    `
+    <div class="modal-header">
+      <h3 class="modal-title">导入社区动漫源规则</h3>
+      <button class="icon-btn" data-close-modal aria-label="关闭">${icon('close')}</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+      <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.55">
+        自动识别并转换 <strong>Kazumi 规则</strong>（XPath / API JSON、Base64 分享串、规则仓 <code>index.json</code>）、<strong>TVBox / ZyPlayer 订阅</strong>（MacCMS JSON / XML 接口）及 <strong>Animer 原生规则</strong>。
+      </div>
+
+      <div class="segmented" id="import-mode-tabs" style="align-self:flex-start">
+        <button class="segmented-btn active" data-imp-mode="paste">粘贴 JSON / Base64</button>
+        <button class="segmented-btn" data-imp-mode="url">订阅链接 (URL)</button>
+        <button class="segmented-btn" data-imp-mode="file">上传本地文件</button>
+      </div>
+
+      <div id="import-input-paste">
+        <textarea id="import-raw-text" class="textarea" rows="8" spellcheck="false" placeholder="粘贴 Kazumi 规则 JSON、Kazumi Base64 分享串、TVBox/ZyPlayer sites JSON 或规则数组…"></textarea>
+      </div>
+
+      <div id="import-input-url" class="hidden" style="display:flex;flex-direction:column;gap:6px">
+        <input type="url" id="import-sub-url" class="input" placeholder="输入远程规则 JSON / Kazumi index.json / TVBox 订阅链接 (https://...)" />
+        <span style="font-size:12px;color:var(--text-tertiary)">如填入 Kazumi 规则仓库的 <code>index.json</code> 地址，将自动拉取同目录下各子规则文件。</span>
+      </div>
+
+      <div id="import-input-file" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+        <label class="btn" style="justify-content:center;height:44px;border-style:dashed;cursor:pointer">
+          ${icon('folder')} 选择本地 .json / .txt 规则文件
+          <input type="file" id="import-file-picker" accept=".json,.txt" style="display:none" />
+        </label>
+        <div id="import-file-status" style="font-size:12px;color:var(--text-tertiary)">尚未选择文件</div>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px">
+        <button class="btn btn-primary btn-sm" id="btn-parse-import">解析预览</button>
+        <span id="import-parse-status" style="font-size:12.5px;color:var(--text-secondary)"></span>
+      </div>
+
+      <div id="import-preview-box" class="hidden" style="display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--border-hairline);padding-top:12px"></div>
+    </div>
+    <div class="modal-footer" style="justify-content:space-between;align-items:center">
+      <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-secondary);cursor:pointer">
+        <input type="checkbox" id="import-disable-demo" checked />
+        导入后自动关闭「内置演示源」
+      </label>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close-modal>取消</button>
+        <button class="btn btn-primary" id="btn-commit-import" disabled>确认导入</button>
+      </div>
+    </div>
+    `,
+    {
+      wide: true,
+      onMount(root) {
+        const rawArea = root.querySelector('#import-raw-text');
+        const urlInput = root.querySelector('#import-sub-url');
+        const filePicker = root.querySelector('#import-file-picker');
+        const fileStatus = root.querySelector('#import-file-status');
+        const parseBtn = root.querySelector('#btn-parse-import');
+        const parseStatus = root.querySelector('#import-parse-status');
+        const previewBox = root.querySelector('#import-preview-box');
+        const commitBtn = root.querySelector('#btn-commit-import');
+        const disableDemoChk = root.querySelector('#import-disable-demo');
+        let uploadedText = '';
+
+        const updateModeUI = () => {
+          root.querySelector('#import-input-paste').classList.toggle('hidden', mode !== 'paste');
+          root.querySelector('#import-input-url').classList.toggle('hidden', mode !== 'url');
+          root.querySelector('#import-input-file').classList.toggle('hidden', mode !== 'file');
+        };
+
+        root.querySelectorAll('#import-mode-tabs .segmented-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            mode = btn.getAttribute('data-imp-mode');
+            root.querySelectorAll('#import-mode-tabs .segmented-btn').forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+            updateModeUI();
+          });
+        });
+
+        filePicker.addEventListener('change', async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          uploadedText = await f.text();
+          fileStatus.textContent = `已读取 ${f.name}（${(f.size / 1024).toFixed(1)} KB），点击「解析预览」继续`;
+          parseBtn.click();
+        });
+
+        const updateCommitBtn = () => {
+          commitBtn.disabled = selectedSet.size === 0;
+          commitBtn.textContent = selectedSet.size > 0 ? `确认导入 (${selectedSet.size} 条)` : '确认导入';
+        };
+
+        const renderPreview = () => {
+          if (!previewData) {
+            previewBox.classList.add('hidden');
+            updateCommitBtn();
+            return;
+          }
+          previewBox.classList.remove('hidden');
+          const items = previewData.items || [];
+          const skipped = previewData.skipped || [];
+
+          previewBox.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="tag tag-blue">${escapeHtml(previewData.detectedFormat)}</span>
+                <span style="font-size:12.5px;color:var(--text-secondary)">识别出 <strong>${items.length}</strong> 条可导入源${skipped.length ? `，跳过 ${skipped.length} 条不兼容项` : ''}</span>
+              </div>
+              ${
+                items.length > 0
+                  ? `<div style="display:flex;gap:6px">
+                       <button class="btn btn-sm" id="imp-select-all">全选</button>
+                       <button class="btn btn-sm" id="imp-select-none">全不选</button>
+                     </div>`
+                  : ''
+              }
+            </div>
+
+            ${
+              items.length === 0
+                ? `<div class="banner" style="margin:0">未提取到可导入的有效规则，请检查下方跳过原因或 JSON 结构。</div>`
+                : `<div style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px">
+                     ${items
+                       .map(
+                         (it, idx) => `
+                         <label style="display:flex;align-items:center;gap:10px;padding:8px 11px;border-radius:8px;background:rgba(255,255,255,0.035);border:1px solid var(--border-hairline);cursor:pointer">
+                           <input type="checkbox" data-imp-idx="${idx}" ${selectedSet.has(idx) ? 'checked' : ''} />
+                           <div style="min-width:0;flex:1">
+                             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                               <span style="font-weight:600;font-size:13px">${escapeHtml(it.name)}</span>
+                               <span class="tag tag-blue">${escapeHtml(it.formatBadge)}</span>
+                               ${it.exists ? `<span class="tag tag-gold">覆盖已有</span>` : `<span class="tag tag-ok">新增</span>`}
+                             </div>
+                             <div style="font-size:11.5px;color:var(--text-tertiary);font-family:var(--font-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">${escapeHtml(it.baseUrl || it.fileName)}</div>
+                           </div>
+                         </label>`
+                       )
+                       .join('')}
+                   </div>`
+            }
+
+            ${
+              skipped.length > 0
+                ? `<details style="font-size:12px;color:var(--text-tertiary)">
+                     <summary style="cursor:pointer;color:var(--text-secondary)">查看跳过的 ${skipped.length} 条不兼容项</summary>
+                     <div style="margin-top:6px;display:flex;flex-direction:column;gap:3px;max-height:110px;overflow-y:auto">
+                       ${skipped.map((s) => `<div>• <strong>${escapeHtml(s.name)}</strong>：${escapeHtml(s.reason)}</div>`).join('')}
+                     </div>
+                   </details>`
+                : ''
+            }
+          `;
+
+          previewBox.querySelectorAll('[data-imp-idx]').forEach((chk) => {
+            chk.addEventListener('change', () => {
+              const idx = Number(chk.getAttribute('data-imp-idx'));
+              if (chk.checked) selectedSet.add(idx);
+              else selectedSet.delete(idx);
+              updateCommitBtn();
+            });
+          });
+
+          previewBox.querySelector('#imp-select-all')?.addEventListener('click', () => {
+            selectedSet = new Set(items.map((_, i) => i));
+            renderPreview();
+          });
+          previewBox.querySelector('#imp-select-none')?.addEventListener('click', () => {
+            selectedSet = new Set();
+            renderPreview();
+          });
+          updateCommitBtn();
+        };
+
+        parseBtn.addEventListener('click', async () => {
+          parseBtn.disabled = true;
+          parseStatus.textContent = mode === 'url' ? '正在拉取并解析远程规则…' : '正在解析规则…';
+          try {
+            const payload =
+              mode === 'url'
+                ? { subscriptionUrl: urlInput.value.trim() }
+                : mode === 'file'
+                  ? { rawText: uploadedText }
+                  : { rawText: rawArea.value };
+            previewData = await api.previewRuleImport(payload);
+            selectedSet = new Set((previewData.items || []).map((_, i) => i));
+            parseStatus.textContent = `解析完成（${previewData.detectedFormat}）`;
+            renderPreview();
+          } catch (err) {
+            previewData = null;
+            selectedSet = new Set();
+            parseStatus.textContent = '';
+            previewBox.classList.remove('hidden');
+            previewBox.innerHTML = `<div class="banner" style="margin:0">${escapeHtml(err.message)}</div>`;
+            updateCommitBtn();
+          } finally {
+            parseBtn.disabled = false;
+          }
+        });
+
+        commitBtn.addEventListener('click', async () => {
+          if (!previewData || selectedSet.size === 0) return;
+          commitBtn.disabled = true;
+          try {
+            const chosen = previewData.items.filter((_, idx) => selectedSet.has(idx));
+            const res = await api.commitRuleImport(chosen, disableDemoChk.checked);
+            showToast(
+              `成功导入 ${res.importedCount} 条动漫源${res.disabledBuiltinDemo ? '，并已关闭内置测试源' : ''}`,
+              { duration: 4200 }
+            );
+            closeModal();
+            if (typeof onImported === 'function') onImported(res.sources);
+          } catch (err) {
+            showToast(`导入失败：${err.message}`, { duration: 4500 });
+            commitBtn.disabled = false;
+          }
+        });
+      },
+    }
+  );
+}
+

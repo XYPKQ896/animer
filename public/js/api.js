@@ -36,6 +36,21 @@ export const api = {
   getSourceCode: (id) => request(`/api/sources/${encodeURIComponent(id)}/code`),
   saveCustomSource: (fileName, content) =>
     request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
+  previewRuleImport: ({ rawText = '', subscriptionUrl = '' }) =>
+    request('/api/sources/import/preview', {
+      method: 'POST',
+      body: JSON.stringify({ rawText, subscriptionUrl }),
+    }),
+  commitRuleImport: (items, disableBuiltinDemo = true) =>
+    request('/api/sources/import/commit', {
+      method: 'POST',
+      body: JSON.stringify({ items, disableBuiltinDemo }),
+    }),
+  registerProxyStream: ({ url, headers = {}, type = 'auto' }) =>
+    request('/api/proxy/register', {
+      method: 'POST',
+      body: JSON.stringify({ url, headers, type }),
+    }),
   deleteSource: (id) => request(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   openSourcesDir: (scope = 'user') =>
     request('/api/sources/open-dir', { method: 'POST', body: JSON.stringify({ scope }) }),

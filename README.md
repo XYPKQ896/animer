@@ -61,18 +61,31 @@ npm start
 
 ---
 
-## 扩展外部动漫源
+## 扩展外部动漫源与导入社区规则
 
 所有动漫源插件位于 `sources/`（项目内置目录）和用户数据目录下的 `sources/`（原生 `.app` 模式为 `~/Library/Application Support/Animer/sources`，本地开发模式为 `./data/sources`）。
 
-你可以直接在软件内「**动漫源 → 新建规则 / 插件**」创建并热加载，或复制 `sources/` 中的三个模板文件并去掉 `.example` 后缀：
+### 一键导入社区规则（推荐）
 
-1. **MacCMS / 苹果 CMS JSON 源（`*.source.json`，`type: "maccms"`）**
-   只需填入 `apiUrl`（如 `https://example.com/api.php/provide/vod/`）与 `headers.Referer`，自动拆分多线路与剧集列表。
-2. **HTML 正则解析源（`*.source.json`，`type: "html-rule"`）**
-   配置搜索页、详情页线路/剧集正则以及播放页流地址提取规则，内置 `player_aaaa` 与 `.m3u8`/`.mp4` 自动嗅探。
-3. **JavaScript 插件源（`*.source.mjs`）**
-   导出 `manifest`、`search(keyword, ctx)`、`getDetail(id, ctx)`、`resolveStream(episodeUrl, ctx)` 与可选 `healthCheck(ctx)`，可应对任意复杂加密与动态接口。
+在软件左侧点击 **「动漫源 → 导入社区规则」**，支持三种方式（**粘贴文本** / **远程订阅链接** / **上传本地 `.json` 文件**）自动识别并批量导入以下社区格式：
+
+- **Kazumi 规则**：
+  - 单条 Kazumi 规则 JSON（支持经典 XPath 规则及 Kazumi API Level 8/9 JSONPath 规则）
+  - Kazumi 客户端导出的 Base64 分享串
+  - Kazumi 规则数组或社区规则仓库的 `index.json` 订阅链接（自动拉取同目录下子规则文件）
+  - 原生 `Animer.app` 内置离屏 `WKWebView` 视频流嗅探桥，自动兼容动态 JS 渲染的 Kazumi 播放页
+- **TVBox / ZyPlayer / MacCMS 订阅**：
+  - 支持 `{ "sites": [...] }`、`{ "tbl_site": [...] }` 或数组格式的订阅 JSON，自动转换标准 **MacCMS JSON** 与 **MacCMS XML** 站点，并跳过不兼容的 JAR 爬虫源
+- **导入后一键切换**：默认勾选「导入后自动关闭内置演示源」，导入完成后可直接点「全部测速」验证可用源。
+
+### 手动编写规则或脚本插件
+
+也可以在软件内「**动漫源 → 新建规则 / 插件**」创建并热加载，或复制 `sources/` 中的模板文件并去掉 `.example` 后缀：
+
+1. **MacCMS / 苹果 CMS 源（`*.source.json`，`type: "maccms"`）**：兼容 JSON 与 XML VOD API，自动拆分多线路与剧集列表。
+2. **Kazumi 规则（`*.source.json`，`type: "kazumi"` 或直接放入原始 Kazumi `.json`）**：完整支持 XPath 与 API 模式。
+3. **HTML 正则解析源（`*.source.json`，`type: "html-rule"`）**：配置搜索页、详情页与播放页正则，内置 `player_aaaa`（含 encrypt 0/1/2）与 `.m3u8`/`.mp4` 自动嗅探。
+4. **JavaScript 插件源（`*.source.mjs`）**：导出 `manifest`、`search`、`getDetail`、`resolveStream` 与可选 `healthCheck`，可应对任意复杂动态接口。
 
 ---
 

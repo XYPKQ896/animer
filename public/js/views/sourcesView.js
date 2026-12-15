@@ -1,10 +1,11 @@
 import { api, escapeHtml, formatRelativeTime } from '../api.js';
 import { icon } from '../components/icons.js';
-import { openSourceEditorModal } from '../components/modals.js';
+import { openCommunityImportModal, openSourceEditorModal } from '../components/modals.js';
 import { showToast } from '../components/toast.js';
 
 const TYPE_LABELS = {
   script: 'JS 脚本插件',
+  kazumi: 'Kazumi 规则',
   maccms: 'MacCMS 规则',
   'html-rule': 'HTML 正则规则',
   static: '静态片单',
@@ -16,13 +17,14 @@ export async function renderSourcesView(container, app) {
       <div class="page-header">
         <div>
           <h1 class="page-title">动漫源管理</h1>
-          <p class="page-subtitle">插件化规则系统：将 <code>.source.json</code> 或 <code>.source.mjs</code> 放入源目录即可热加载接入</p>
+          <p class="page-subtitle">兼容 Kazumi 规则、TVBox / ZyPlayer 订阅及自定义 JS 插件，支持热加载与一键测速</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" id="btn-check-all-sources">${icon('refresh')} 全部测速</button>
           <button class="btn btn-sm" id="btn-reload-sources">重新加载</button>
           <button class="btn btn-sm" id="btn-open-sources-dir">${icon('folder')} 打开插件目录</button>
-          <button class="btn btn-primary btn-sm" id="btn-new-source">${icon('plus')} 新建规则 / 插件</button>
+          <button class="btn btn-primary btn-sm" id="btn-import-community">${icon('download')} 导入社区规则</button>
+          <button class="btn btn-sm" id="btn-new-source">${icon('plus')} 新建规则 / 插件</button>
         </div>
       </div>
 
@@ -219,6 +221,10 @@ export async function renderSourcesView(container, app) {
     const res = await api.openSourcesDir('user');
     if (res.ok) showToast(`已在系统文件管理器中打开：${res.path}`);
     else showToast(res.path ? `插件目录：${res.path}` : res.message || '无法打开目录');
+  });
+
+  container.querySelector('#btn-import-community').addEventListener('click', () => {
+    openCommunityImportModal({ onImported: () => loadSources() });
   });
 
   container.querySelector('#btn-new-source').addEventListener('click', () => {

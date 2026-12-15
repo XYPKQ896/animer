@@ -1,0 +1,19 @@
+{
+  "api": "5",
+  "type": "anime",
+  "name": "示例 Kazumi XPath 规则",
+  "version": "1.0",
+  "muliSources": true,
+  "useWebview": true,
+  "useNativePlayer": true,
+  "usePost": false,
+  "userAgent": "",
+  "baseURL": "https://example-anime-site.com/",
+  "searchURL": "https://example-anime-site.com/search?wd=@keyword",
+  "searchList": "//div[@class='search-list']/div[@class='item']",
+  "searchName": "//a[@class='title']/text()",
+  "searchResult": "//a[@class='title']",
+  "chapterRoads": "//div[@class='playlist']",
+  "chapterResult": "//a",
+  "referer": "https://example-anime-site.com/"
+}

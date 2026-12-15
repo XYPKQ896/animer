@@ -1,10 +1,13 @@
 import Cocoa
 import WebKit
 
-final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var serverProcess: Process?
+    private var snifferWebView: WKWebView?
+    private var snifferRequestId: String?
+    private var snifferTimeout: DispatchWorkItem?
     private let port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,6 +22,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        teardownSniffer()
         if let proc = serverProcess, proc.isRunning {
             proc.terminate()
             proc.waitUntilExit()
@@ -92,9 +96,38 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         config.applicationNameForUserAgent = "AnimerMacApp/1.0"
+        config.userContentController.add(self, name: "animerSniff")
+
+        let bridgeSource = #"""
+        window.__ANIMER_NATIVE_MACOS__ = true;
+        window.__ANIMER_SNIFF_PENDING__ = {};
+        window.__ANIMER_SNIFF_RESOLVE__ = function(id, url) {
+          var cb = window.__ANIMER_SNIFF_PENDING__[id];
+          if (cb) {
+            delete window.__ANIMER_SNIFF_PENDING__[id];
+            cb(url || null);
+          }
+        };
+        window.__ANIMER_SNIFF_STREAM__ = function(pageUrl, headers) {
+          return new Promise(function(resolve) {
+            var id = 'sniff_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            window.__ANIMER_SNIFF_PENDING__[id] = resolve;
+            try {
+              window.webkit.messageHandlers.animerSniff.postMessage({
+                id: id,
+                url: String(pageUrl || ''),
+                headers: headers || {}
+              });
+            } catch (e) {
+              delete window.__ANIMER_SNIFF_PENDING__[id];
+              resolve(null);
+            }
+          });
+        };
+        """#
 
         let nativeFlagScript = WKUserScript(
-            source: "window.__ANIMER_NATIVE_MACOS__ = true;",
+            source: bridgeSource,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -111,6 +144,152 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // MARK: - Native Offscreen WKWebView Stream Sniffer (for Kazumi useWebview play pages)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "animerSniff",
+           let dict = message.body as? [String: Any],
+           let reqId = dict["id"] as? String,
+           let pageUrl = dict["url"] as? String {
+            let headers = dict["headers"] as? [String: String] ?? [:]
+            startMediaSniffer(id: reqId, pageUrl: pageUrl, headers: headers)
+            return
+        }
+
+        if message.name == "animerSniffHit",
+           let foundUrl = message.body as? String,
+           !foundUrl.isEmpty {
+            finishMediaSniffer(url: foundUrl)
+        }
+    }
+
+    private func teardownSniffer() {
+        snifferTimeout?.cancel()
+        snifferTimeout = nil
+        if let wv = snifferWebView {
+            wv.stopLoading()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "animerSniffHit")
+            snifferWebView = nil
+        }
+    }
+
+    private func startMediaSniffer(id: String, pageUrl: String, headers: [String: String]) {
+        if let prevId = snifferRequestId {
+            resolveSniffPromise(id: prevId, url: nil)
+        }
+        teardownSniffer()
+        snifferRequestId = id
+
+        guard let targetUrl = URL(string: pageUrl) else {
+            finishMediaSniffer(url: nil)
+            return
+        }
+
+        let sniffCfg = WKWebViewConfiguration()
+        sniffCfg.mediaTypesRequiringUserActionForPlayback = []
+        sniffCfg.userContentController.add(self, name: "animerSniffHit")
+
+        let snifferJs = #"""
+        (function() {
+          if (window.__animerHooked) return;
+          window.__animerHooked = true;
+          var mediaRe = /\.(m3u8|mp4|m4v|webm)(\?|$|#)/i;
+          var badRe = /(doubleclick|googlesyndication|adservice|analytics|cnzz)/i;
+          var sent = false;
+          function report(u) {
+            if (sent || !u || typeof u !== 'string') return;
+            var abs = u;
+            try { abs = new URL(u, location.href).href; } catch (e) {}
+            if (!/^https?:\/\//i.test(abs)) return;
+            if (badRe.test(abs)) return;
+            if (mediaRe.test(abs)) {
+              sent = true;
+              try { window.webkit.messageHandlers.animerSniffHit.postMessage(abs); } catch (e) {}
+            }
+          }
+          var origFetch = window.fetch;
+          if (origFetch) {
+            window.fetch = function(input) {
+              var u = typeof input === 'string' ? input : (input && input.url);
+              report(u);
+              return origFetch.apply(this, arguments);
+            };
+          }
+          var origOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function(method, url) {
+            report(url);
+            return origOpen.apply(this, arguments);
+          };
+          var origSetAttr = Element.prototype.setAttribute;
+          Element.prototype.setAttribute = function(name, value) {
+            if (name && String(name).toLowerCase() === 'src') report(String(value));
+            return origSetAttr.apply(this, arguments);
+          };
+          function scanDom() {
+            if (sent) return;
+            var nodes = document.querySelectorAll('video, source');
+            for (var i = 0; i < nodes.length; i++) {
+              report(nodes[i].currentSrc || nodes[i].src || nodes[i].getAttribute('src'));
+            }
+            if (window.performance && performance.getEntriesByType) {
+              var entries = performance.getEntriesByType('resource');
+              for (var j = 0; j < entries.length; j++) {
+                report(entries[j].name);
+              }
+            }
+          }
+          setInterval(scanDom, 450);
+          document.addEventListener('DOMContentLoaded', scanDom);
+        })();
+        """#
+
+        let hookScript = WKUserScript(source: snifferJs, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        sniffCfg.userContentController.addUserScript(hookScript)
+
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 640), configuration: sniffCfg)
+        if let ua = headers["User-Agent"] ?? headers["user-agent"], !ua.isEmpty {
+            wv.customUserAgent = ua
+        }
+        snifferWebView = wv
+
+        var request = URLRequest(url: targetUrl)
+        for (k, v) in headers {
+            if k.lowercased() != "host" {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        wv.load(request)
+
+        let timeoutWork = DispatchWorkItem { [weak self] in
+            self?.finishMediaSniffer(url: nil)
+        }
+        snifferTimeout = timeoutWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: timeoutWork)
+    }
+
+    private func finishMediaSniffer(url: String?) {
+        let reqId = snifferRequestId
+        snifferRequestId = nil
+        teardownSniffer()
+        if let id = reqId {
+            resolveSniffPromise(id: id, url: url)
+        }
+    }
+
+    private func resolveSniffPromise(id: String, url: String?) {
+        let payload: [Any] = [id, url as Any]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let js = "(function(a){ window.__ANIMER_SNIFF_RESOLVE__(a[0], a[1]); })(\(json));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    // MARK: - Local Node Backend Management
+
     private func findNodeBinary() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidates = [
@@ -121,7 +300,6 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             "\(home)/.volta/bin/node",
             "\(home)/.asdf/shims/node",
         ]
-        // Also scan nvm versions if present
         let nvmDir = "\(home)/.nvm/versions/node"
         if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmDir) {
             for v in versions.sorted().reversed() {
@@ -133,7 +311,6 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
                 return path
             }
         }
-        // Fallback: query user's login zsh PATH (covers fnm, mise, custom brew prefixes, etc.)
         let probe = Process()
         probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
         probe.arguments = ["-lc", "command -v node"]
@@ -239,7 +416,6 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         webView.reload()
     }
 
-    // Open external target="_blank" or non-localhost links in default macOS browser
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if let url = navigationAction.request.url,
            let host = url.host,

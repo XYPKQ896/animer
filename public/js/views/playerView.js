@@ -455,8 +455,37 @@ export async function renderPlayerView(container, app, params = {}) {
     }
 
     try {
-      const resolved = await api.resolveStream(currentSourceId, epObj.url);
+      let resolved = await api.resolveStream(currentSourceId, epObj.url);
       if (isDestroyed) return;
+
+      // For JS-rendered Kazumi play pages, leverage native macOS WKWebView sniffer when available
+      if (resolved?.needsWebviewSniff && resolved.playPageUrl) {
+        if (typeof window.__ANIMER_SNIFF_STREAM__ === 'function') {
+          showLoading(`正在通过 macOS 原生 WebView 嗅探视频流…`);
+          const sniffedUrl = await window.__ANIMER_SNIFF_STREAM__(resolved.playPageUrl, resolved.headers || {});
+          if (isDestroyed) return;
+          if (!sniffedUrl) {
+            throw new Error('原生 WebView 嗅探超时，未能捕获 .m3u8 / .mp4 地址，建议切换线路或其他动漫源');
+          }
+          const reg = await api.registerProxyStream({
+            url: sniffedUrl,
+            headers: resolved.headers || {},
+            type: /\.m3u8/i.test(sniffedUrl) ? 'hls' : 'auto',
+          });
+          resolved = {
+            ...resolved,
+            needsWebviewSniff: false,
+            rawUrl: sniffedUrl,
+            proxyPath: reg.proxyPath,
+            proxyUrl: reg.proxyUrl,
+            type: reg.isHls ? 'hls' : 'mp4',
+            quality: 'WebView 自动嗅探',
+          };
+        } else {
+          throw new Error('该 Kazumi 播放页为动态 JS 渲染，请使用原生 Animer.app 客户端自动嗅探，或在右侧切换其他线路/源');
+        }
+      }
+
       currentStream = resolved;
 
       const routeName = currentRoutes[currentRouteIndex]?.name || '默认线路';

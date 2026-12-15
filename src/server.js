@@ -9,6 +9,7 @@ import { createDanmakuService } from './services/danmaku.js';
 import { handleDemoUpstream } from './services/demoUpstream.js';
 import { createExternalPlayerService } from './services/externalPlayer.js';
 import { createProxyService } from './services/proxy.js';
+import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
 import { parseRequestUrl, readJsonBody, readTextBody, sendError, sendJson, setCorsHeaders } from './utils/http.js';
 
@@ -52,6 +53,7 @@ export async function createAppServer(overrides = {}) {
 
   const bangumiService = createBangumiService(config, store);
   const sourceManager = createSourceManager(config, store, proxyService, getServerOrigin);
+  const ruleImporter = createRuleImporter(config, sourceManager);
   const danmakuService = createDanmakuService(config, store);
   const externalPlayerService = createExternalPlayerService(store);
 
@@ -172,6 +174,23 @@ export async function createAppServer(overrides = {}) {
         content: body.content,
       });
       sendJson(res, 200, { ...data, sources: sourceManager.listSources() });
+      return true;
+    }
+    if (pathname === '/api/sources/import/preview' && method === 'POST') {
+      const body = await readJsonBody(req, 6 * 1024 * 1024);
+      const data = await ruleImporter.parseAndPreview({
+        rawText: body.rawText || '',
+        subscriptionUrl: body.subscriptionUrl || '',
+      });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/sources/import/commit' && method === 'POST') {
+      const body = await readJsonBody(req, 6 * 1024 * 1024);
+      const data = await ruleImporter.commitImport(body.items || [], {
+        disableBuiltinDemo: body.disableBuiltinDemo !== false,
+      });
+      sendJson(res, 200, data);
       return true;
     }
     if (pathname === '/api/sources/open-dir' && method === 'POST') {
