@@ -57,6 +57,13 @@ npm run package:pkg   # 生成 dist/Animer-1.2.0-arm64.pkg（双击向导式安�
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。
 
+### 应用内一键更新（类似 Kazumi 直接替换重启）
+
+首次安装好 `/Applications/Animer.app` 后，**后续版本无需再手动下载、解压、覆盖**，直接在软件内 **「设置 → 软件更新」** 完成：
+
+- **在线检查与一键更新**：支持 **GitHub Releases**（可选填国内下载加速前缀）或任意静态托管的 **自定义 `latest.json` 更新清单**；启动时默认后台静默检查，发现新版本后自动在侧栏标红点提示，点击「一键下载 → 立即替换并重启」自动完成原子替换、失败自动回滚与重启。
+- **本地更新包原地热更新**：若暂未配置 GitHub Release，直接点击「**导入本地更新包（.zip / .dmg）**」选中新版本压缩包，软件会自动校验、更新包内核心代码与版本号、保留内置 Node/图标及全部个人数据（`~/Library/Application Support/Animer`），一键重启生效。
+
 ### 方式三：轻量开发 / 浏览器运行
 
 ```bash

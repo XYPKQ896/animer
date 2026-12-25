@@ -79,6 +79,24 @@ export async function readTextBody(req, maxBytes = 4 * 1024 * 1024) {
   });
 }
 
+export async function readBinaryBody(req, maxBytes = 150 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Update package exceeds 150MB limit'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 export function parseRequestUrl(req) {
   const host = req.headers.host || '127.0.0.1';
   return new URL(req.url || '/', `http://${host}`);

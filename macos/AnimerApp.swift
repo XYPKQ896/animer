@@ -375,6 +375,8 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
         var env = ProcessInfo.processInfo.environment
         env["ANIMER_APP_MODE"] = "1"
+        env["ANIMER_APP_BUNDLE"] = Bundle.main.bundlePath
+        env["ANIMER_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         env["ANIMER_PORT"] = String(port)
         env["ANIMER_HOST"] = "127.0.0.1"
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\(env["PATH"] ?? "")"

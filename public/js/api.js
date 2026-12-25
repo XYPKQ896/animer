@@ -133,6 +133,25 @@ export const api = {
   clearCache: (prefix = '') => request('/api/cache/clear', { method: 'POST', body: JSON.stringify({ prefix }) }),
   exportData: () => request('/api/data/export'),
   importData: (bundle) => request('/api/data/import', { method: 'POST', body: JSON.stringify(bundle) }),
+
+  // In-App Self-Updater
+  getUpdateStatus: () => request('/api/update/status'),
+  checkUpdate: (opts = {}) => request('/api/update/check', { method: 'POST', body: JSON.stringify(opts) }),
+  downloadUpdate: (opts = {}) => request('/api/update/download', { method: 'POST', body: JSON.stringify(opts) }),
+  uploadUpdatePackage: async (file) => {
+    const resp = await fetch('/api/update/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-Filename': encodeURIComponent(file.name || 'animer-update.zip'),
+      },
+      body: file,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data;
+  },
+  applyUpdate: (opts = {}) => request('/api/update/apply', { method: 'POST', body: JSON.stringify(opts) }),
 };
 
 export function escapeHtml(str = '') {

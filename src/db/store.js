@@ -20,6 +20,10 @@ export const DEFAULT_SETTINGS = {
   danmakuHideBottom: false,
   danmakuDensity: 1.0,
   useCdnHlsFallback: true,
+  autoCheckUpdates: true,
+  updateRepo: 'Ray1917/animer',
+  updateMirrorPrefix: '',
+  updateManifestUrl: '',
 };
 
 let sqliteModule = null;

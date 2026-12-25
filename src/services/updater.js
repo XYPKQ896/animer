@@ -1,0 +1,659 @@
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fetchWithTimeout, isHttpUrl } from '../utils/http.js';
+
+/**
+ * Compares two semantic version strings (e.g. "v1.3.0" vs "1.2.10").
+ * Returns 1 if a > b, -1 if a < b, 0 if equal.
+ */
+export function compareSemver(a = '0.0.0', b = '0.0.0') {
+  const parse = (v) => {
+    const clean = String(v || '').trim().replace(/^v/i, '');
+    const [mainPart, prePart = ''] = clean.split('-', 2);
+    const nums = mainPart.split('.').map((n) => parseInt(n, 10) || 0);
+    while (nums.length < 3) nums.push(0);
+    return { nums: nums.slice(0, 3), pre: prePart };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
+  }
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  if (pa.pre === pb.pre) return 0;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function shellQuote(str) {
+  return `'${String(str).replace(/'/g, `'\\''`)}'`;
+}
+
+function detectInstallMode(config) {
+  if (config.appBundlePath && fs.existsSync(config.appBundlePath)) {
+    return {
+      mode: 'macos-app',
+      bundlePath: config.appBundlePath,
+      appDir: path.join(config.appBundlePath, 'Contents', 'Resources', 'app'),
+    };
+  }
+  // Also auto-detect if running directly inside *.app/Contents/Resources/app
+  const marker = `${path.sep}Contents${path.sep}Resources${path.sep}app`;
+  const idx = config.rootDir.indexOf(marker);
+  if (idx > 0) {
+    const bundlePath = config.rootDir.slice(0, idx);
+    if (bundlePath.endsWith('.app') && fs.existsSync(bundlePath)) {
+      return {
+        mode: 'macos-app',
+        bundlePath,
+        appDir: config.rootDir,
+      };
+    }
+  }
+  return {
+    mode: 'portable-dir',
+    bundlePath: '',
+    appDir: config.rootDir,
+  };
+}
+
+function applyMirrorPrefix(url, mirrorPrefix) {
+  const prefix = String(mirrorPrefix || '').trim();
+  if (!prefix || !url) return url;
+  if (!/^https:\/\/(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(url)) {
+    return url;
+  }
+  const normalized = prefix.endsWith('/') ? prefix : `${prefix}/`;
+  return `${normalized}${url}`;
+}
+
+function pickBestReleaseAsset(assets = [], arch = process.arch) {
+  const list = Array.isArray(assets) ? assets : [];
+  const preferArch = arch === 'arm64' ? /arm64|aarch64/i : /x64|x86_64|intel/i;
+
+  const scoreAsset = (a) => {
+    const name = String(a?.name || '');
+    const url = String(a?.browser_download_url || a?.url || '');
+    if (!url) return -1;
+    let score = 0;
+    if (/\.app\.zip$/i.test(name)) score += 100;
+    else if (/\.dmg$/i.test(name)) score += 85;
+    else if (/animer.*\.zip$/i.test(name)) score += 70;
+    else if (/\.zip$/i.test(name)) score += 50;
+    else return -1;
+
+    if (preferArch.test(name)) score += 20;
+    if (/macos|darwin/i.test(name)) score += 10;
+    return score;
+  };
+
+  let best = null;
+  let bestScore = -1;
+  for (const a of list) {
+    const s = scoreAsset(a);
+    if (s > bestScore) {
+      bestScore = s;
+      best = a;
+    }
+  }
+  if (!best) return null;
+  const name = String(best.name || '');
+  return {
+    name,
+    url: best.browser_download_url || best.url,
+    size: Number(best.size || 0),
+    kind: /\.dmg$/i.test(name) ? 'dmg' : /\.app\.zip$/i.test(name) ? 'app-zip' : 'source-zip',
+  };
+}
+
+function extractArchive(archivePath, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const lower = archivePath.toLowerCase();
+
+  if (lower.endsWith('.dmg')) {
+    if (process.platform !== 'darwin') {
+      throw new Error('DMG 镜像解压仅支持在 macOS 上执行');
+    }
+    const mountDir = path.join(destDir, '_dmg_mount');
+    fs.mkdirSync(mountDir, { recursive: true });
+    try {
+      execFileSync('hdiutil', ['attach', archivePath, '-nobrowse', '-readonly', '-mountpoint', mountDir], {
+        stdio: 'pipe',
+      });
+      const appInDmg = path.join(mountDir, 'Animer.app');
+      if (!fs.existsSync(appInDmg)) {
+        throw new Error('DMG 镜像内未找到 Animer.app');
+      }
+      const targetApp = path.join(destDir, 'Animer.app');
+      execFileSync('ditto', [appInDmg, targetApp], { stdio: 'pipe' });
+    } finally {
+      try {
+        execFileSync('hdiutil', ['detach', mountDir, '-force'], { stdio: 'pipe' });
+      } catch {
+        // ignore unmount errors
+      }
+    }
+    return;
+  }
+
+  if (lower.endsWith('.zip')) {
+    if (process.platform === 'darwin') {
+      execFileSync('ditto', ['-xk', archivePath, destDir], { stdio: 'pipe' });
+      return;
+    }
+    // Cross-platform fallback for Linux tests & dev environments
+    try {
+      execFileSync('unzip', ['-q', '-o', archivePath, '-d', destDir], { stdio: 'pipe' });
+    } catch {
+      execFileSync(
+        'python3',
+        ['-c', 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', archivePath, destDir],
+        { stdio: 'pipe' }
+      );
+    }
+    return;
+  }
+
+  throw new Error('不支持的更新包格式，请提供 .zip 或 .dmg 文件');
+}
+
+function findExtractedPayload(extractDir) {
+  // 1. Prebuilt Animer.app directly or 1-level deep
+  const directApp = path.join(extractDir, 'Animer.app');
+  if (fs.existsSync(path.join(directApp, 'Contents', 'MacOS', 'Animer'))) {
+    const pkgFile = path.join(directApp, 'Contents', 'Resources', 'app', 'package.json');
+    const ver = fs.existsSync(pkgFile) ? JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version : '';
+    return { kind: 'macos-app', path: directApp, version: ver };
+  }
+
+  const entries = fs.readdirSync(extractDir).filter((n) => !n.startsWith('.') && n !== '__MACOSX');
+  for (const name of entries) {
+    const p = path.join(extractDir, name);
+    if (!fs.statSync(p).isDirectory()) continue;
+    const nestedApp = path.join(p, 'Animer.app');
+    if (fs.existsSync(path.join(nestedApp, 'Contents', 'MacOS', 'Animer'))) {
+      const pkgFile = path.join(nestedApp, 'Contents', 'Resources', 'app', 'package.json');
+      const ver = fs.existsSync(pkgFile) ? JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version : '';
+      return { kind: 'macos-app', path: nestedApp, version: ver };
+    }
+  }
+
+  // 2. Source / hot-patch directory containing src/server.js + public/index.html + package.json
+  const candidates = [extractDir, ...entries.map((n) => path.join(extractDir, n))];
+  for (const dir of candidates) {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+    if (
+      fs.existsSync(path.join(dir, 'src', 'server.js')) &&
+      fs.existsSync(path.join(dir, 'public', 'index.html')) &&
+      fs.existsSync(path.join(dir, 'package.json'))
+    ) {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      return { kind: 'source-tree', path: dir, version: pkg.version || '' };
+    }
+  }
+
+  throw new Error('更新包内容校验失败：未找到有效的 Animer.app 或 Animer 核心程序文件');
+}
+
+function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
+  const stagedApp = path.join(stageRoot, 'Animer.app');
+  if (process.platform === 'darwin') {
+    execFileSync('ditto', [currentBundlePath, stagedApp], { stdio: 'pipe' });
+  } else {
+    fs.cpSync(currentBundlePath, stagedApp, { recursive: true });
+  }
+
+  const appRes = path.join(stagedApp, 'Contents', 'Resources', 'app');
+  fs.mkdirSync(appRes, { recursive: true });
+
+  for (const item of ['src', 'public', 'sources', 'assets', 'package.json']) {
+    const srcItem = path.join(sourceTreeDir, item);
+    if (!fs.existsSync(srcItem)) continue;
+    const dstItem = path.join(appRes, item);
+    fs.rmSync(dstItem, { recursive: true, force: true });
+    fs.cpSync(srcItem, dstItem, { recursive: true });
+  }
+
+  // Update Info.plist version string if package.json version changed
+  const pkgPath = path.join(sourceTreeDir, 'package.json');
+  const plistPath = path.join(stagedApp, 'Contents', 'Info.plist');
+  if (fs.existsSync(pkgPath) && fs.existsSync(plistPath)) {
+    const newVer = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '';
+    if (newVer) {
+      let plist = fs.readFileSync(plistPath, 'utf8');
+      plist = plist.replace(
+        /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/,
+        `$1${newVer}$2`
+      );
+      plist = plist.replace(
+        /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/,
+        `$1${newVer}$2`
+      );
+      fs.writeFileSync(plistPath, plist, 'utf8');
+    }
+  }
+
+  // On macOS, if Swift shell changed and swiftc is available, recompile Contents/MacOS/Animer too!
+  const newSwift = path.join(sourceTreeDir, 'macos', 'AnimerApp.swift');
+  const hashFile = path.join(appRes, '.swift-sha256');
+  if (process.platform === 'darwin' && fs.existsSync(newSwift)) {
+    const newHash = sha256File(newSwift);
+    const oldHash = fs.existsSync(hashFile) ? fs.readFileSync(hashFile, 'utf8').trim() : '';
+    if (newHash !== oldHash) {
+      try {
+        const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+        execFileSync(
+          'swiftc',
+          [
+            '-O',
+            '-target',
+            `${arch}-apple-macosx13.0`,
+            '-framework',
+            'Cocoa',
+            '-framework',
+            'WebKit',
+            newSwift,
+            '-o',
+            path.join(stagedApp, 'Contents', 'MacOS', 'Animer'),
+          ],
+          { stdio: 'pipe' }
+        );
+        fs.writeFileSync(hashFile, `${newHash}\n`, 'utf8');
+      } catch {
+        // Keep existing native shell binary if swiftc is not installed; JS/UI update still succeeds!
+      }
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    try {
+      execFileSync('xattr', ['-cr', stagedApp], { stdio: 'ignore' });
+      execFileSync('codesign', ['--force', '--deep', '--sign', '-', stagedApp], { stdio: 'ignore' });
+    } catch {
+      // ignore codesign warnings
+    }
+  }
+
+  return stagedApp;
+}
+
+export function createUpdaterService(config, store) {
+  const installInfo = detectInstallMode(config);
+
+  let state = {
+    status: 'idle', // idle | checking | available | up_to_date | downloading | staging | ready | applying | error
+    currentVersion: config.version,
+    installMode: installInfo.mode,
+    bundlePath: installInfo.bundlePath,
+    latest: null,
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: '',
+    error: '',
+    lastCheckedAt: null,
+    stagedUpdate: null, // { workDir, kind, stagedPath, version, sourceLabel }
+  };
+
+  function getStatus() {
+    return {
+      status: state.status,
+      currentVersion: state.currentVersion,
+      installMode: state.installMode,
+      bundlePath: state.bundlePath,
+      latest: state.latest,
+      progress: state.progress,
+      downloadedBytes: state.downloadedBytes,
+      totalBytes: state.totalBytes,
+      message: state.message,
+      error: state.error,
+      lastCheckedAt: state.lastCheckedAt,
+      stagedReady: Boolean(state.stagedUpdate),
+      stagedVersion: state.stagedUpdate?.version || '',
+      stagedSource: state.stagedUpdate?.sourceLabel || '',
+    };
+  }
+
+  function cleanupStaged() {
+    if (state.stagedUpdate?.workDir && fs.existsSync(state.stagedUpdate.workDir)) {
+      fs.rmSync(state.stagedUpdate.workDir, { recursive: true, force: true });
+    }
+    state.stagedUpdate = null;
+  }
+
+  async function checkForUpdates(overrides = {}) {
+    const settings = store.getSettings();
+    const manifestUrl = String(overrides.manifestUrl ?? settings.updateManifestUrl ?? '').trim();
+    const repo = String(overrides.repo ?? settings.updateRepo ?? 'Ray1917/animer').trim();
+    const mirrorPrefix = String(overrides.mirrorPrefix ?? settings.updateMirrorPrefix ?? '').trim();
+
+    state.status = 'checking';
+    state.error = '';
+    state.message = '正在检查新版本…';
+
+    try {
+      let latestInfo = null;
+
+      if (manifestUrl) {
+        if (!isHttpUrl(manifestUrl)) throw new Error('自定义更新清单地址必须以 http:// 或 https:// 开头');
+        const resp = await fetchWithTimeout(manifestUrl, { headers: { Accept: 'application/json' } }, 10000);
+        if (!resp.ok) throw new Error(`拉取更新清单失败 (HTTP ${resp.status})`);
+        const data = await resp.json();
+        const rawDownloadUrl = data.appZipUrl || data.dmgUrl || data.hotPatchUrl || data.url || '';
+        const finalUrl = applyMirrorPrefix(rawDownloadUrl, mirrorPrefix);
+        latestInfo = {
+          version: String(data.version || '').replace(/^v/i, ''),
+          notes: String(data.notes || data.body || ''),
+          publishedAt: data.publishedAt || data.published_at || '',
+          htmlUrl: data.htmlUrl || manifestUrl,
+          downloadUrl: finalUrl,
+          assetName: data.assetName || (finalUrl ? path.basename(new URL(finalUrl).pathname) : ''),
+          assetSize: Number(data.size || 0),
+          sha256: String(data.sha256 || '').trim().toLowerCase(),
+          source: 'manifest',
+        };
+      } else {
+        if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
+          throw new Error('GitHub 仓库格式应为 owner/repo（例如 Ray1917/animer）');
+        }
+        const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+        const resp = await fetchWithTimeout(
+          apiUrl,
+          {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': config.bangumiUserAgent,
+            },
+          },
+          10000
+        );
+        if (resp.status === 404) {
+          throw new Error('该仓库尚未发布任何 GitHub Release（可推送 v1.x.x 标签触发自动打包，或使用本地更新包）');
+        }
+        if (!resp.ok) {
+          throw new Error(`GitHub Release 接口返回 HTTP ${resp.status}`);
+        }
+        const release = await resp.json();
+        const asset = pickBestReleaseAsset(release.assets || []);
+        const downloadUrl = asset
+          ? applyMirrorPrefix(asset.url, mirrorPrefix)
+          : release.zipball_url
+            ? applyMirrorPrefix(release.zipball_url, mirrorPrefix)
+            : '';
+
+        latestInfo = {
+          version: String(release.tag_name || release.name || '').replace(/^v/i, ''),
+          notes: String(release.body || ''),
+          publishedAt: release.published_at || '',
+          htmlUrl: release.html_url || `https://github.com/${repo}/releases`,
+          downloadUrl,
+          assetName: asset ? asset.name : `Animer-${release.tag_name || 'latest'}.zip`,
+          assetSize: asset ? asset.size : 0,
+          sha256: '',
+          source: 'github-releases',
+        };
+      }
+
+      const hasUpdate = Boolean(latestInfo.version && compareSemver(latestInfo.version, config.version) > 0);
+      state.latest = { ...latestInfo, hasUpdate };
+      state.lastCheckedAt = Date.now();
+      state.status = hasUpdate ? 'available' : 'up_to_date';
+      state.message = hasUpdate
+        ? `发现新版本 v${latestInfo.version}`
+        : `当前已是最新版本 (v${config.version})`;
+
+      return getStatus();
+    } catch (err) {
+      state.lastCheckedAt = Date.now();
+      state.status = 'error';
+      state.error = err.message;
+      state.message = `检查更新失败：${err.message}`;
+      return getStatus();
+    }
+  }
+
+  function stageArchiveFile(archivePath, { expectedSha256 = '', sourceLabel = '' } = {}) {
+    state.status = 'staging';
+    state.message = '正在校验并解压更新包…';
+
+    if (expectedSha256) {
+      const actual = sha256File(archivePath);
+      if (actual.toLowerCase() !== expectedSha256.toLowerCase()) {
+        throw new Error(`更新包 SHA-256 校验不匹配（期望 ${expectedSha256.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）`);
+      }
+    }
+
+    const workDir = path.dirname(archivePath);
+    const extractDir = path.join(workDir, 'extracted');
+    extractArchive(archivePath, extractDir);
+
+    const payload = findExtractedPayload(extractDir);
+    let stagedPath = payload.path;
+    let stagedKind = payload.kind;
+
+    // If running inside an installed macOS Animer.app and given a source zip, build a complete staged Animer.app!
+    if (installInfo.mode === 'macos-app' && payload.kind === 'source-tree') {
+      const stageAppRoot = path.join(workDir, 'staged-app');
+      fs.mkdirSync(stageAppRoot, { recursive: true });
+      stagedPath = stageNewMacAppFromSource(installInfo.bundlePath, payload.path, stageAppRoot);
+      stagedKind = 'macos-app';
+    }
+
+    state.stagedUpdate = {
+      workDir,
+      kind: stagedKind,
+      stagedPath,
+      version: payload.version || state.latest?.version || '',
+      sourceLabel: sourceLabel || path.basename(archivePath),
+    };
+    state.status = 'ready';
+    state.progress = 100;
+    state.message = `更新包已就绪${state.stagedUpdate.version ? ` (v${state.stagedUpdate.version})` : ''}，点击「立即替换并重启」即可完成更新`;
+    return getStatus();
+  }
+
+  async function downloadAndStage({ downloadUrl = '', assetName = '', expectedSha256 = '' } = {}) {
+    const targetUrl = downloadUrl || state.latest?.downloadUrl || '';
+    if (!isHttpUrl(targetUrl)) {
+      throw new Error('缺少有效的更新包下载地址');
+    }
+
+    cleanupStaged();
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-update-'));
+    const guessName = assetName || state.latest?.assetName || path.basename(new URL(targetUrl).pathname) || 'update.zip';
+    const safeName = guessName.replace(/[^a-zA-Z0-9._-]/g, '-');
+    const finalName = /\.(zip|dmg)$/i.test(safeName) ? safeName : `${safeName}.zip`;
+    const archivePath = path.join(workDir, finalName);
+
+    state.status = 'downloading';
+    state.progress = 0;
+    state.downloadedBytes = 0;
+    state.totalBytes = Number(state.latest?.assetSize || 0);
+    state.error = '';
+    state.message = `正在下载 ${finalName}…`;
+
+    try {
+      const resp = await fetchWithTimeout(targetUrl, { headers: { 'User-Agent': config.bangumiUserAgent } }, 120000);
+      if (!resp.ok || !resp.body) {
+        throw new Error(`下载更新包失败 (HTTP ${resp.status})`);
+      }
+
+      const contentLen = Number(resp.headers.get('content-length') || state.totalBytes || 0);
+      state.totalBytes = contentLen;
+
+      const out = fs.createWriteStream(archivePath);
+      const reader = resp.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          out.write(Buffer.from(value));
+          state.downloadedBytes += value.byteLength;
+          if (contentLen > 0) {
+            state.progress = Math.min(99, Math.round((state.downloadedBytes / contentLen) * 100));
+          }
+        }
+      } finally {
+        await new Promise((resolve) => out.end(resolve));
+      }
+
+      return stageArchiveFile(archivePath, {
+        expectedSha256: expectedSha256 || state.latest?.sha256 || '',
+        sourceLabel: finalName,
+      });
+    } catch (err) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+      state.status = 'error';
+      state.error = err.message;
+      state.message = `下载更新失败：${err.message}`;
+      throw err;
+    }
+  }
+
+  function stageUploadedBuffer(buffer, fileName = 'animer-update.zip') {
+    if (!buffer || buffer.length < 100) {
+      throw new Error('上传的更新包内容为空或无效');
+    }
+    cleanupStaged();
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-update-'));
+    const safeName = path.basename(String(fileName || 'animer-update.zip')).replace(/[^a-zA-Z0-9._-]/g, '-');
+    const finalName = /\.(zip|dmg)$/i.test(safeName) ? safeName : `${safeName}.zip`;
+    const archivePath = path.join(workDir, finalName);
+
+    try {
+      fs.writeFileSync(archivePath, buffer);
+      return stageArchiveFile(archivePath, { sourceLabel: finalName });
+    } catch (err) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+      state.status = 'error';
+      state.error = err.message;
+      state.message = `更新包解析失败：${err.message}`;
+      throw err;
+    }
+  }
+
+  function buildSwapScript() {
+    if (!state.stagedUpdate) {
+      throw new Error('没有已就绪的更新包，请先下载或选择本地更新包');
+    }
+
+    const { workDir, kind, stagedPath } = state.stagedUpdate;
+    const helperPath = path.join(workDir, 'apply-update.sh');
+    const nodePid = process.pid;
+    const parentPid = config.parentPid || 0;
+
+    if (installInfo.mode === 'macos-app' && kind === 'macos-app') {
+      const targetApp = installInfo.bundlePath;
+      const backupApp = `${targetApp}.bak-${Date.now()}`;
+      const script = `#!/bin/sh
+set -e
+sleep 0.5
+# Gracefully ask macOS Animer.app to quit, then wait for parent & node processes to exit
+osascript -e 'tell application "Animer" to quit' >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  kill -0 ${nodePid} 2>/dev/null || break
+  sleep 0.3
+done
+kill -TERM ${nodePid} 2>/dev/null || true
+${parentPid > 0 ? `kill -TERM ${parentPid} 2>/dev/null || true` : ''}
+sleep 0.4
+
+TARGET=${shellQuote(targetApp)}
+STAGED=${shellQuote(stagedPath)}
+BACKUP=${shellQuote(backupApp)}
+WORKDIR=${shellQuote(workDir)}
+
+swap_app() {
+  rm -rf "$BACKUP"
+  mv "$TARGET" "$BACKUP"
+  if mv "$STAGED" "$TARGET"; then
+    xattr -cr "$TARGET" 2>/dev/null || true
+    rm -rf "$BACKUP"
+  else
+    mv "$BACKUP" "$TARGET" 2>/dev/null || true
+    exit 1
+  fi
+}
+
+if [ -w "$(dirname "$TARGET")" ] && [ -w "$TARGET" ]; then
+  swap_app
+else
+  # Request native macOS admin authentication dialog if /Applications requires elevation
+  osascript -e "do shell script \\"rm -rf '$BACKUP' && mv '$TARGET' '$BACKUP' && (mv '$STAGED' '$TARGET' && xattr -cr '$TARGET' && rm -rf '$BACKUP' || (mv '$BACKUP' '$TARGET'; exit 1))\\" with administrator privileges"
+fi
+
+rm -rf "$WORKDIR"
+open -n "$TARGET"
+`;
+      fs.writeFileSync(helperPath, script, { mode: 0o755 });
+      return { helperPath, mode: 'macos-app', target: targetApp };
+    }
+
+    // Portable directory mode: replace core directories in-place while preserving ./data and user files
+    const targetDir = installInfo.appDir;
+    const srcDir = kind === 'macos-app' ? path.join(stagedPath, 'Contents', 'Resources', 'app') : stagedPath;
+    const script = `#!/bin/sh
+set -e
+sleep 0.5
+TARGET=${shellQuote(targetDir)}
+SRC=${shellQuote(srcDir)}
+WORKDIR=${shellQuote(workDir)}
+
+for item in src public sources assets scripts macos package.json README.md; do
+  if [ -e "$SRC/$item" ]; then
+    rm -rf "$TARGET/$item"
+    cp -R "$SRC/$item" "$TARGET/$item"
+  fi
+done
+rm -rf "$WORKDIR"
+kill -TERM ${nodePid} 2>/dev/null || true
+`;
+    fs.writeFileSync(helperPath, script, { mode: 0o755 });
+    return { helperPath, mode: 'portable-dir', target: targetDir };
+  }
+
+  function applyStagedUpdate({ dryRun = false } = {}) {
+    const plan = buildSwapScript();
+    if (dryRun) {
+      return { ok: true, dryRun: true, ...plan };
+    }
+
+    state.status = 'applying';
+    state.message =
+      plan.mode === 'macos-app'
+        ? '正在替换 Animer.app 并自动重启，请稍候…'
+        : '正在替换核心文件并退出服务，请重新运行 npm start…';
+
+    const child = spawn('/bin/sh', [plan.helperPath], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+
+    return {
+      ok: true,
+      restarting: true,
+      mode: plan.mode,
+      target: plan.target,
+      message: state.message,
+    };
+  }
+
+  return {
+    getStatus,
+    checkForUpdates,
+    downloadAndStage,
+    stageUploadedBuffer,
+    applyStagedUpdate,
+    cleanupStaged,
+  };
+}

@@ -7,7 +7,8 @@ APP_BUNDLE="$DIST_DIR/Animer.app"
 MACOS_DIR="$APP_BUNDLE/Contents/MacOS"
 RES_DIR="$APP_BUNDLE/Contents/Resources"
 APP_RES="$RES_DIR/app"
-VERSION="${ANIMER_VERSION:-1.2.0}"
+PKG_VERSION="$(node -p "require('$ROOT_DIR/package.json').version" 2>/dev/null || echo 1.3.0)"
+VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
 
 BUNDLE_NODE=0
 NODE_BIN_OVERRIDE=""
@@ -61,6 +62,7 @@ cp -R "$ROOT_DIR/public" "$APP_RES/"
 cp -R "$ROOT_DIR/sources" "$APP_RES/"
 cp -R "$ROOT_DIR/assets" "$APP_RES/"
 cp "$ROOT_DIR/package.json" "$APP_RES/"
+shasum -a 256 "$ROOT_DIR/macos/AnimerApp.swift" | awk '{print $1}' > "$APP_RES/.swift-sha256"
 
 # Generate native macOS AppIcon.icns from 1024px PNG via built-in sips + iconutil
 ICON_PNG="$ROOT_DIR/assets/icon/Animer-1024.png"

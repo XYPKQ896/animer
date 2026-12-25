@@ -39,7 +39,7 @@ export function createConfig(overrides = {}) {
 
   return {
     appName: 'Animer',
-    version: '1.0.0',
+    version: '1.3.0',
     host,
     port,
     rootDir: ROOT_DIR,
@@ -50,8 +50,10 @@ export function createConfig(overrides = {}) {
     dataDir,
     dbPath: path.join(dataDir, 'animer.db'),
     jsonFallbackPath: path.join(dataDir, 'animer-store.json'),
+    appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
+    parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
-    bangumiUserAgent: 'Ray1917/animer/1.0.0 (https://github.com/Ray1917/animer)',
+    bangumiUserAgent: 'Ray1917/animer/1.3.0 (https://github.com/Ray1917/animer)',
     dandanplayBaseUrl: process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     envDandanplayAppId: process.env.DANDANPLAY_APP_ID || '',
     envDandanplayAppSecret: process.env.DANDANPLAY_APP_SECRET || '',

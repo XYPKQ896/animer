@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { hydrateIcons } from './components/icons.js';
 import { closeModal, openQuickSearchModal, openShortcutsModal } from './components/modals.js';
+import { showToast } from './components/toast.js';
 import { renderDetailView } from './views/detailView.js';
 import { renderLibraryView } from './views/libraryView.js';
 import { renderPlayerView } from './views/playerView.js';
@@ -194,6 +195,31 @@ async function bootstrap() {
   // Navigate to initial route
   const { route, params } = parseInitialHash();
   await app.navigate(route, params, { pushHistory: false });
+
+  // Silent background update check (never blocks startup or pops errors when offline)
+  setTimeout(async () => {
+    try {
+      const { settings } = await api.getSettings();
+      if (settings.autoCheckUpdates === false) return;
+      const upd = await api.checkUpdate();
+      const badge = document.getElementById('nav-update-badge');
+      if (upd.status === 'available' && upd.latest?.version) {
+        if (badge) badge.classList.remove('hidden');
+        showToast(`发现新版本 v${upd.latest.version}，支持应用内一键更新`, {
+          duration: 6000,
+          actionLabel: '前往更新',
+          onAction: () => {
+            app.state.historyStack = [];
+            app.navigate('settings', {}, { pushHistory: false });
+          },
+        });
+      } else if (badge) {
+        badge.classList.add('hidden');
+      }
+    } catch {
+      // ignore offline or unconfigured repo silently
+    }
+  }, 1800);
 }
 
 bootstrap();

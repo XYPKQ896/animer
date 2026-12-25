@@ -1,24 +1,108 @@
-import { api, escapeHtml } from '../api.js';
+import { api, escapeHtml, formatRelativeTime } from '../api.js';
 import { showToast } from '../components/toast.js';
 
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return '';
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export async function renderSettingsView(container) {
-  const [{ settings, dataDir, dbPath, storageEngine }, extInfo] = await Promise.all([
+  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus] = await Promise.all([
     api.getSettings(),
     api.getExternalPlayers(),
+    api.getUpdateStatus().catch(() => ({
+      status: 'idle',
+      currentVersion: '1.3.0',
+      installMode: 'portable-dir',
+      stagedReady: false,
+    })),
   ]);
 
   const iina = extInfo.players?.iina || {};
   const mpv = extInfo.players?.mpv || {};
+  let updateState = initialUpdateStatus;
 
   container.innerHTML = `
     <div class="page-container" style="max-width:860px">
       <div class="page-header">
         <div>
           <h1 class="page-title">设置</h1>
-          <p class="page-subtitle">配置弹弹play 开放弹幕网络、本机 IINA / mpv 联动与本地数据存储</p>
+          <p class="page-subtitle">软件自动更新、弹弹play 开放弹幕网络、本机 IINA / mpv 联动与本地数据存储</p>
         </div>
         <button class="btn btn-primary btn-sm" id="save-settings-btn">保存更改</button>
       </div>
+
+      <!-- In-App Software Update (Kazumi / macOS Style) -->
+      <section class="settings-group">
+        <h2 class="settings-group-title">软件更新（应用内自动替换与重启）</h2>
+        <div class="settings-card">
+          <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.3.0')}</span>
+                <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
+                  ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
+                </span>
+              </div>
+              <div class="settings-hint" id="update-status-desc" style="margin-top:5px"></div>
+            </div>
+            <div class="settings-control" style="flex-wrap:wrap">
+              <button class="btn btn-sm" id="btn-check-update">检查更新</button>
+              <label class="btn btn-sm" style="cursor:pointer" title="直接选择新版本 .zip 或 .dmg 更新包，无需手动解压覆盖">
+                导入本地更新包 (.zip / .dmg)
+                <input type="file" id="input-local-update-pkg" accept=".zip,.dmg" style="display:none" />
+              </label>
+            </div>
+          </div>
+
+          <div id="update-action-slot"></div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">启动时自动检查更新</div>
+              <div class="settings-hint">后台静默检测新版本并在侧边栏提醒，离线时自动跳过</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-auto-update" ${settings.autoCheckUpdates !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">GitHub Releases 更新源</div>
+              <div class="settings-hint">格式为 <code>owner/repo</code>，检查该仓库最新 Release 并自动匹配 macOS 安装包</div>
+            </div>
+            <div class="settings-control">
+              <input type="text" id="set-update-repo" class="input" placeholder="Ray1917/animer" value="${escapeHtml(settings.updateRepo || 'Ray1917/animer')}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">GitHub 下载加速前缀（可选）</div>
+              <div class="settings-hint">国内网络可填加速代理前缀（如 <code>https://ghfast.top/</code>），留空则直连</div>
+            </div>
+            <div class="settings-control">
+              <input type="text" id="set-update-mirror" class="input" placeholder="留空直连" value="${escapeHtml(settings.updateMirrorPrefix || '')}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">自定义更新清单 URL（可选，优先于 GitHub）</div>
+              <div class="settings-hint">可填入任意托管的 <code>latest.json</code> 地址（含 <code>version</code> 与 <code>appZipUrl</code>/<code>dmgUrl</code>），完全脱离 GitHub 依赖</div>
+            </div>
+            <div class="settings-control">
+              <input type="url" id="set-update-manifest" class="input" placeholder="https://your-domain.com/animer/latest.json" value="${escapeHtml(settings.updateManifestUrl || '')}" />
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Dandanplay Danmaku API -->
       <section class="settings-group">
@@ -172,7 +256,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">数据库位置（${escapeHtml(storageEngine)}）</div>
-              <div class="settings-hint selectable"><code>${escapeHtml(dbPath)}</code>（数据目录：<code>${escapeHtml(dataDir)}</code>）</div>
+              <div class="settings-hint selectable"><code>${escapeHtml(dbPath)}</code>（更新软件不会影响追番、历史与已导入源）</div>
             </div>
           </div>
 
@@ -195,9 +279,173 @@ export async function renderSettingsView(container) {
     </div>
   `;
 
+  // ---- Software Update UI Controller ----
+  const statusDescEl = container.querySelector('#update-status-desc');
+  const actionSlot = container.querySelector('#update-action-slot');
+
+  function renderUpdateBox() {
+    const s = updateState || {};
+    const lastCheck = s.lastCheckedAt ? `上次检查：${formatRelativeTime(s.lastCheckedAt)}` : '点击「检查更新」或直接导入本地 .zip / .dmg 更新包';
+    statusDescEl.textContent = s.message ? `${s.message}（${lastCheck}）` : lastCheck;
+
+    const badge = document.getElementById('nav-update-badge');
+    if (badge) badge.classList.toggle('hidden', s.status !== 'available' && !s.stagedReady);
+
+    if (s.status === 'downloading' || s.status === 'staging') {
+      actionSlot.innerHTML = `
+        <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:8px;background:rgba(10,132,255,0.06)">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px">
+            <span>${escapeHtml(s.message || '正在处理更新包…')}</span>
+            <span class="tabular">${s.progress || 0}%${s.totalBytes ? ` · ${formatBytes(s.downloadedBytes)} / ${formatBytes(s.totalBytes)}` : ''}</span>
+          </div>
+          <div class="progress-track" style="margin:0"><div class="progress-fill" style="width:${s.progress || 15}%"></div></div>
+        </div>
+      `;
+      return;
+    }
+
+    if (s.stagedReady) {
+      actionSlot.innerHTML = `
+        <div class="settings-row" style="background:rgba(48,209,88,0.08)">
+          <div>
+            <div class="settings-label" style="color:var(--green)">
+              更新包已就绪${s.stagedVersion ? `：v${escapeHtml(s.stagedVersion)}` : ''}（${escapeHtml(s.stagedSource || '本地更新包')}）
+            </div>
+            <div class="settings-hint">点击右侧按钮将自动备份旧版本、原子替换应用并重新启动，你的追番与源配置完整保留。</div>
+          </div>
+          <div class="settings-control">
+            <button class="btn btn-primary btn-sm" id="btn-apply-staged-update">立即替换并重启</button>
+          </div>
+        </div>
+      `;
+      actionSlot.querySelector('#btn-apply-staged-update')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = '正在替换并重启…';
+        try {
+          const res = await api.applyUpdate();
+          showToast(res.message || '正在应用更新并重启 Animer…', { duration: 8000 });
+        } catch (err) {
+          showToast(`应用更新失败：${err.message}`, { duration: 5000 });
+          btn.disabled = false;
+          btn.textContent = '立即替换并重启';
+        }
+      });
+      return;
+    }
+
+    if (s.status === 'available' && s.latest) {
+      actionSlot.innerHTML = `
+        <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:10px;background:rgba(10,132,255,0.07)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <div class="settings-label" style="color:var(--accent-text)">发现新版本 v${escapeHtml(s.latest.version)}</div>
+              <div class="settings-hint">
+                安装包：<code>${escapeHtml(s.latest.assetName || '自动匹配')}</code>
+                ${s.latest.assetSize ? ` · ${formatBytes(s.latest.assetSize)}` : ''}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px">
+              ${s.latest.htmlUrl ? `<a class="btn btn-sm" href="${escapeHtml(s.latest.htmlUrl)}" target="_blank" rel="noreferrer">查看发布页</a>` : ''}
+              <button class="btn btn-primary btn-sm" id="btn-download-update">一键下载并准备替换</button>
+            </div>
+          </div>
+          ${
+            s.latest.notes
+              ? `<pre class="selectable" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--border-hairline);font-family:var(--font-sans);font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:140px;overflow-y:auto">${escapeHtml(s.latest.notes)}</pre>`
+              : ''
+          }
+        </div>
+      `;
+
+      actionSlot.querySelector('#btn-download-update')?.addEventListener('click', async () => {
+        updateState = { ...updateState, status: 'downloading', progress: 5, message: '正在连接并下载更新包…' };
+        renderUpdateBox();
+        const poll = setInterval(async () => {
+          try {
+            updateState = await api.getUpdateStatus();
+            renderUpdateBox();
+          } catch {
+            // ignore poll error
+          }
+        }, 400);
+        try {
+          updateState = await api.downloadUpdate({});
+          showToast('更新包下载并校验完成，点击「立即替换并重启」即可生效');
+        } catch (err) {
+          updateState = await api.getUpdateStatus().catch(() => ({ ...updateState, status: 'error', error: err.message }));
+          showToast(`下载失败：${err.message}`, { duration: 4800 });
+        } finally {
+          clearInterval(poll);
+          renderUpdateBox();
+        }
+      });
+      return;
+    }
+
+    if (s.status === 'error' && s.error) {
+      actionSlot.innerHTML = `
+        <div class="settings-row" style="background:rgba(255,69,58,0.07)">
+          <div style="font-size:12.5px;color:#ff8982">${escapeHtml(s.error)}</div>
+        </div>
+      `;
+      return;
+    }
+
+    actionSlot.innerHTML = '';
+  }
+
+  renderUpdateBox();
+
+  container.querySelector('#btn-check-update').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '检查中…';
+    try {
+      const repo = container.querySelector('#set-update-repo').value.trim();
+      const mirrorPrefix = container.querySelector('#set-update-mirror').value.trim();
+      const manifestUrl = container.querySelector('#set-update-manifest').value.trim();
+      await api.updateSettings({ updateRepo: repo, updateMirrorPrefix: mirrorPrefix, updateManifestUrl: manifestUrl });
+      updateState = await api.checkUpdate({ repo, mirrorPrefix, manifestUrl });
+      renderUpdateBox();
+      if (updateState.status === 'available') {
+        showToast(`发现新版本 v${updateState.latest.version}`);
+      } else if (updateState.status === 'up_to_date') {
+        showToast(`当前已是最新版本 v${updateState.currentVersion}`);
+      }
+    } catch (err) {
+      showToast(`检查更新失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '检查更新';
+    }
+  });
+
+  container.querySelector('#input-local-update-pkg').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    updateState = { ...updateState, status: 'staging', progress: 40, message: `正在上传并校验 ${file.name}…` };
+    renderUpdateBox();
+    try {
+      updateState = await api.uploadUpdatePackage(file);
+      showToast(`已校验 ${file.name}，点击「立即替换并重启」即可完成更新`);
+    } catch (err) {
+      updateState = { ...updateState, status: 'error', error: err.message, message: `本地更新包校验失败：${err.message}` };
+      showToast(`本地更新包无效：${err.message}`, { duration: 4800 });
+    } finally {
+      e.target.value = '';
+      renderUpdateBox();
+    }
+  });
+
+  // ---- Save Settings & Other Controls ----
   container.querySelector('#save-settings-btn').addEventListener('click', async () => {
     try {
       await api.updateSettings({
+        autoCheckUpdates: container.querySelector('#set-auto-update').checked,
+        updateRepo: container.querySelector('#set-update-repo').value.trim() || 'Ray1917/animer',
+        updateMirrorPrefix: container.querySelector('#set-update-mirror').value.trim(),
+        updateManifestUrl: container.querySelector('#set-update-manifest').value.trim(),
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),
         dandanplayAppSecret: container.querySelector('#set-dandan-secret').value.trim(),
@@ -218,7 +466,6 @@ export async function renderSettingsView(container) {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      // Save current credentials before testing
       await api.updateSettings({
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),

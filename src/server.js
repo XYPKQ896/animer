@@ -11,7 +11,8 @@ import { createExternalPlayerService } from './services/externalPlayer.js';
 import { createProxyService } from './services/proxy.js';
 import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
-import { parseRequestUrl, readJsonBody, readTextBody, sendError, sendJson, setCorsHeaders } from './utils/http.js';
+import { createUpdaterService } from './services/updater.js';
+import { parseRequestUrl, readBinaryBody, readJsonBody, readTextBody, sendError, sendJson, setCorsHeaders } from './utils/http.js';
 
 const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -56,6 +57,7 @@ export async function createAppServer(overrides = {}) {
   const ruleImporter = createRuleImporter(config, sourceManager);
   const danmakuService = createDanmakuService(config, store);
   const externalPlayerService = createExternalPlayerService(store);
+  const updaterService = createUpdaterService(config, store);
 
   await sourceManager.reload();
 
@@ -406,6 +408,51 @@ export async function createAppServer(overrides = {}) {
       const body = await readJsonBody(req);
       store.importAll(body);
       sendJson(res, 200, { imported: true });
+      return true;
+    }
+
+    // ---- In-App Self-Updater ----
+    if (pathname === '/api/update/status' && method === 'GET') {
+      sendJson(res, 200, updaterService.getStatus());
+      return true;
+    }
+    if (pathname === '/api/update/check' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const status = await updaterService.checkForUpdates({
+        manifestUrl: body.manifestUrl,
+        repo: body.repo,
+        mirrorPrefix: body.mirrorPrefix,
+      });
+      sendJson(res, 200, status);
+      return true;
+    }
+    if (pathname === '/api/update/download' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const status = await updaterService.downloadAndStage({
+        downloadUrl: body.downloadUrl,
+        assetName: body.assetName,
+        expectedSha256: body.expectedSha256,
+      });
+      sendJson(res, 200, status);
+      return true;
+    }
+    if (pathname === '/api/update/upload' && method === 'POST') {
+      const buf = await readBinaryBody(req);
+      const rawHeaderName = req.headers['x-filename'] || searchParams.get('filename') || 'animer-update.zip';
+      let fileName = 'animer-update.zip';
+      try {
+        fileName = decodeURIComponent(String(rawHeaderName));
+      } catch {
+        fileName = String(rawHeaderName);
+      }
+      const status = updaterService.stageUploadedBuffer(buf, fileName);
+      sendJson(res, 200, status);
+      return true;
+    }
+    if (pathname === '/api/update/apply' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = updaterService.applyStagedUpdate({ dryRun: Boolean(body.dryRun) });
+      sendJson(res, 200, result);
       return true;
     }
 
