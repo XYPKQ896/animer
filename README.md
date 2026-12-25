@@ -31,32 +31,40 @@
 
 ---
 
-## 快速启动（macOS Apple Silicon）
+## 在 macOS（Apple Silicon）上安装与启动
 
-环境要求：**Node.js 22+**（推荐使用 Homebrew 安装：`brew install node`）。无需执行 `npm install`。
+### 方式一：一键安装到「应用程序」+ 生成 `.dmg` 安装包（最省心）
 
-### 方式一：构建轻量原生 macOS 桌面应用 `Animer.app`（推荐）
-
-使用系统自带的 `swiftc`（Apple Command Line Tools）编译一个仅 ~2MB 的原生暗色 `WKWebView` 桌面外壳（原生红黄绿交通灯、Apple Silicon 硬件 HLS 解码、退出自动关闭本地服务）：
+下载并解压项目后，双击根目录的 **`一键安装 Animer.command`**（或在终端执行下面两行命令）：
 
 ```bash
-npm run build:macos
-open dist/Animer.app
+cd ~/Downloads/animer
+npm run install:macos
 ```
 
-也可以将 `dist/Animer.app` 直接拖入 `/Applications` 目录像普通 macOS 应用一样启动。
+脚本会自动完成：
+1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
+2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
+3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.2.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
-### 方式二：双击启动器
+### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
-直接双击项目根目录的 `Animer.command`，自动启动本地代理服务并在 Safari（支持硬件 HLS）中打开界面。
+```bash
+npm run package:dmg   # 生成 dist/Animer-1.2.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.2.0-arm64.pkg（双击向导式安装）
+```
 
-### 方式三：终端启动
+> 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。
+
+### 方式三：轻量开发 / 浏览器运行
 
 ```bash
 npm start
-# 启动后访问 http://127.0.0.1:4820
+# 启动后访问 http://127.0.0.1:4820（或双击 Animer.command）
 ```
 
+> 前置条件：本地打包需要已安装 Node.js 22+（`brew install node`）与 Apple 命令行工具（`xcode-select --install`）；打包完成后的 `Animer.app` / `.dmg` / `.pkg` 内置独立运行时，在目标 Mac 上无需再装 Node。
 > 可选：若主要在 Chrome 中使用且需离线播放 MPEG-TS 格式 `.m3u8`，可运行一次 `bash scripts/fetch-hls-vendor.sh` 将 `hls.min.js` 缓存至本地 `public/vendor/`。
 
 ---

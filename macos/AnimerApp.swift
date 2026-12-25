@@ -21,6 +21,14 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         return true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            window?.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         teardownSniffer()
         if let proc = serverProcess, proc.isRunning {
@@ -291,15 +299,20 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     // MARK: - Local Node Backend Management
 
     private func findNodeBinary() -> String? {
+        var candidates: [String] = []
+        // 1. Prefer standalone bundled Node inside Animer.app/Contents/Resources/bin/node (zero system deps!)
+        if let resPath = Bundle.main.resourcePath {
+            candidates.append((resPath as NSString).appendingPathComponent("bin/node"))
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var candidates = [
+        candidates.append(contentsOf: [
             ProcessInfo.processInfo.environment["ANIMER_NODE_BIN"] ?? "",
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
             "/usr/bin/node",
             "\(home)/.volta/bin/node",
             "\(home)/.asdf/shims/node",
-        ]
+        ])
         let nvmDir = "\(home)/.nvm/versions/node"
         if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmDir) {
             for v in versions.sorted().reversed() {
