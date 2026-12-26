@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_SETTINGS = {
-  danmakuProvider: 'auto', // 'auto' | 'bilibili' | 'dandanplay'
+  danmakuProvider: 'auto', // 'auto' | 'bilibili' | 'gamer' | 'dandanplay'
   dandanplayBaseUrl: 'https://api.dandanplay.net',
   dandanplayAppId: '',
   dandanplayAppSecret: '',
@@ -116,6 +116,7 @@ class SqliteBackend {
         anime_id TEXT NOT NULL,
         episode_number REAL NOT NULL,
         dandan_episode_id INTEGER NOT NULL,
+        provider TEXT DEFAULT '',
         anime_title TEXT DEFAULT '',
         episode_title TEXT DEFAULT '',
         offset_sec REAL NOT NULL DEFAULT 0,
@@ -145,6 +146,13 @@ class SqliteBackend {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    // Idempotent schema migration for pre-v1.6 databases missing danmaku_bindings.provider
+    try {
+      this.db.exec("ALTER TABLE danmaku_bindings ADD COLUMN provider TEXT DEFAULT '';");
+    } catch {
+      // column already exists
+    }
   }
 
   // ---- Favorites ----
@@ -370,10 +378,11 @@ class SqliteBackend {
     const now = Date.now();
     this.db
       .prepare(`
-        INSERT INTO danmaku_bindings (anime_id, episode_number, dandan_episode_id, anime_title, episode_title, offset_sec, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO danmaku_bindings (anime_id, episode_number, dandan_episode_id, provider, anime_title, episode_title, offset_sec, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(anime_id, episode_number) DO UPDATE SET
           dandan_episode_id = excluded.dandan_episode_id,
+          provider = excluded.provider,
           anime_title = excluded.anime_title,
           episode_title = excluded.episode_title,
           offset_sec = excluded.offset_sec,
@@ -383,6 +392,7 @@ class SqliteBackend {
         String(binding.anime_id),
         Number(binding.episode_number),
         Number(binding.dandan_episode_id),
+        String(binding.provider || ''),
         String(binding.anime_title || ''),
         String(binding.episode_title || ''),
         Number(binding.offset_sec || 0),

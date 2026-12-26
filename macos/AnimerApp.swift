@@ -400,7 +400,8 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
                     let appUrl = URL(string: "http://127.0.0.1:\(self.port)/")!
-                    self.webView.load(URLRequest(url: appUrl))
+                    let req = URLRequest(url: appUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                    self.webView.load(req)
                 }
                 return
             }
@@ -428,7 +429,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     @objc private func reloadWebView() {
-        webView.reload()
+        webView.reloadFromOrigin()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

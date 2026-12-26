@@ -39,7 +39,7 @@ export function createConfig(overrides = {}) {
 
   return {
     appName: 'Animer',
-    version: '1.5.0',
+    version: '1.6.0',
     host,
     port,
     rootDir: ROOT_DIR,
@@ -53,11 +53,13 @@ export function createConfig(overrides = {}) {
     appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
     parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: overrides.bangumiBaseUrl || process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
-    bangumiUserAgent: 'Ray1917/animer/1.5.0 (https://github.com/Ray1917/animer)',
+    bangumiUserAgent: 'Ray1917/animer/1.6.0 (https://github.com/Ray1917/animer)',
     dandanplayBaseUrl: overrides.dandanplayBaseUrl || process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     bilibiliApiBase: overrides.bilibiliApiBase || process.env.BILIBILI_API_BASE || 'https://api.bilibili.com',
     bilibiliCommentBase: overrides.bilibiliCommentBase || process.env.BILIBILI_COMMENT_BASE || 'https://comment.bilibili.com',
     bilibiliWebBase: overrides.bilibiliWebBase || 'https://www.bilibili.com',
+    bahamutApiBase: overrides.bahamutApiBase || process.env.BAHAMUT_API_BASE || 'https://api.gamer.com.tw',
+    bahamutWebBase: overrides.bahamutWebBase || process.env.BAHAMUT_WEB_BASE || 'https://ani.gamer.com.tw',
     envDandanplayAppId: process.env.DANDANPLAY_APP_ID || '',
     envDandanplayAppSecret: process.env.DANDANPLAY_APP_SECRET || '',
     envBangumiToken: process.env.BANGUMI_ACCESS_TOKEN || '',

@@ -177,7 +177,26 @@ export class DanmakuEngine {
       if (!this.video.paused && this.config.enabled) this.startLoop();
     };
     this._onPlay = () => {
+      if (!this.width || !this.height) this.resize();
       if (this.config.enabled) this.startLoop();
+    };
+    this._onPlaying = () => {
+      if (!this.width || !this.height) this.resize();
+      if (this.config.enabled && (this.active.length > 0 || this.cursor < this.comments.length)) {
+        this.startLoop();
+      }
+    };
+    this._onLoadedData = () => {
+      if (!this.width || !this.height) this.resize();
+    };
+    this._onTimeUpdate = () => {
+      if (this.destroyed || !this.config.enabled) return;
+      if (!this.width || !this.height) this.resize();
+      if (!this.video.paused && !this.video.ended && !this.rafId) {
+        if (this.active.length > 0 || this.cursor < this.comments.length) {
+          this.startLoop();
+        }
+      }
     };
     this._onPause = () => {
       this.stopLoop();
@@ -193,6 +212,9 @@ export class DanmakuEngine {
 
     video.addEventListener('seeked', this._onSeeked);
     video.addEventListener('play', this._onPlay);
+    video.addEventListener('playing', this._onPlaying);
+    video.addEventListener('loadeddata', this._onLoadedData);
+    video.addEventListener('timeupdate', this._onTimeUpdate);
     video.addEventListener('pause', this._onPause);
     video.addEventListener('ended', this._onEnded);
     video.addEventListener('ratechange', this._onRateChange);
@@ -412,15 +434,29 @@ export class DanmakuEngine {
     const octx = off.getContext('2d');
     octx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
+    // Safe rounded-rect helper for WebKit compatibility
+    const traceRoundRect = (c, x, y, w, h, r) => {
+      const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+      c.beginPath();
+      if (typeof c.roundRect === 'function') {
+        c.roundRect(x, y, w, h, rr);
+      } else {
+        c.moveTo(x + rr, y);
+        c.arcTo(x + w, y, x + w, y + h, rr);
+        c.arcTo(x + w, y + h, x, y + h, rr);
+        c.arcTo(x, y + h, x, y, rr);
+        c.arcTo(x, y, x + w, y, rr);
+        c.closePath();
+      }
+    };
+
     // Subtle highlight pill border for self-sent danmaku (canvas_danmaku `selfSend`)
     if (item.selfSend) {
       octx.save();
       octx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
       octx.fillStyle = 'rgba(10, 132, 255, 0.22)';
       octx.lineWidth = 1.5;
-      const r = 6;
-      octx.beginPath();
-      octx.roundRect(1, 1, spriteW - 2, spriteH - 2, r);
+      traceRoundRect(octx, 1, 1, spriteW - 2, spriteH - 2, 6);
       octx.fill();
       octx.stroke();
       octx.restore();
@@ -452,8 +488,7 @@ export class DanmakuEngine {
       const bh = badgeFontSize + 5;
       const by = Math.max(2, baselineY - bh + 2);
       octx.fillStyle = 'rgba(10, 132, 255, 0.86)';
-      octx.beginPath();
-      octx.roundRect(bx, by, badgeWidth, bh, bh / 2);
+      traceRoundRect(octx, bx, by, badgeWidth, bh, bh / 2);
       octx.fill();
       octx.font = `700 ${badgeFontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
       octx.fillStyle = '#ffffff';
@@ -611,7 +646,7 @@ export class DanmakuEngine {
 
     while (this.cursor < this.comments.length && this.comments[this.cursor].time <= videoTime) {
       const c = this.comments[this.cursor];
-      if (videoTime - c.time <= 1.5) {
+      if (videoTime - c.time <= 2.5) {
         this.spawn(c);
       }
       this.cursor++;
@@ -638,6 +673,22 @@ export class DanmakuEngine {
     return true;
   }
 
+  getDebugState() {
+    return {
+      enabled: Boolean(this.config.enabled),
+      width: this.width,
+      height: this.height,
+      dpr: this.dpr,
+      rawCount: this.rawComments.length,
+      totalComments: this.comments.length,
+      activeCount: this.active.length,
+      cursor: this.cursor,
+      loopRunning: Boolean(this.rafId),
+      videoPaused: Boolean(this.video?.paused),
+      videoTime: Number(this.video?.currentTime || 0),
+    };
+  }
+
   renderOnce() {
     this.clearCanvas();
     if (!this.config.enabled || this.active.length === 0) return;
@@ -659,6 +710,9 @@ export class DanmakuEngine {
     this.resizeObserver.disconnect();
     this.video.removeEventListener('seeked', this._onSeeked);
     this.video.removeEventListener('play', this._onPlay);
+    this.video.removeEventListener('playing', this._onPlaying);
+    this.video.removeEventListener('loadeddata', this._onLoadedData);
+    this.video.removeEventListener('timeupdate', this._onTimeUpdate);
     this.video.removeEventListener('pause', this._onPause);
     this.video.removeEventListener('ended', this._onEnded);
     this.video.removeEventListener('ratechange', this._onRateChange);

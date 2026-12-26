@@ -14,7 +14,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.5.0',
+      currentVersion: '1.6.0',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -42,7 +42,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.5.0')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.6.0')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -105,19 +105,20 @@ export async function renderSettingsView(container) {
         </div>
       </section>
 
-      <!-- Danmaku Service (Kazumi Parity: Bilibili Zero-Config + Dandanplay / danmu_api + Source Filters & Shield Rules) -->
+      <!-- Danmaku Service (Kazumi Parity: Bilibili WBI + Protobuf + Bahamut Zero-Config + Dandanplay / danmu_api) -->
       <section class="settings-group">
-        <h2 class="settings-group-title">独立弹幕服务（Kazumi 同款引擎 · B站免配置 / 弹弹play）</h2>
+        <h2 class="settings-group-title">独立弹幕服务（B站 WBI+Protobuf / 巴哈姆特动画疯免配置 · 弹弹play）</h2>
         <div class="settings-card">
           <div class="settings-row">
             <div>
               <div class="settings-label">弹幕来源模式</div>
-              <div class="settings-hint">默认「智能自动」免配置即可自动匹配 B站公开弹幕；填入弹弹play 凭证或自建 <code>danmu_api</code> 后自动升级为全网聚合弹幕</div>
+              <div class="settings-hint">默认「智能自动」免配置自动依次尝试 <strong>B站（WBI 签名 + Protobuf 兜底）</strong> 与 <strong>巴哈姆特动画疯</strong>（覆盖大量新番）；填入弹弹play 凭证或自建 <code>danmu_api</code> 后自动升级为全网聚合弹幕</div>
             </div>
             <div class="settings-control">
               <select id="set-danmaku-provider" class="select">
-                <option value="auto" ${(settings.danmakuProvider || 'auto') === 'auto' ? 'selected' : ''}>智能自动（免配置 B站 / 弹弹play）</option>
-                <option value="bilibili" ${settings.danmakuProvider === 'bilibili' ? 'selected' : ''}>仅 B站公开弹幕（免配置）</option>
+                <option value="auto" ${(settings.danmakuProvider || 'auto') === 'auto' ? 'selected' : ''}>智能自动（免配置 B站 + 巴哈姆特 / 弹弹play）</option>
+                <option value="bilibili" ${settings.danmakuProvider === 'bilibili' ? 'selected' : ''}>仅 B站公开弹幕（WBI 免配置）</option>
+                <option value="gamer" ${settings.danmakuProvider === 'gamer' ? 'selected' : ''}>仅巴哈姆特动画疯（免配置）</option>
                 <option value="dandanplay" ${settings.danmakuProvider === 'dandanplay' ? 'selected' : ''}>仅弹弹play / 自定义中继</option>
               </select>
             </div>
@@ -167,7 +168,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">弹弹play / 自定义兼容服务器地址（可选）</div>
-              <div class="settings-hint">默认官方地址 <code>https://api.dandanplay.net</code>，也支持自建兼容 <code>danmu_api</code> 中继（免 AppId）</div>
+              <div class="settings-hint">默认官方地址 <code>https://api.dandanplay.net</code>，也可填自建兼容 <code>danmu_api</code> 中继（如 <code>http://127.0.0.1:9321/87654321</code>，免 AppId）</div>
             </div>
             <div class="settings-control">
               <input type="text" id="set-dandan-url" class="input" value="${escapeHtml(settings.dandanplayBaseUrl || 'https://api.dandanplay.net')}" />
@@ -177,10 +178,10 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">弹弹play AppId（可选）</div>
-              <div class="settings-hint">不填也能用 B站公开弹幕；在 <a href="https://doc.dandanplay.com/open/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请后可解锁 B站+巴哈姆特+弹弹聚合库</div>
+              <div class="settings-hint">不填也能用 B站 + 巴哈姆特双引擎；在 <a href="https://dev.dandanplay.com/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请后可解锁全网聚合弹幕</div>
             </div>
             <div class="settings-control">
-              <input type="text" id="set-dandan-appid" class="input" placeholder="可选，留空自动使用 B站弹幕" value="${escapeHtml(settings.dandanplayAppId || '')}" />
+              <input type="text" id="set-dandan-appid" class="input" placeholder="可选，留空自动使用 B站+巴哈姆特" value="${escapeHtml(settings.dandanplayAppId || '')}" />
             </div>
           </div>
 
@@ -197,7 +198,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">连通性验证</div>
-              <div class="settings-hint">按当前弹幕模式实时测试 B站公开库或弹弹play 签名鉴权是否可用</div>
+              <div class="settings-hint">按当前弹幕模式实时测试 B站(WBI) / 巴哈姆特动画疯 / 弹弹play 连通状态</div>
             </div>
             <div class="settings-control">
               <button class="btn btn-sm" id="test-dandan-btn">测试弹幕连接</button>

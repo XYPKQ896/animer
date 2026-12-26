@@ -35,10 +35,11 @@ function serveStaticFile(res, filePath) {
   }
   const ext = path.extname(filePath).toLowerCase();
   const content = fs.readFileSync(filePath);
+  const noCacheExts = new Set(['.html', '.js', '.mjs', '.css', '.json']);
   res.writeHead(200, {
     'Content-Type': STATIC_MIME[ext] || 'application/octet-stream',
     'Content-Length': content.length,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    'Cache-Control': noCacheExts.has(ext) ? 'no-store, no-cache, must-revalidate' : 'public, max-age=300',
   });
   res.end(content);
   return true;
@@ -262,7 +263,7 @@ export async function createAppServer(overrides = {}) {
       return true;
     }
     if (pathname === '/api/danmaku/search' && method === 'GET') {
-      const q = searchParams.get('q') || '';
+      const q = searchParams.get('q') || searchParams.get('keyword') || '';
       const ep = searchParams.get('episode') || '';
       const data = await danmakuService.searchEpisodes(q, ep);
       sendJson(res, 200, data);
@@ -283,7 +284,9 @@ export async function createAppServer(overrides = {}) {
       const data =
         provider === 'bilibili'
           ? await danmakuService.getBilibiliCommentsByCid(id)
-          : await danmakuService.getComments(id);
+          : provider === 'gamer'
+            ? await danmakuService.getBahamutCommentsBySn(id)
+            : await danmakuService.getComments(id);
       sendJson(res, 200, data);
       return true;
     }
@@ -296,11 +299,13 @@ export async function createAppServer(overrides = {}) {
     if (pathname === '/api/danmaku/bind' && method === 'POST') {
       const body = await readJsonBody(req);
       const rawId = Number(body.dandanEpisodeId || body.cid || 0);
-      const encodedId = body.provider === 'bilibili' ? -Math.abs(rawId) : Math.abs(rawId);
+      const provider = body.provider || 'dandanplay';
+      const encodedId = provider === 'bilibili' ? -Math.abs(rawId) : Math.abs(rawId);
       const saved = store.upsertDanmakuBinding({
         anime_id: body.animeId,
         episode_number: body.episodeNumber,
         dandan_episode_id: encodedId,
+        provider,
         anime_title: body.animeTitle || '',
         episode_title: body.episodeTitle || '',
         offset_sec: Number(body.offsetSec || 0),
@@ -310,7 +315,7 @@ export async function createAppServer(overrides = {}) {
       if (body.remoteAnimeId) {
         seriesBinding = store.upsertDanmakuSeriesBinding({
           anime_id: body.animeId,
-          provider: body.provider || 'dandanplay',
+          provider,
           remote_anime_id: String(body.remoteAnimeId),
           anime_title: body.animeTitle || '',
           episode_offset: Number(body.episodeOffset || 0),
