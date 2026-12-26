@@ -119,14 +119,33 @@ export async function renderPlayerView(container, app, params = {}) {
   let saveTimer = null;
   let isDestroyed = false;
 
+  let danmakuSearchHistory = Array.isArray(settings.danmakuSearchHistory) ? [...settings.danmakuSearchHistory] : [];
+
   const dmkConfig = {
     enabled: settings.danmakuEnabled !== false,
     opacity: Number(settings.danmakuOpacity ?? 0.85),
     fontSize: Number(settings.danmakuFontSize ?? 22),
-    speed: Number(settings.danmakuSpeed ?? 1.0),
+    fontWeight: Number(settings.danmakuFontWeight ?? 600),
+    strokeWidth: Number(settings.danmakuStrokeWidth ?? 1.5),
+    lineHeight: Number(settings.danmakuLineHeight ?? 1.4),
+    duration: Number(settings.danmakuDuration ?? 8.0),
+    staticDuration: Number(settings.danmakuStaticDuration ?? 4.0),
     area: Number(settings.danmakuArea ?? 0.75),
+    safeArea: settings.danmakuSafeArea !== false,
+    massiveMode: Boolean(settings.danmakuMassiveMode),
+    hideScroll: Boolean(settings.danmakuHideScroll),
     hideTop: Boolean(settings.danmakuHideTop),
     hideBottom: Boolean(settings.danmakuHideBottom),
+    disableColor: Boolean(settings.danmakuDisableColor),
+    followSpeed: settings.danmakuFollowSpeed !== false,
+    autoScaleFont: Boolean(settings.danmakuAutoScaleFont),
+    merge: settings.danmakuMerge !== false,
+    mergeWindowSec: Number(settings.danmakuMergeWindowSec ?? 15),
+    sourceBilibili: settings.danmakuSourceBilibili !== false,
+    sourceGamer: settings.danmakuSourceGamer !== false,
+    sourceDandan: settings.danmakuSourceDandan !== false,
+    sourceOther: settings.danmakuSourceOther !== false,
+    shieldRules: Array.isArray(settings.danmakuShieldRules) ? [...settings.danmakuShieldRules] : [],
     offsetSec: 0,
   };
 
@@ -174,31 +193,71 @@ export async function renderPlayerView(container, app, params = {}) {
                 </button>
 
                 <div class="popover-anchor">
-                  <button class="ctrl-btn" id="ctrl-danmaku-settings" title="弹幕显示设置">${icon('sliders')}</button>
-                  <div class="player-popover hidden" id="danmaku-popover">
-                    <div class="dmk-setting-row">
-                      <div class="dmk-setting-label"><span>不透明度</span><span class="tabular" id="dmk-val-opacity">${Math.round(dmkConfig.opacity * 100)}%</span></div>
-                      <input type="range" id="dmk-opacity" class="range-slider" min="0.2" max="1" step="0.05" value="${dmkConfig.opacity}" />
+                  <button class="ctrl-btn" id="ctrl-danmaku-settings" title="Kazumi 风格弹幕设置">${icon('sliders')}</button>
+                  <div class="player-popover dmk-popover-rich hidden" id="danmaku-popover">
+                    <div class="dmk-popover-tabs" id="dmk-popover-tabs">
+                      <button type="button" class="dmk-popover-tab active" data-dmk-pop-tab="appearance">外观与速度</button>
+                      <button type="button" class="dmk-popover-tab" data-dmk-pop-tab="filter">过滤与来源</button>
                     </div>
-                    <div class="dmk-setting-row">
-                      <div class="dmk-setting-label"><span>字号大小</span><span class="tabular" id="dmk-val-size">${dmkConfig.fontSize}px</span></div>
-                      <input type="range" id="dmk-size" class="range-slider" min="16" max="32" step="1" value="${dmkConfig.fontSize}" />
+
+                    <div id="dmk-pop-pane-appearance">
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>不透明度</span><span class="tabular" id="dmk-val-opacity">${Math.round(dmkConfig.opacity * 100)}%</span></div>
+                        <input type="range" id="dmk-opacity" class="range-slider" min="0.2" max="1" step="0.05" value="${dmkConfig.opacity}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>字号大小</span><span class="tabular" id="dmk-val-size">${dmkConfig.fontSize}px</span></div>
+                        <input type="range" id="dmk-size" class="range-slider" min="14" max="36" step="1" value="${dmkConfig.fontSize}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>字体粗细</span><span class="tabular" id="dmk-val-weight">${dmkConfig.fontWeight}</span></div>
+                        <input type="range" id="dmk-weight" class="range-slider" min="300" max="800" step="100" value="${dmkConfig.fontWeight}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>描边粗细</span><span class="tabular" id="dmk-val-stroke">${dmkConfig.strokeWidth.toFixed(1)}px</span></div>
+                        <input type="range" id="dmk-stroke" class="range-slider" min="0" max="3" step="0.5" value="${dmkConfig.strokeWidth}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>行高间距</span><span class="tabular" id="dmk-val-lineheight">${dmkConfig.lineHeight.toFixed(1)}×</span></div>
+                        <input type="range" id="dmk-lineheight" class="range-slider" min="1.0" max="2.0" step="0.1" value="${dmkConfig.lineHeight}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>滚动持续时间</span><span class="tabular" id="dmk-val-duration">${dmkConfig.duration.toFixed(0)}s</span></div>
+                        <input type="range" id="dmk-duration" class="range-slider" min="3" max="16" step="1" value="${dmkConfig.duration}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>显示区域</span><span class="tabular" id="dmk-val-area">${Math.round(dmkConfig.area * 100)}%</span></div>
+                        <input type="range" id="dmk-area" class="range-slider" min="0.25" max="1" step="0.25" value="${dmkConfig.area}" />
+                      </div>
+                      <div class="dmk-check-grid">
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-safe-area" ${dmkConfig.safeArea ? 'checked' : ''} /> 防挡字幕</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-massive-mode" ${dmkConfig.massiveMode ? 'checked' : ''} /> 海量弹幕</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-follow-speed" ${dmkConfig.followSpeed ? 'checked' : ''} /> 跟随倍速</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-disable-color" ${dmkConfig.disableColor ? 'checked' : ''} /> 纯白模式</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-auto-scale" ${dmkConfig.autoScaleFont ? 'checked' : ''} /> 字号自适应</label>
+                      </div>
                     </div>
-                    <div class="dmk-setting-row">
-                      <div class="dmk-setting-label"><span>滚动速度</span><span class="tabular" id="dmk-val-speed">${dmkConfig.speed.toFixed(1)}×</span></div>
-                      <input type="range" id="dmk-speed" class="range-slider" min="0.6" max="1.6" step="0.1" value="${dmkConfig.speed}" />
-                    </div>
-                    <div class="dmk-setting-row">
-                      <div class="dmk-setting-label"><span>显示区域</span><span class="tabular" id="dmk-val-area">${Math.round(dmkConfig.area * 100)}%</span></div>
-                      <input type="range" id="dmk-area" class="range-slider" min="0.25" max="1" step="0.25" value="${dmkConfig.area}" />
-                    </div>
-                    <div class="dmk-setting-row" style="flex-direction:row;justify-content:space-between;align-items:center;margin-top:6px">
-                      <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;cursor:pointer">
-                        <input type="checkbox" id="dmk-hide-top" ${dmkConfig.hideTop ? 'checked' : ''} /> 屏蔽顶部
-                      </label>
-                      <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;cursor:pointer">
-                        <input type="checkbox" id="dmk-hide-bottom" ${dmkConfig.hideBottom ? 'checked' : ''} /> 屏蔽底部
-                      </label>
+
+                    <div id="dmk-pop-pane-filter" class="hidden">
+                      <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">类型与合并</div>
+                      <div class="dmk-check-grid" style="margin-top:0;margin-bottom:12px">
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-merge" ${dmkConfig.merge ? 'checked' : ''} /> 合并重复 (×N)</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-hide-scroll" ${dmkConfig.hideScroll ? 'checked' : ''} /> 屏蔽滚动</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-hide-top" ${dmkConfig.hideTop ? 'checked' : ''} /> 屏蔽顶部</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-hide-bottom" ${dmkConfig.hideBottom ? 'checked' : ''} /> 屏蔽底部</label>
+                      </div>
+
+                      <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">聚合来源过滤（实时生效）</div>
+                      <div class="dmk-chip-row" style="margin-bottom:12px">
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceBilibili ? 'active' : ''}" data-dmk-src="sourceBilibili">BiliBili</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceGamer ? 'active' : ''}" data-dmk-src="sourceGamer">Gamer 巴哈</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceDandan ? 'active' : ''}" data-dmk-src="sourceDandan">弹弹play</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceOther ? 'active' : ''}" data-dmk-src="sourceOther">其他</button>
+                      </div>
+
+                      <button type="button" class="btn btn-sm" id="dmk-open-shield-panel" style="width:100%">
+                        管理关键词 / 正则屏蔽词 (${dmkConfig.shieldRules.length}) →
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -421,6 +480,44 @@ export async function renderPlayerView(container, app, params = {}) {
     showOsd(dmkConfig.enabled ? '弹幕已开启' : '弹幕已关闭');
   }
 
+  function syncDanmakuTabCount() {
+    const tabBtn = container.querySelector('#side-tab-danmaku');
+    const processedLen = danmakuEngine ? danmakuEngine.getProcessedComments().length : (danmakuData.comments || []).length;
+    if (tabBtn) tabBtn.textContent = `弹幕 (${processedLen})`;
+    const shieldBtn = container.querySelector('#dmk-open-shield-panel');
+    if (shieldBtn) shieldBtn.textContent = `管理关键词 / 正则屏蔽词 (${dmkConfig.shieldRules.length}) →`;
+  }
+
+  function addDanmakuSearchHistory(keyword) {
+    const kw = String(keyword || '').trim();
+    if (!kw) return;
+    danmakuSearchHistory = [kw, ...danmakuSearchHistory.filter((x) => x !== kw)].slice(0, 8);
+    api.updateSettings({ danmakuSearchHistory }).catch(() => {});
+  }
+
+  function addShieldRule(rawRule) {
+    const rule = String(rawRule || '').trim();
+    if (!rule) return false;
+    if (dmkConfig.shieldRules.includes(rule)) {
+      showToast('该屏蔽规则已存在');
+      return false;
+    }
+    dmkConfig.shieldRules = [rule, ...dmkConfig.shieldRules];
+    danmakuEngine?.updateConfig({ shieldRules: [...dmkConfig.shieldRules] });
+    api.updateSettings({ danmakuShieldRules: dmkConfig.shieldRules }).catch(() => {});
+    syncDanmakuTabCount();
+    if (activeSideTab === 'danmaku') renderSidePanel();
+    return true;
+  }
+
+  function removeShieldRule(rule) {
+    dmkConfig.shieldRules = dmkConfig.shieldRules.filter((r) => r !== rule);
+    danmakuEngine?.updateConfig({ shieldRules: [...dmkConfig.shieldRules] });
+    api.updateSettings({ danmakuShieldRules: dmkConfig.shieldRules }).catch(() => {});
+    syncDanmakuTabCount();
+    if (activeSideTab === 'danmaku') renderSidePanel();
+  }
+
   async function loadDanmakuForCurrentEpisode() {
     if (!currentEpisode) return;
     const targetEpNum = Number(currentEpisode.number);
@@ -441,7 +538,7 @@ export async function renderPlayerView(container, app, params = {}) {
       dmkConfig.offsetSec = Number(res.offsetSec || 0);
       danmakuEngine?.updateConfig({ offsetSec: dmkConfig.offsetSec });
       danmakuEngine?.setComments(res.comments || []);
-      if (tabBtn) tabBtn.textContent = `弹幕 (${res.count || 0})`;
+      syncDanmakuTabCount();
       if (activeSideTab === 'danmaku') renderSidePanel();
     } catch {
       if (isDestroyed || Number(currentEpisode?.number) !== targetEpNum) return;
@@ -714,8 +811,9 @@ export async function renderPlayerView(container, app, params = {}) {
       return;
     }
 
-    // Danmaku tab
-    const list = danmakuData.comments || [];
+    // Danmaku tab (Kazumi-style full workflow: 2-step season->episode picker, sticky source, search history, shield rules, ×N merge)
+    const list = danmakuEngine ? danmakuEngine.getProcessedComments() : danmakuData.comments || [];
+    const stats = danmakuEngine ? danmakuEngine.getStats() : { rawCount: list.length, shieldedCount: 0, sourceHiddenCount: 0, mergedRemovedCount: 0 };
     const dmkSource = danmakuData.source || 'none';
     const dmkBadgeClass =
       dmkSource === 'bilibili' || dmkSource === 'dandanplay'
@@ -729,18 +827,23 @@ export async function renderPlayerView(container, app, params = {}) {
       dmkSource === 'bilibili'
         ? 'B站公开弹幕'
         : dmkSource === 'dandanplay'
-          ? '弹弹play 已匹配'
+          ? '弹弹play 聚合'
           : dmkSource === 'local-xml'
             ? '本地 XML 弹幕'
             : dmkSource === 'demo'
               ? '演示弹幕模式'
               : '未匹配到弹幕';
 
+    const statsParts = [];
+    if (stats.mergedRemovedCount > 0) statsParts.push(`合并 -${stats.mergedRemovedCount}`);
+    if (stats.shieldedCount > 0) statsParts.push(`屏蔽 -${stats.shieldedCount}`);
+    if (stats.sourceHiddenCount > 0) statsParts.push(`来源过滤 -${stats.sourceHiddenCount}`);
+
     sideBody.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           <span class="tag ${dmkBadgeClass}">${dmkBadgeLabel}</span>
-          <span style="font-size:12px;color:var(--text-tertiary)" class="tabular">${list.length} 条</span>
+          <span style="font-size:12px;color:var(--text-tertiary)" class="tabular">${list.length} 条${statsParts.length ? ` · ${statsParts.join(' · ')}` : ''}</span>
         </div>
 
         ${
@@ -752,18 +855,44 @@ export async function renderPlayerView(container, app, params = {}) {
         }
 
         ${
+          danmakuData.seriesBinding
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(10,132,255,0.1);border:1px solid rgba(10,132,255,0.28);font-size:11.5px">
+                 <span style="color:var(--accent-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="切集时自动沿用此弹幕源">
+                   跨集固定：${escapeHtml(danmakuData.seriesBinding.anime_title || danmakuData.seriesBinding.remote_anime_id)}
+                 </span>
+                 <button type="button" class="btn btn-ghost btn-sm" id="dmk-clear-series-btn" style="height:22px;padding:0 6px;font-size:11px;flex-shrink:0">取消</button>
+               </div>`
+            : ''
+        }
+
+        ${
           !danmakuData.matched && dmkSource === 'none'
             ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(255,255,255,0.035);padding:8px 10px;border-radius:8px;line-height:1.5">
-                 ${escapeHtml(danmakuData.error || '未自动匹配到弹幕库，可在下方手动搜索番名或粘贴 B站链接直载。')}
+                 ${escapeHtml(danmakuData.error || '未自动匹配到弹幕库，可在下方搜番选集或粘贴 B站链接直载。')}
                </div>`
             : ''
         }
 
         <div>
           <form id="dmk-manual-search-form" style="display:flex;gap:6px">
-            <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="手动搜 B站 / 弹弹play 番名…" />
+            <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="搜番选集（B站 / 弹弹play）…" />
             <button type="submit" class="btn btn-sm">搜索</button>
           </form>
+          ${
+            danmakuSearchHistory.length > 0
+              ? `<div class="dmk-chip-row" id="dmk-history-chips" style="margin-top:6px">
+                   ${danmakuSearchHistory
+                     .map(
+                       (kw) => `
+                       <span class="dmk-chip" data-dmk-hist="${escapeHtml(kw)}">
+                         <span>${escapeHtml(kw)}</span>
+                         <span class="dmk-chip-x" data-dmk-hist-del="${escapeHtml(kw)}" title="删除记录">×</span>
+                       </span>`
+                     )
+                     .join('')}
+                 </div>`
+              : ''
+          }
           <div id="dmk-search-results"></div>
         </div>
 
@@ -772,13 +901,39 @@ export async function renderPlayerView(container, app, params = {}) {
           <button type="submit" class="btn btn-sm" id="dmk-bili-link-btn">直载</button>
         </form>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-secondary)">
-          <span>时间轴偏移：<strong class="tabular" id="dmk-offset-label">${dmkConfig.offsetSec > 0 ? '+' : ''}${dmkConfig.offsetSec.toFixed(1)}s</strong></span>
-          <div style="display:flex;gap:4px">
-            <button class="btn btn-sm" data-dmk-shift="-1">-1s</button>
-            <button class="btn btn-sm" data-dmk-shift="0">归零</button>
-            <button class="btn btn-sm" data-dmk-shift="1">+1s</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--text-secondary)">
+          <span>偏移 <strong class="tabular" id="dmk-offset-label">${dmkConfig.offsetSec > 0 ? '+' : ''}${dmkConfig.offsetSec.toFixed(1)}s</strong></span>
+          <div style="display:flex;gap:3px">
+            <button class="btn btn-sm" style="padding:0 6px" data-dmk-shift="-5">-5s</button>
+            <button class="btn btn-sm" style="padding:0 6px" data-dmk-shift="-1">-1s</button>
+            <button class="btn btn-sm" style="padding:0 6px" data-dmk-shift="0">0</button>
+            <button class="btn btn-sm" style="padding:0 6px" data-dmk-shift="1">+1s</button>
+            <button class="btn btn-sm" style="padding:0 6px" data-dmk-shift="5">+5s</button>
           </div>
+        </div>
+
+        <!-- Kazumi Keyword / Regex Shield Rules -->
+        <div>
+          <form id="dmk-shield-form" style="display:flex;gap:6px">
+            <input type="text" id="dmk-shield-input" class="input" style="flex:1;height:30px;font-size:12px" placeholder="添加屏蔽词或 /正则/…" />
+            <button type="submit" class="btn btn-sm">屏蔽</button>
+          </form>
+          ${
+            dmkConfig.shieldRules.length > 0
+              ? `<div class="dmk-chip-row" style="margin-top:6px">
+                   ${dmkConfig.shieldRules
+                     .slice(0, 12)
+                     .map(
+                       (r) => `
+                       <span class="dmk-chip" title="点击 × 移除屏蔽规则">
+                         <span>${escapeHtml(r)}</span>
+                         <span class="dmk-chip-x" data-dmk-shield-del="${escapeHtml(r)}">×</span>
+                       </span>`
+                     )
+                     .join('')}
+                 </div>`
+              : ''
+          }
         </div>
 
         <label class="btn btn-sm" style="width:100%;cursor:pointer">
@@ -788,18 +943,19 @@ export async function renderPlayerView(container, app, params = {}) {
       </div>
 
       <div style="border-top:1px solid var(--border-hairline);padding-top:10px">
-        <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">弹幕列表（点击可跳转对应秒数）</div>
+        <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">弹幕列表（点击跳转 · 悬停可一键屏蔽）</div>
         <div style="display:flex;flex-direction:column;gap:2px">
           ${
             list.length === 0
               ? `<div style="font-size:12px;color:var(--text-tertiary);padding:8px 0">暂无弹幕，试试上方搜索或粘贴 B站链接</div>`
               : list
-                  .slice(0, 160)
+                  .slice(0, 180)
                   .map(
                     (c) => `
               <div class="danmaku-list-item" data-jump-sec="${c.time}">
                 <span class="danmaku-list-time">${formatTime(c.time)}</span>
-                <span class="danmaku-list-text">${escapeHtml(c.text)}</span>
+                <span class="danmaku-list-text">${escapeHtml(c.text)}${c.count > 1 ? `<span class="dmk-list-badge">×${c.count}</span>` : ''}</span>
+                <button type="button" class="dmk-list-shield-btn" data-quick-shield="${escapeHtml(c.text)}" title="屏蔽该弹幕文本">屏</button>
               </div>`
                   )
                   .join('')
@@ -808,13 +964,51 @@ export async function renderPlayerView(container, app, params = {}) {
       </div>
     `;
 
+    sideBody.querySelector('#dmk-clear-series-btn')?.addEventListener('click', async () => {
+      try {
+        await api.clearDanmakuSeriesBinding(animeId);
+        showToast('已取消跨集固定，正在重新自动匹配弹幕…');
+        await loadDanmakuForCurrentEpisode();
+      } catch (err) {
+        showToast(`重置失败：${err.message}`);
+      }
+    });
+
     sideBody.querySelectorAll('[data-jump-sec]').forEach((row) => {
-      row.addEventListener('click', () => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('[data-quick-shield]')) return;
         const sec = Number(row.getAttribute('data-jump-sec') || 0);
         if (Number.isFinite(sec)) {
           video.currentTime = sec;
           updateTimeUI();
         }
+      });
+    });
+
+    sideBody.querySelectorAll('[data-quick-shield]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const txt = btn.getAttribute('data-quick-shield') || '';
+        if (addShieldRule(txt)) {
+          showToast(`已屏蔽：「${txt.slice(0, 20)}」`);
+        }
+      });
+    });
+
+    sideBody.querySelector('#dmk-shield-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = sideBody.querySelector('#dmk-shield-input');
+      const val = input.value.trim();
+      if (!val) return;
+      if (addShieldRule(val)) {
+        showToast(`已添加屏蔽规则：${val}`);
+      }
+    });
+
+    sideBody.querySelectorAll('[data-dmk-shield-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeShieldRule(btn.getAttribute('data-dmk-shield-del'));
       });
     });
 
@@ -836,7 +1030,7 @@ export async function renderPlayerView(container, app, params = {}) {
         const parsed = await api.parseXmlDanmaku(xmlText);
         danmakuData = { ...danmakuData, matched: false, source: 'local-xml', count: parsed.count, comments: parsed.comments };
         danmakuEngine?.setComments(parsed.comments);
-        container.querySelector('#side-tab-danmaku').textContent = `弹幕 (${parsed.count})`;
+        syncDanmakuTabCount();
         showToast(`已导入本地 XML 弹幕 ${parsed.count} 条`);
         renderSidePanel();
       } catch (err) {
@@ -854,18 +1048,21 @@ export async function renderPlayerView(container, app, params = {}) {
       submitBtn.textContent = '加载中…';
       try {
         const loaded = await api.loadDanmakuFromBilibili(raw, currentEpisode?.number || 1);
+        let seriesBinding = danmakuData.seriesBinding || null;
         if (animeId && currentEpisode && loaded.cid) {
-          await api
+          const bindRes = await api
             .bindDanmaku({
               animeId,
               episodeNumber: currentEpisode.number,
               dandanEpisodeId: loaded.cid,
               provider: 'bilibili',
+              remoteAnimeId: loaded.seasonId || undefined,
               animeTitle: loaded.animeTitle,
               episodeTitle: loaded.episodeTitle,
               offsetSec: dmkConfig.offsetSec,
             })
-            .catch(() => {});
+            .catch(() => null);
+          if (bindRes?.seriesBinding) seriesBinding = bindRes.seriesBinding;
         }
         danmakuData = {
           matched: true,
@@ -875,10 +1072,15 @@ export async function renderPlayerView(container, app, params = {}) {
           episodeTitle: loaded.episodeTitle,
           count: loaded.count,
           comments: loaded.comments,
+          seriesBinding,
         };
         danmakuEngine?.setComments(loaded.comments || []);
-        container.querySelector('#side-tab-danmaku').textContent = `弹幕 (${loaded.count})`;
-        showToast(`已直载 B站弹幕 ${loaded.count} 条并自动记住该集绑定`);
+        syncDanmakuTabCount();
+        showToast(
+          loaded.seasonId
+            ? `已直载 B站弹幕 ${loaded.count} 条并跨集固定本季`
+            : `已直载 B站弹幕 ${loaded.count} 条并记住该集绑定`
+        );
         renderSidePanel();
       } catch (err) {
         showToast(`B站弹幕加载失败：${err.message}`, { duration: 4500 });
@@ -887,72 +1089,156 @@ export async function renderPlayerView(container, app, params = {}) {
       }
     });
 
-    sideBody.querySelector('#dmk-manual-search-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const q = sideBody.querySelector('#dmk-search-input').value.trim();
+    // Helper for Kazumi 2-step search (Anime/Season list -> expandable Episode picker + sticky series bind)
+    const runManualDanmakuSearch = async (keyword) => {
+      const q = String(keyword || '').trim();
       const box = sideBody.querySelector('#dmk-search-results');
-      if (!q) return;
+      if (!q || !box) return;
+      addDanmakuSearchHistory(q);
       box.style.marginTop = '6px';
       box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">正在查询 B站 / 弹弹play 弹幕库…</div>`;
       try {
-        const res = await api.searchDanmaku(q, currentEpisode?.number || 1);
-        const items = [];
-        for (const a of res.animes || []) {
-          const provider = a.provider || 'dandanplay';
-          for (const ep of a.episodes || []) {
-            items.push({
-              provider: ep.provider || provider,
-              animeTitle: a.animeTitle,
-              episodeId: ep.episodeId || ep.cid,
-              episodeTitle: ep.episodeTitle,
-            });
-          }
-        }
-        if (items.length === 0) {
+        const res = await api.searchDanmaku(q, '');
+        const seasons = res.animes || [];
+        if (seasons.length === 0) {
           const errHint = res.errors?.length ? `（${escapeHtml(res.errors[0])}）` : '';
           box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">未搜索到匹配弹幕库${errHint}</div>`;
           return;
         }
-        box.innerHTML = items
-          .slice(0, 8)
+        box.innerHTML = seasons
+          .slice(0, 6)
           .map(
-            (it) => `
-            <button class="pill-tab" style="width:100%;justify-content:flex-start;gap:6px;margin-bottom:4px;font-size:12px;text-align:left" data-bind-dmk="${it.episodeId}" data-bind-provider="${escapeHtml(it.provider)}" data-bind-anime="${escapeHtml(it.animeTitle)}" data-bind-ep="${escapeHtml(it.episodeTitle)}">
-              <span class="tag ${it.provider === 'bilibili' ? 'tag-blue' : 'tag-ok'}" style="font-size:10px;padding:1px 5px;flex-shrink:0">${it.provider === 'bilibili' ? 'B站' : '弹弹'}</span>
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(it.animeTitle)} · ${escapeHtml(it.episodeTitle)}</span>
-            </button>`
+            (s, idx) => `
+            <div class="dmk-season-card" data-season-idx="${idx}">
+              <button type="button" class="dmk-season-head" data-season-toggle="${idx}">
+                <span class="tag ${s.provider === 'bilibili' ? 'tag-blue' : 'tag-ok'}" style="font-size:10px;padding:1px 5px;flex-shrink:0">${s.provider === 'bilibili' ? 'B站' : '弹弹'}</span>
+                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(s.animeTitle)}</span>
+                <span style="font-size:11px;color:var(--text-tertiary);flex-shrink:0" class="tabular">${(s.episodes || []).length} 集 ▾</span>
+              </button>
+              <div class="dmk-season-eps ${idx === 0 ? '' : 'hidden'}" data-season-eps="${idx}"></div>
+            </div>`
           )
           .join('');
-        box.querySelectorAll('[data-bind-dmk]').forEach((b) => {
-          b.addEventListener('click', async () => {
-            const epId = Number(b.getAttribute('data-bind-dmk'));
-            const provider = b.getAttribute('data-bind-provider') || 'dandanplay';
-            const aTitle = b.getAttribute('data-bind-anime');
-            const eTitle = b.getAttribute('data-bind-ep');
+
+        const renderSeasonEpisodes = async (idx) => {
+          const season = seasons[idx];
+          const epBox = box.querySelector(`[data-season-eps="${idx}"]`);
+          if (!season || !epBox) return;
+          let eps = season.episodes || [];
+          // If Dandanplay returned minimal episodes, fetch full episode catalog via /api/danmaku/anime/:id
+          if (eps.length <= 1 && season.animeId) {
+            epBox.innerHTML = `<div style="font-size:11.5px;color:var(--text-tertiary)">加载完整分集目录…</div>`;
             try {
-              const loaded = await api.getDanmakuComments(epId, provider);
-              await api.bindDanmaku({
-                animeId,
-                episodeNumber: currentEpisode.number,
-                dandanEpisodeId: epId,
-                provider,
-                animeTitle: aTitle,
-                episodeTitle: eTitle,
-                offsetSec: dmkConfig.offsetSec,
-              });
-              danmakuData = { matched: true, source: provider, episodeId: epId, animeTitle: aTitle, episodeTitle: eTitle, count: loaded.count, comments: loaded.comments };
-              danmakuEngine?.setComments(loaded.comments);
-              container.querySelector('#side-tab-danmaku').textContent = `弹幕 (${loaded.count})`;
-              showToast(`已绑定并加载 ${loaded.count} 条${provider === 'bilibili' ? 'B站' : '弹弹play'}弹幕`);
-              renderSidePanel();
-            } catch (err) {
-              showToast(`弹幕加载失败：${err.message}`);
+              const full = await api.getDanmakuAnimeEpisodes(season.animeId, season.provider || 'dandanplay');
+              if (full?.episodes?.length) eps = full.episodes;
+            } catch {
+              // keep existing eps
+            }
+          }
+          const curEpNum = Number(currentEpisode?.number || 1);
+          epBox.innerHTML = eps
+            .slice(0, 48)
+            .map((ep, epIdx) => {
+              const epNum = Number(ep.number || epIdx + 1);
+              const isMatch = epNum === curEpNum;
+              return `
+                <button type="button" class="pill-tab ${isMatch ? 'active' : ''}" style="width:100%;justify-content:flex-start;font-size:11.5px;padding:4px 8px;text-align:left"
+                  data-bind-dmk="${ep.episodeId || ep.cid}"
+                  data-bind-provider="${escapeHtml(ep.provider || season.provider || 'dandanplay')}"
+                  data-bind-anime-id="${escapeHtml(season.animeId || season.seasonId || '')}"
+                  data-bind-anime="${escapeHtml(season.animeTitle)}"
+                  data-bind-ep="${escapeHtml(ep.episodeTitle)}"
+                  data-bind-ep-num="${epNum}">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(ep.episodeTitle)}</span>
+                </button>`;
+            })
+            .join('');
+
+          epBox.querySelectorAll('[data-bind-dmk]').forEach((b) => {
+            b.addEventListener('click', async () => {
+              const epId = Number(b.getAttribute('data-bind-dmk'));
+              const provider = b.getAttribute('data-bind-provider') || 'dandanplay';
+              const remoteAnimeId = b.getAttribute('data-bind-anime-id') || '';
+              const aTitle = b.getAttribute('data-bind-anime');
+              const eTitle = b.getAttribute('data-bind-ep');
+              const chosenEpNum = Number(b.getAttribute('data-bind-ep-num') || curEpNum);
+              const episodeOffset = chosenEpNum - curEpNum;
+              try {
+                const loaded = await api.getDanmakuComments(epId, provider);
+                const bindRes = await api.bindDanmaku({
+                  animeId,
+                  episodeNumber: curEpNum,
+                  dandanEpisodeId: epId,
+                  provider,
+                  remoteAnimeId: remoteAnimeId || undefined,
+                  episodeOffset,
+                  animeTitle: aTitle,
+                  episodeTitle: eTitle,
+                  offsetSec: dmkConfig.offsetSec,
+                });
+                danmakuData = {
+                  matched: true,
+                  source: provider,
+                  episodeId: epId,
+                  animeTitle: aTitle,
+                  episodeTitle: eTitle,
+                  count: loaded.count,
+                  comments: loaded.comments,
+                  seriesBinding: bindRes?.seriesBinding || danmakuData.seriesBinding || null,
+                };
+                danmakuEngine?.setComments(loaded.comments);
+                syncDanmakuTabCount();
+                showToast(`已绑定并跨集固定「${aTitle}」(${loaded.count} 条)`);
+                renderSidePanel();
+              } catch (err) {
+                showToast(`弹幕加载失败：${err.message}`);
+              }
+            });
+          });
+        };
+
+        // Expand first matched season automatically
+        await renderSeasonEpisodes(0);
+
+        box.querySelectorAll('[data-season-toggle]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const idx = Number(btn.getAttribute('data-season-toggle'));
+            const epBox = box.querySelector(`[data-season-eps="${idx}"]`);
+            if (!epBox) return;
+            const willOpen = epBox.classList.contains('hidden');
+            epBox.classList.toggle('hidden', !willOpen);
+            if (willOpen && !epBox.innerHTML.trim()) {
+              await renderSeasonEpisodes(idx);
             }
           });
         });
       } catch (err) {
         box.innerHTML = `<div style="font-size:12px;color:#ff6961">${escapeHtml(err.message)}</div>`;
       }
+    };
+
+    sideBody.querySelector('#dmk-manual-search-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const q = sideBody.querySelector('#dmk-search-input').value.trim();
+      await runManualDanmakuSearch(q);
+    });
+
+    sideBody.querySelectorAll('[data-dmk-hist]').forEach((chip) => {
+      chip.addEventListener('click', (e) => {
+        const del = e.target.closest('[data-dmk-hist-del]');
+        if (del) {
+          e.stopPropagation();
+          const kw = del.getAttribute('data-dmk-hist-del');
+          danmakuSearchHistory = danmakuSearchHistory.filter((x) => x !== kw);
+          api.updateSettings({ danmakuSearchHistory }).catch(() => {});
+          renderSidePanel();
+          return;
+        }
+        const kw = chip.getAttribute('data-dmk-hist');
+        const input = sideBody.querySelector('#dmk-search-input');
+        if (input) input.value = kw;
+        runManualDanmakuSearch(kw);
+      });
     });
   }
 
@@ -1051,9 +1337,21 @@ export async function renderPlayerView(container, app, params = {}) {
     dmkPopover.classList.toggle('hidden');
   });
 
-  const bindDmkRange = (id, key, labelId, fmt) => {
+  // Popover tab switch (外观与速度 / 过滤与来源)
+  dmkPopover.querySelectorAll('[data-dmk-pop-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = tabBtn.getAttribute('data-dmk-pop-tab');
+      dmkPopover.querySelectorAll('[data-dmk-pop-tab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+      dmkPopover.querySelector('#dmk-pop-pane-appearance')?.classList.toggle('hidden', target !== 'appearance');
+      dmkPopover.querySelector('#dmk-pop-pane-filter')?.classList.toggle('hidden', target !== 'filter');
+    });
+  });
+
+  const bindDmkRange = (id, key, labelId, fmt, settingName = null) => {
     const input = container.querySelector(`#${id}`);
     const label = container.querySelector(`#${labelId}`);
+    if (!input || !label) return;
     input.addEventListener('input', () => {
       const val = Number(input.value);
       dmkConfig[key] = val;
@@ -1061,24 +1359,64 @@ export async function renderPlayerView(container, app, params = {}) {
       danmakuEngine?.updateConfig({ [key]: val });
     });
     input.addEventListener('change', () => {
-      const settingKey = `danmaku${key.charAt(0).toUpperCase()}${key.slice(1)}`;
+      const settingKey = settingName || `danmaku${key.charAt(0).toUpperCase()}${key.slice(1)}`;
       api.updateSettings({ [settingKey]: dmkConfig[key] }).catch(() => {});
     });
   };
   bindDmkRange('dmk-opacity', 'opacity', 'dmk-val-opacity', (v) => `${Math.round(v * 100)}%`);
   bindDmkRange('dmk-size', 'fontSize', 'dmk-val-size', (v) => `${v}px`);
-  bindDmkRange('dmk-speed', 'speed', 'dmk-val-speed', (v) => `${v.toFixed(1)}×`);
+  bindDmkRange('dmk-weight', 'fontWeight', 'dmk-val-weight', (v) => String(v));
+  bindDmkRange('dmk-stroke', 'strokeWidth', 'dmk-val-stroke', (v) => `${v.toFixed(1)}px`);
+  bindDmkRange('dmk-lineheight', 'lineHeight', 'dmk-val-lineheight', (v) => `${v.toFixed(1)}×`);
+  bindDmkRange('dmk-duration', 'duration', 'dmk-val-duration', (v) => `${v.toFixed(0)}s`);
   bindDmkRange('dmk-area', 'area', 'dmk-val-area', (v) => `${Math.round(v * 100)}%`);
 
-  container.querySelector('#dmk-hide-top').addEventListener('change', (e) => {
-    dmkConfig.hideTop = e.target.checked;
-    danmakuEngine?.updateConfig({ hideTop: dmkConfig.hideTop });
-    api.updateSettings({ danmakuHideTop: dmkConfig.hideTop }).catch(() => {});
+  const bindDmkCheck = (id, key, settingName, refreshList = false) => {
+    const el = container.querySelector(`#${id}`);
+    if (!el) return;
+    el.addEventListener('change', (e) => {
+      dmkConfig[key] = e.target.checked;
+      danmakuEngine?.updateConfig({ [key]: dmkConfig[key] });
+      api.updateSettings({ [settingName]: dmkConfig[key] }).catch(() => {});
+      if (refreshList) {
+        syncDanmakuTabCount();
+        if (activeSideTab === 'danmaku') renderSidePanel();
+      }
+    });
+  };
+  bindDmkCheck('dmk-safe-area', 'safeArea', 'danmakuSafeArea');
+  bindDmkCheck('dmk-massive-mode', 'massiveMode', 'danmakuMassiveMode');
+  bindDmkCheck('dmk-follow-speed', 'followSpeed', 'danmakuFollowSpeed');
+  bindDmkCheck('dmk-disable-color', 'disableColor', 'danmakuDisableColor');
+  bindDmkCheck('dmk-auto-scale', 'autoScaleFont', 'danmakuAutoScaleFont');
+  bindDmkCheck('dmk-merge', 'merge', 'danmakuMerge', true);
+  bindDmkCheck('dmk-hide-scroll', 'hideScroll', 'danmakuHideScroll');
+  bindDmkCheck('dmk-hide-top', 'hideTop', 'danmakuHideTop');
+  bindDmkCheck('dmk-hide-bottom', 'hideBottom', 'danmakuHideBottom');
+
+  // Kazumi sub-source filter pills (BiliBili / Gamer / DanDan / Other)
+  dmkPopover.querySelectorAll('[data-dmk-src]').forEach((chip) => {
+    chip.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const key = chip.getAttribute('data-dmk-src');
+      dmkConfig[key] = !dmkConfig[key];
+      chip.classList.toggle('active', dmkConfig[key]);
+      danmakuEngine?.updateConfig({ [key]: dmkConfig[key] });
+      const settingKey = `danmaku${key.charAt(0).toUpperCase()}${key.slice(1)}`;
+      api.updateSettings({ [settingKey]: dmkConfig[key] }).catch(() => {});
+      syncDanmakuTabCount();
+      if (activeSideTab === 'danmaku') renderSidePanel();
+    });
   });
-  container.querySelector('#dmk-hide-bottom').addEventListener('change', (e) => {
-    dmkConfig.hideBottom = e.target.checked;
-    danmakuEngine?.updateConfig({ hideBottom: dmkConfig.hideBottom });
-    api.updateSettings({ danmakuHideBottom: dmkConfig.hideBottom }).catch(() => {});
+
+  dmkPopover.querySelector('#dmk-open-shield-panel')?.addEventListener('click', () => {
+    dmkPopover.classList.add('hidden');
+    activeSideTab = 'danmaku';
+    container.querySelectorAll('#player-side-tabs .side-tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-side') === 'danmaku');
+    });
+    renderSidePanel();
+    setTimeout(() => sideBody.querySelector('#dmk-shield-input')?.focus(), 40);
   });
 
   const onDocClick = (e) => {

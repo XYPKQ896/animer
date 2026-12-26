@@ -25,6 +25,20 @@ function mapDanmakuMode(modeCode) {
   return 'scroll';
 }
 
+/**
+ * Classifies Dandanplay's aggregated comment userId tag into Kazumi's sub-sources:
+ * e.g. "[BiliBili]123" -> 'bilibili', "[Gamer]abc" -> 'gamer',
+ * plain / "[DanDanPlay]" -> 'dandan', others ("[QQ]", "[AcFun]", "[5dm]") -> 'other'.
+ */
+export function detectOriginPlatform(userId = '') {
+  const raw = String(userId || '').trim();
+  if (/^\[bili/i.test(raw)) return 'bilibili';
+  if (/^\[gamer\]/i.test(raw) || /^\[bahamut\]/i.test(raw)) return 'gamer';
+  if (!raw || /^\d+$/.test(raw) || /^\[dandan/i.test(raw)) return 'dandan';
+  if (/^\[[^\]]+\]/.test(raw)) return 'other';
+  return 'dandan';
+}
+
 export function parseDandanComments(rawComments = []) {
   const list = [];
   for (const item of rawComments) {
@@ -32,6 +46,8 @@ export function parseDandanComments(rawComments = []) {
     const time = Number(pParts[0] || 0);
     const mode = mapDanmakuMode(pParts[1] || 1);
     const color = intColorToHex(pParts[2] ?? 16777215);
+    const userId = pParts[3] || '';
+    const originPlatform = detectOriginPlatform(userId);
     const text = String(item.m || '').trim();
     if (!text || !Number.isFinite(time)) continue;
     list.push({
@@ -41,6 +57,7 @@ export function parseDandanComments(rawComments = []) {
       color,
       text,
       source: 'dandanplay',
+      originPlatform,
     });
   }
   return list.sort((a, b) => a.time - b.time);
@@ -76,9 +93,98 @@ export function parseBilibiliXml(xmlText = '', sourceTag = 'bilibili') {
       color,
       text,
       source: sourceTag,
+      originPlatform: sourceTag === 'bilibili' ? 'bilibili' : 'other',
     });
   }
   return list.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Kazumi / pakku-style duplicate danmaku merger:
+ * collapses normalized duplicate texts appearing within windowSec into a single comment with count >= 2.
+ */
+export function mergeDuplicateDanmaku(comments = [], windowSec = 15) {
+  if (!Array.isArray(comments) || comments.length <= 1) return comments || [];
+  const win = Math.max(1, Number(windowSec) || 15);
+  const sorted = [...comments].sort((a, b) => a.time - b.time);
+  const lastByKey = new Map();
+  const out = [];
+
+  for (const c of sorted) {
+    const normKey = String(c.text || '')
+      .toLowerCase()
+      .replace(/[\s!！?？~～.。,，、·]+/g, '')
+      .replace(/(.)\1{2,}/g, '$1$1');
+    if (!normKey) continue;
+    const prev = lastByKey.get(normKey);
+    if (prev && c.time - prev.time <= win) {
+      prev.count = (prev.count || 1) + 1;
+    } else {
+      const cloned = { ...c, count: c.count || 1 };
+      lastByKey.set(normKey, cloned);
+      out.push(cloned);
+    }
+  }
+  return out;
+}
+
+/**
+ * Compiles keyword / /regex/ shield rules and filters comments by originPlatform + shield list.
+ */
+export function filterDanmakuComments(
+  comments = [],
+  {
+    sourceBilibili = true,
+    sourceGamer = true,
+    sourceDandan = true,
+    sourceOther = true,
+    shieldRules = [],
+  } = {}
+) {
+  const matchers = [];
+  for (const raw of shieldRules || []) {
+    const rule = String(raw || '').trim();
+    if (!rule) continue;
+    if (rule.length >= 2 && rule.startsWith('/') && rule.lastIndexOf('/') > 0) {
+      const lastSlash = rule.lastIndexOf('/');
+      const pattern = rule.slice(1, lastSlash);
+      const flags = rule.slice(lastSlash + 1).replace(/[^gimsuy]/g, '') || 'i';
+      try {
+        const re = new RegExp(pattern, flags);
+        matchers.push((text) => re.test(text));
+        continue;
+      } catch {
+        // invalid regex falls back to literal substring match
+      }
+    }
+    const lower = rule.toLowerCase();
+    matchers.push((text) => text.toLowerCase().includes(lower));
+  }
+
+  let shieldedCount = 0;
+  let sourceHiddenCount = 0;
+  const kept = [];
+
+  for (const c of comments || []) {
+    const plat = c.originPlatform || (c.source === 'bilibili' ? 'bilibili' : c.source === 'dandanplay' ? 'dandan' : 'other');
+    if (
+      (plat === 'bilibili' && !sourceBilibili) ||
+      (plat === 'gamer' && !sourceGamer) ||
+      (plat === 'dandan' && !sourceDandan) ||
+      (plat === 'other' && !sourceOther)
+    ) {
+      sourceHiddenCount++;
+      continue;
+    }
+    const txt = String(c.text || '');
+    if (matchers.length > 0 && matchers.some((fn) => fn(txt))) {
+      shieldedCount++;
+      continue;
+    }
+    kept.push(c);
+  }
+
+  return { comments: kept, shieldedCount, sourceHiddenCount };
 }
 
 /**
@@ -258,10 +364,45 @@ export function createDanmakuService(config, store) {
       return null;
     }
     const out = {
+      provider: 'dandanplay',
       animeId: bangumi.animeId,
       animeTitle: bangumi.animeTitle || '',
-      episodes: bangumi.episodes.map((ep) => ({
+      episodes: bangumi.episodes.map((ep, idx) => ({
+        provider: 'dandanplay',
         episodeId: ep.episodeId,
+        number: extractEpisodeNumber(ep.episodeNumber || ep.episodeTitle, idx + 1),
+        episodeNumber: ep.episodeNumber,
+        episodeTitle: ep.episodeTitle || '',
+      })),
+    };
+    store.setCache(cacheKey, out, 12 * 60 * 60 * 1000);
+    return out;
+  }
+
+  /**
+   * Kazumi's `dandanAPIInfo` (/api/v2/bangumi/{animeId}): fetches full episode list
+   * for a selected Dandanplay anime (used by 2-step picker and sticky series binding).
+   */
+  async function getDandanBangumiEpisodes(dandanAnimeId) {
+    const numericId = Number(dandanAnimeId);
+    if (!Number.isFinite(numericId) || numericId <= 0) return null;
+    const cacheKey = `ddp:anime:${numericId}`;
+    const cached = store.getCache(cacheKey);
+    if (cached) return cached;
+
+    const data = await requestDandan(`/api/v2/bangumi/${numericId}`);
+    const bangumi = data?.bangumi;
+    if (!bangumi || !Array.isArray(bangumi.episodes) || bangumi.episodes.length === 0) {
+      return null;
+    }
+    const out = {
+      provider: 'dandanplay',
+      animeId: bangumi.animeId || numericId,
+      animeTitle: bangumi.animeTitle || '',
+      episodes: bangumi.episodes.map((ep, idx) => ({
+        provider: 'dandanplay',
+        episodeId: ep.episodeId,
+        number: extractEpisodeNumber(ep.episodeNumber || ep.episodeTitle, idx + 1),
         episodeNumber: ep.episodeNumber,
         episodeTitle: ep.episodeTitle || '',
       })),
@@ -294,9 +435,10 @@ export function createDanmakuService(config, store) {
       animeTitle: a.animeTitle,
       type: a.type,
       typeDescription: a.typeDescription || '',
-      episodes: (a.episodes || []).map((ep) => ({
+      episodes: (a.episodes || []).map((ep, idx) => ({
         provider: 'dandanplay',
         episodeId: ep.episodeId,
+        number: extractEpisodeNumber(ep.episodeTitle, idx + 1),
         episodeTitle: ep.episodeTitle,
       })),
     }));
@@ -306,19 +448,23 @@ export function createDanmakuService(config, store) {
     return out;
   }
 
-  async function getDandanComments(episodeId, { withRelated = true } = {}) {
+  async function getDandanComments(episodeId, { withRelated = true, chConvert = null } = {}) {
     const epId = Number(episodeId);
     if (!Number.isFinite(epId) || epId <= 0) {
       throw new Error('无效的弹幕库 episodeId');
     }
 
-    const cacheKey = `ddp:comment:${epId}:${withRelated ? '1' : '0'}`;
+    const settings = store.getSettings();
+    const conv = chConvert !== null ? Number(chConvert) : Number(settings.danmakuChConvert ?? 1);
+    const safeConv = [0, 1, 2].includes(conv) ? conv : 1;
+
+    const cacheKey = `ddp:comment:${epId}:${withRelated ? '1' : '0'}:c${safeConv}`;
     const cached = store.getCache(cacheKey);
     if (cached) return cached;
 
     const data = await requestDandan(`/api/v2/comment/${epId}`, {
       withRelated: withRelated ? 'true' : 'false',
-      chConvert: '1',
+      chConvert: String(safeConv),
     });
 
     const comments = parseDandanComments(data.comments || []);
@@ -549,6 +695,7 @@ export function createDanmakuService(config, store) {
       return {
         matched: true,
         source: 'bilibili',
+        seasonId: Number(res.season_id || 0) || null,
         cid: ep.cid,
         episodeId: ep.cid,
         animeTitle: res.title || '',
@@ -568,6 +715,7 @@ export function createDanmakuService(config, store) {
       return {
         matched: true,
         source: 'bilibili',
+        seasonId: season.seasonId,
         cid: ep.cid,
         episodeId: ep.cid,
         animeTitle: season.animeTitle,
@@ -795,12 +943,24 @@ export function createDanmakuService(config, store) {
     return null;
   }
 
+  async function getAnimeEpisodes(remoteAnimeId, provider = 'dandanplay') {
+    if (provider === 'bilibili') {
+      const season = await getBilibiliSeasonEpisodes(remoteAnimeId);
+      if (!season) throw new Error('未能获取该 B站季度剧集列表');
+      return season;
+    }
+    const bangumi = await getDandanBangumiEpisodes(remoteAnimeId);
+    if (!bangumi) throw new Error('未能获取该弹弹play 番剧剧集列表');
+    return bangumi;
+  }
+
   async function matchAndLoad({ animeId, title, titleCn, episodeNumber = 1, includeDemoFallback = false }) {
     const epNum = Number(episodeNumber) || 1;
     const displayTitle = titleCn || title || '演示番剧';
     const { provider, dandanConfigured } = getCredentials();
+    const seriesBinding = animeId ? store.getDanmakuSeriesBinding(animeId) : null;
 
-    // 1. Check persisted user manual binding first (negative episodeId encodes Bilibili cid cleanly)
+    // 1. Check persisted per-episode manual binding first (negative episodeId encodes Bilibili cid cleanly)
     if (animeId) {
       const binding = store.getDanmakuBinding(animeId, epNum);
       if (binding && binding.dandan_episode_id) {
@@ -820,17 +980,55 @@ export function createDanmakuService(config, store) {
             count: loaded.count,
             comments: loaded.comments,
             source: isBiliBinding ? 'bilibili' : 'dandanplay',
+            seriesBinding,
           };
         } catch {
-          // fall through to auto-match
+          // fall through to series binding / auto-match
         }
+      }
+    }
+
+    // 2. Kazumi cross-episode sticky series binding: keep using the user's manually chosen season across episodes!
+    if (seriesBinding && seriesBinding.remote_anime_id) {
+      try {
+        const targetEpNum = Math.max(1, epNum + Number(seriesBinding.episode_offset || 0));
+        const season = await getAnimeEpisodes(Number(seriesBinding.remote_anime_id), seriesBinding.provider);
+        if (season && Array.isArray(season.episodes) && season.episodes.length > 0) {
+          const picked = pickEpisodeByNumber(
+            season.episodes,
+            targetEpNum,
+            (e) => e.title || e.episodeTitle || ''
+          );
+          if (picked) {
+            const isBili = seriesBinding.provider === 'bilibili';
+            const targetId = isBili ? picked.cid || picked.episodeId : picked.episodeId;
+            const loaded = isBili
+              ? await getBilibiliCommentsByCid(targetId)
+              : await getDandanComments(targetId);
+            return {
+              matched: true,
+              mode: 'series-bound',
+              episodeId: targetId,
+              cid: isBili ? targetId : undefined,
+              animeTitle: season.animeTitle || seriesBinding.anime_title || displayTitle,
+              episodeTitle: picked.episodeTitle || `第 ${epNum} 话`,
+              offsetSec: 0,
+              count: loaded.count,
+              comments: loaded.comments,
+              source: isBili ? 'bilibili' : 'dandanplay',
+              seriesBinding,
+            };
+          }
+        }
+      } catch {
+        // fall through to auto-match if sticky remote source temporarily fails
       }
     }
 
     const errors = [];
     let needsCredentials = false;
 
-    // 2. Provider order based on user setting
+    // 3. Provider order based on user setting
     const order =
       provider === 'bilibili'
         ? ['bilibili']
@@ -848,7 +1046,7 @@ export function createDanmakuService(config, store) {
         }
         try {
           const hit = await tryAutoMatchDandan({ animeId, title, titleCn, epNum, displayTitle });
-          if (hit) return hit;
+          if (hit) return { ...hit, seriesBinding };
         } catch (err) {
           errors.push(`弹弹play: ${err.message}`);
           if (err.code === 'MISSING_CREDENTIALS') needsCredentials = true;
@@ -856,14 +1054,14 @@ export function createDanmakuService(config, store) {
       } else if (p === 'bilibili') {
         try {
           const hit = await tryAutoMatchBilibili({ title, titleCn, epNum, displayTitle });
-          if (hit) return hit;
+          if (hit) return { ...hit, seriesBinding };
         } catch (err) {
           errors.push(`B站弹幕: ${err.message}`);
         }
       }
     }
 
-    // 3. Demo fallback ONLY when explicitly requested (e.g., playing built-in test source)
+    // 4. Demo fallback ONLY when explicitly requested (e.g., playing built-in test source)
     if (includeDemoFallback) {
       const demoComments = buildDemoDanmaku(displayTitle, epNum);
       return {
@@ -878,6 +1076,7 @@ export function createDanmakuService(config, store) {
         count: demoComments.length,
         comments: demoComments,
         source: 'demo',
+        seriesBinding,
       };
     }
 
@@ -893,6 +1092,7 @@ export function createDanmakuService(config, store) {
       count: 0,
       comments: [],
       source: 'none',
+      seriesBinding,
     };
   }
 
@@ -943,12 +1143,16 @@ export function createDanmakuService(config, store) {
   return {
     generateSignature: generateDandanSignature,
     searchEpisodes: searchAllProviders,
+    getAnimeEpisodes,
     getComments: getDandanComments,
     getBilibiliCommentsByCid,
     loadFromBilibiliLink,
     matchAndLoad,
     parseBilibiliXml,
     decodeBilibiliXmlBuffer,
+    mergeDuplicateDanmaku,
+    filterDanmakuComments,
+    detectOriginPlatform,
     testConnection,
   };
 }

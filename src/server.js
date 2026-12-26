@@ -268,6 +268,14 @@ export async function createAppServer(overrides = {}) {
       sendJson(res, 200, data);
       return true;
     }
+    const dmkAnimeMatch = /^\/api\/danmaku\/anime\/(\d+)$/.exec(pathname);
+    if (dmkAnimeMatch && method === 'GET') {
+      const id = Number(dmkAnimeMatch[1]);
+      const provider = searchParams.get('provider') || 'dandanplay';
+      const data = await danmakuService.getAnimeEpisodes(id, provider);
+      sendJson(res, 200, data);
+      return true;
+    }
     const dmkCommentMatch = /^\/api\/danmaku\/comments\/(\d+)$/.exec(pathname);
     if (dmkCommentMatch && method === 'GET') {
       const id = Number(dmkCommentMatch[1]);
@@ -297,7 +305,42 @@ export async function createAppServer(overrides = {}) {
         episode_title: body.episodeTitle || '',
         offset_sec: Number(body.offsetSec || 0),
       });
-      sendJson(res, 200, { ok: true, binding: saved });
+      // Optionally also persist series-level sticky binding so next episodes automatically follow!
+      let seriesBinding = null;
+      if (body.remoteAnimeId) {
+        seriesBinding = store.upsertDanmakuSeriesBinding({
+          anime_id: body.animeId,
+          provider: body.provider || 'dandanplay',
+          remote_anime_id: String(body.remoteAnimeId),
+          anime_title: body.animeTitle || '',
+          episode_offset: Number(body.episodeOffset || 0),
+        });
+      }
+      sendJson(res, 200, { ok: true, binding: saved, seriesBinding });
+      return true;
+    }
+    if (pathname === '/api/danmaku/bind-series' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.animeId || !body.remoteAnimeId) {
+        sendError(res, 400, '缺少 animeId 或 remoteAnimeId');
+        return true;
+      }
+      const saved = store.upsertDanmakuSeriesBinding({
+        anime_id: body.animeId,
+        provider: body.provider || 'dandanplay',
+        remote_anime_id: String(body.remoteAnimeId),
+        anime_title: body.animeTitle || '',
+        episode_offset: Number(body.episodeOffset || 0),
+      });
+      sendJson(res, 200, { ok: true, seriesBinding: saved });
+      return true;
+    }
+    const dmkSeriesDelMatch = /^\/api\/danmaku\/bind-series\/([^/]+)$/.exec(pathname);
+    if (dmkSeriesDelMatch && method === 'DELETE') {
+      const targetAnimeId = decodeURIComponent(dmkSeriesDelMatch[1]);
+      store.deleteDanmakuSeriesBinding(targetAnimeId);
+      store.deleteDanmakuBindingsForAnime(targetAnimeId);
+      sendJson(res, 200, { ok: true });
       return true;
     }
     if (pathname === '/api/danmaku/parse-xml' && method === 'POST') {

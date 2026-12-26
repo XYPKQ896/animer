@@ -6,7 +6,14 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { createAppServer } from '../src/server.js';
-import { decodeBilibiliXmlBuffer, parseBilibiliXml } from '../src/services/danmaku.js';
+import {
+  decodeBilibiliXmlBuffer,
+  detectOriginPlatform,
+  filterDanmakuComments,
+  mergeDuplicateDanmaku,
+  parseBilibiliXml,
+  parseDandanComments,
+} from '../src/services/danmaku.js';
 
 async function startMockServer(handler) {
   const srv = http.createServer(handler);
@@ -180,6 +187,7 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
   });
 
   let dandanForce429 = false;
+  const seenChConvert = [];
   const mockDandan = await startMockServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (dandanForce429) {
@@ -204,11 +212,42 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
       );
       return;
     }
+    if (u.pathname === '/api/v2/bangumi/19002') {
+      res.end(
+        JSON.stringify({
+          success: true,
+          bangumi: {
+            animeId: 19002,
+            animeTitle: '葬送的芙莉莲 第二季',
+            episodes: [
+              { episodeId: 190020001, episodeNumber: '1', episodeTitle: '第1话 新旅程' },
+              { episodeId: 190020002, episodeNumber: '2', episodeTitle: '第2话 北方高原' },
+            ],
+          },
+        })
+      );
+      return;
+    }
     if (u.pathname === '/api/v2/comment/180010002') {
+      seenChConvert.push(u.searchParams.get('chConvert'));
       res.end(
         JSON.stringify({
           count: 1,
-          comments: [{ cid: 501, p: '10.5,1,16777215,u9', m: '弹弹play BangumiID 精确命中第2话' }],
+          comments: [{ cid: 501, p: '10.5,1,16777215,[Gamer]u9', m: '弹弹play BangumiID 精确命中第2话' }],
+        })
+      );
+      return;
+    }
+    if (u.pathname === '/api/v2/comment/190020002') {
+      seenChConvert.push(u.searchParams.get('chConvert'));
+      res.end(
+        JSON.stringify({
+          count: 3,
+          comments: [
+            { cid: 601, p: '4.0,1,16777215,[BiliBili]1001', m: '第二季跨集固定成功！' },
+            { cid: 602, p: '6.0,1,16777215,[Gamer]2002', m: '巴哈姆特弹幕' },
+            { cid: 603, p: '8.0,1,16777215,3003', m: '弹弹原生弹幕' },
+          ],
         })
       );
       return;
@@ -368,5 +407,95 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
     assert.equal(fb.matched, true);
     assert.equal(fb.source, 'bilibili');
     assert.equal(fb.count, 3);
+    dandanForce429 = false;
+  });
+
+  await t.test('6. Kazumi originPlatform tags, pakku ×N duplicate merging, and keyword/regex shield filtering', () => {
+    assert.equal(detectOriginPlatform('[BiliBili]88412'), 'bilibili');
+    assert.equal(detectOriginPlatform('[Gamer]bahamut99'), 'gamer');
+    assert.equal(detectOriginPlatform('123456'), 'dandan');
+    assert.equal(detectOriginPlatform('[DanDanPlay]user'), 'dandan');
+    assert.equal(detectOriginPlatform('[QQ]9988'), 'other');
+
+    const parsed = parseDandanComments([
+      { cid: 1, p: '1.0,1,16777215,[BiliBili]1', m: '草！！！' },
+      { cid: 2, p: '4.5,1,16777215,[Gamer]2', m: '草!' },
+      { cid: 3, p: '25.0,1,16777215,[BiliBili]3', m: '草' }, // outside 15s window
+      { cid: 4, p: '7.0,1,16777215,9001', m: '剧透预警：主角赢了' },
+      { cid: 5, p: '9.0,1,16777215,[Gamer]5', m: '第一' },
+    ]);
+    assert.equal(parsed[0].originPlatform, 'bilibili');
+    assert.equal(parsed[1].originPlatform, 'gamer');
+    assert.equal(parsed[2].originPlatform, 'dandan');
+
+    // Filter out Bilibili & shield keyword + /regex/
+    const filtered = filterDanmakuComments(parsed, {
+      sourceBilibili: false,
+      sourceGamer: true,
+      sourceDandan: true,
+      shieldRules: ['剧透', '/^第一$/'],
+    });
+    assert.equal(filtered.sourceHiddenCount, 2);
+    assert.equal(filtered.shieldedCount, 2);
+    assert.equal(filtered.comments.length, 1);
+    assert.equal(filtered.comments[0].text, '草!');
+
+    // Merge duplicates within 15s window -> first two "草" merge to count=2, third at 25s stays separate
+    const merged = mergeDuplicateDanmaku(parsed.slice(0, 3), 15);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].count, 2);
+    assert.equal(merged[1].count, 1);
+  });
+
+  await t.test('7. Kazumi 2-step anime episodes, chConvert=2, and cross-episode sticky series binding', async () => {
+    await fetch(`${origin}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ danmakuChConvert: 2 }),
+    });
+
+    // 2-step episode catalog lookup (/api/danmaku/anime/:id -> /api/v2/bangumi/19002)
+    const epsResp = await fetch(`${origin}/api/danmaku/anime/19002?provider=dandanplay`);
+    assert.equal(epsResp.status, 200);
+    const epsData = await epsResp.json();
+    assert.equal(epsData.animeTitle, '葬送的芙莉莲 第二季');
+    assert.equal(epsData.episodes.length, 2);
+
+    // User manually binds Episode 1 to Season 2 (remoteAnimeId=19002) -> creates sticky series binding
+    const bindRes = await (
+      await fetch(`${origin}/api/danmaku/bind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          animeId: '700999',
+          episodeNumber: 1,
+          dandanEpisodeId: 190020001,
+          provider: 'dandanplay',
+          remoteAnimeId: 19002,
+          animeTitle: '葬送的芙莉莲 第二季',
+          episodeTitle: '第1话 新旅程',
+        }),
+      })
+    ).json();
+    assert.equal(bindRes.ok, true);
+    assert.equal(bindRes.seriesBinding.remote_anime_id, '19002');
+
+    // Now switch to Episode 2 -> automatically resolves Season 2 EP2 via sticky series binding + chConvert=2!
+    const ep2Match = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=700999&titleCn=任意标题&episode=2`)
+    ).json();
+    assert.equal(ep2Match.matched, true);
+    assert.equal(ep2Match.mode, 'series-bound');
+    assert.equal(ep2Match.animeTitle, '葬送的芙莉莲 第二季');
+    assert.equal(ep2Match.episodeId, 190020002);
+    assert.equal(ep2Match.comments[0].originPlatform, 'bilibili');
+    assert.equal(ep2Match.comments[1].originPlatform, 'gamer');
+    assert.equal(ep2Match.comments[2].originPlatform, 'dandan');
+    assert.equal(seenChConvert.at(-1), '2');
+
+    // Unpin sticky binding cleanly
+    const delRes = await (await fetch(`${origin}/api/danmaku/bind-series/700999`, { method: 'DELETE' })).json();
+    assert.equal(delRes.ok, true);
+    assert.equal(app.store.getDanmakuSeriesBinding('700999'), null);
   });
 });

@@ -14,7 +14,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.4.0',
+      currentVersion: '1.5.0',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -23,13 +23,14 @@ export async function renderSettingsView(container) {
   const iina = extInfo.players?.iina || {};
   const mpv = extInfo.players?.mpv || {};
   let updateState = initialUpdateStatus;
+  let shieldRules = Array.isArray(settings.danmakuShieldRules) ? [...settings.danmakuShieldRules] : [];
 
   container.innerHTML = `
     <div class="page-container" style="max-width:860px">
       <div class="page-header">
         <div>
           <h1 class="page-title">设置</h1>
-          <p class="page-subtitle">软件自动更新、B站公开弹幕 / 弹弹play 开放弹幕、本机 IINA / mpv 联动与本地数据存储</p>
+          <p class="page-subtitle">软件自动更新、Kazumi 风格弹幕引擎与屏蔽词、本机 IINA / mpv 联动与本地数据存储</p>
         </div>
         <button class="btn btn-primary btn-sm" id="save-settings-btn">保存更改</button>
       </div>
@@ -41,7 +42,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.4.0')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.5.0')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -104,14 +105,14 @@ export async function renderSettingsView(container) {
         </div>
       </section>
 
-      <!-- Danmaku Service (Bilibili Zero-Config + Dandanplay Open API v2) -->
+      <!-- Danmaku Service (Kazumi Parity: Bilibili Zero-Config + Dandanplay / danmu_api + Source Filters & Shield Rules) -->
       <section class="settings-group">
-        <h2 class="settings-group-title">独立弹幕服务（B站公开弹幕 / 弹弹play API v2）</h2>
+        <h2 class="settings-group-title">独立弹幕服务（Kazumi 同款引擎 · B站免配置 / 弹弹play）</h2>
         <div class="settings-card">
           <div class="settings-row">
             <div>
               <div class="settings-label">弹幕来源模式</div>
-              <div class="settings-hint">默认「智能自动」免配置即可自动匹配 B站公开弹幕；填入弹弹play 凭证后自动升级为多平台聚合弹幕</div>
+              <div class="settings-hint">默认「智能自动」免配置即可自动匹配 B站公开弹幕；填入弹弹play 凭证或自建 <code>danmu_api</code> 后自动升级为全网聚合弹幕</div>
             </div>
             <div class="settings-control">
               <select id="set-danmaku-provider" class="select">
@@ -124,8 +125,49 @@ export async function renderSettingsView(container) {
 
           <div class="settings-row">
             <div>
-              <div class="settings-label">弹弹play 服务器地址（可选）</div>
-              <div class="settings-hint">默认官方地址 <code>https://api.dandanplay.net</code>，也支持自建兼容中继地址</div>
+              <div class="settings-label">聚合来源开关（BiliBili / Gamer 巴哈 / 弹弹play）</div>
+              <div class="settings-hint">同 Kazumi 弹幕源开关，可按偏好屏蔽单个平台来源，播放器内亦可实时切换</div>
+            </div>
+            <div class="settings-control" style="gap:12px;flex-wrap:wrap">
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-bili" ${settings.danmakuSourceBilibili !== false ? 'checked' : ''} /> BiliBili</label>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-gamer" ${settings.danmakuSourceGamer !== false ? 'checked' : ''} /> Gamer 巴哈</label>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-dandan" ${settings.danmakuSourceDandan !== false ? 'checked' : ''} /> 弹弹play</label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">简繁转换 & 相同弹幕合并（×N）</div>
+              <div class="settings-hint">弹弹play 接口支持自动简繁转换；开启合并后 15 秒内重复弹幕折叠为带 <code>×N</code> 计数的单条弹幕</div>
+            </div>
+            <div class="settings-control" style="gap:10px;flex-wrap:wrap">
+              <select id="set-dmk-chconvert" class="select" style="width:130px">
+                <option value="1" ${Number(settings.danmakuChConvert ?? 1) === 1 ? 'selected' : ''}>转为简体</option>
+                <option value="2" ${Number(settings.danmakuChConvert ?? 1) === 2 ? 'selected' : ''}>转为繁体</option>
+                <option value="0" ${Number(settings.danmakuChConvert ?? 1) === 0 ? 'selected' : ''}>保持原样</option>
+              </select>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-merge" ${settings.danmakuMerge !== false ? 'checked' : ''} /> 合并重复弹幕</label>
+            </div>
+          </div>
+
+          <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:8px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+              <div>
+                <div class="settings-label">全局弹幕屏蔽词（支持关键词与 <code>/正则/</code>）</div>
+                <div class="settings-hint">添加后对所有番剧实时生效，并随「导出备份」一并保存</div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <input type="text" id="set-shield-input" class="input" style="width:210px" placeholder="如：剧透 或 /^第一$/" />
+                <button type="button" class="btn btn-sm" id="set-shield-add-btn">添加</button>
+              </div>
+            </div>
+            <div class="dmk-chip-row" id="set-shield-list"></div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">弹弹play / 自定义兼容服务器地址（可选）</div>
+              <div class="settings-hint">默认官方地址 <code>https://api.dandanplay.net</code>，也支持自建兼容 <code>danmu_api</code> 中继（免 AppId）</div>
             </div>
             <div class="settings-control">
               <input type="text" id="set-dandan-url" class="input" value="${escapeHtml(settings.dandanplayBaseUrl || 'https://api.dandanplay.net')}" />
@@ -452,6 +494,57 @@ export async function renderSettingsView(container) {
     }
   });
 
+  // ---- Global Danmaku Shield Rules Editor ----
+  const shieldListEl = container.querySelector('#set-shield-list');
+  const shieldInputEl = container.querySelector('#set-shield-input');
+
+  function renderShieldList() {
+    if (!shieldListEl) return;
+    if (shieldRules.length === 0) {
+      shieldListEl.innerHTML = `<span style="font-size:12px;color:var(--text-tertiary)">暂无屏蔽规则（示例：输入「剧透」或 <code>/^第一$/</code>）</span>`;
+      return;
+    }
+    shieldListEl.innerHTML = shieldRules
+      .map(
+        (rule) => `
+        <span class="dmk-chip">
+          <span>${escapeHtml(rule)}</span>
+          <span class="dmk-chip-x" data-set-shield-del="${escapeHtml(rule)}" title="移除">×</span>
+        </span>`
+      )
+      .join('');
+    shieldListEl.querySelectorAll('[data-set-shield-del]').forEach((x) => {
+      x.addEventListener('click', async () => {
+        const target = x.getAttribute('data-set-shield-del');
+        shieldRules = shieldRules.filter((r) => r !== target);
+        renderShieldList();
+        await api.updateSettings({ danmakuShieldRules: shieldRules }).catch(() => {});
+      });
+    });
+  }
+  renderShieldList();
+
+  const handleAddShield = async () => {
+    const val = (shieldInputEl?.value || '').trim();
+    if (!val) return;
+    if (shieldRules.includes(val)) {
+      showToast('该屏蔽规则已存在');
+      return;
+    }
+    shieldRules = [val, ...shieldRules];
+    shieldInputEl.value = '';
+    renderShieldList();
+    await api.updateSettings({ danmakuShieldRules: shieldRules }).catch(() => {});
+    showToast(`已添加屏蔽规则：${val}`);
+  };
+  container.querySelector('#set-shield-add-btn')?.addEventListener('click', handleAddShield);
+  shieldInputEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddShield();
+    }
+  });
+
   // ---- Save Settings & Other Controls ----
   container.querySelector('#save-settings-btn').addEventListener('click', async () => {
     try {
@@ -461,6 +554,12 @@ export async function renderSettingsView(container) {
         updateMirrorPrefix: container.querySelector('#set-update-mirror').value.trim(),
         updateManifestUrl: container.querySelector('#set-update-manifest').value.trim(),
         danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',
+        danmakuSourceBilibili: container.querySelector('#set-dmk-src-bili').checked,
+        danmakuSourceGamer: container.querySelector('#set-dmk-src-gamer').checked,
+        danmakuSourceDandan: container.querySelector('#set-dmk-src-dandan').checked,
+        danmakuChConvert: Number(container.querySelector('#set-dmk-chconvert').value ?? 1),
+        danmakuMerge: container.querySelector('#set-dmk-merge').checked,
+        danmakuShieldRules: shieldRules,
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),
         dandanplayAppSecret: container.querySelector('#set-dandan-secret').value.trim(),
@@ -483,6 +582,7 @@ export async function renderSettingsView(container) {
     try {
       await api.updateSettings({
         danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',
+        danmakuChConvert: Number(container.querySelector('#set-dmk-chconvert').value ?? 1),
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),
         dandanplayAppSecret: container.querySelector('#set-dandan-secret').value.trim(),

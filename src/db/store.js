@@ -6,6 +6,11 @@ export const DEFAULT_SETTINGS = {
   dandanplayBaseUrl: 'https://api.dandanplay.net',
   dandanplayAppId: '',
   dandanplayAppSecret: '',
+  danmakuChConvert: 1, // 0: 原样, 1: 简体, 2: 繁体 (Kazumi/Dandanplay chConvert)
+  danmakuSourceBilibili: true,
+  danmakuSourceGamer: true,
+  danmakuSourceDandan: true,
+  danmakuSourceOther: true,
   bangumiToken: '',
   externalPlayerMode: 'proxy', // 'proxy' | 'direct'
   iinaPath: '',
@@ -15,10 +20,25 @@ export const DEFAULT_SETTINGS = {
   danmakuEnabled: true,
   danmakuOpacity: 0.85,
   danmakuFontSize: 22,
-  danmakuSpeed: 1.0,
+  danmakuFontWeight: 600,
+  danmakuStrokeWidth: 1.5,
+  danmakuLineHeight: 1.4,
+  danmakuDuration: 8.0, // Kazumi canvas_danmaku scroll duration (2-16s)
+  danmakuStaticDuration: 4.0, // top/bottom fixed duration (1-10s)
+  danmakuSpeed: 1.0, // kept for backward compatibility
   danmakuArea: 0.75,
+  danmakuSafeArea: true, // reserve bottom space for subtitles
+  danmakuMassiveMode: false, // allow track overflow layering when dense
+  danmakuHideScroll: false,
   danmakuHideTop: false,
   danmakuHideBottom: false,
+  danmakuDisableColor: false, // force pure white danmaku
+  danmakuFollowSpeed: true, // scale scroll speed with video playbackRate
+  danmakuAutoScaleFont: false, // scale font size dynamically with player height
+  danmakuMerge: true, // pakku/Kazumi duplicate merging with ×N counter
+  danmakuMergeWindowSec: 15,
+  danmakuShieldRules: [], // string[] of keywords or /regex/
+  danmakuSearchHistory: [], // recent manual danmaku search queries
   danmakuDensity: 1.0,
   useCdnHlsFallback: true,
   autoCheckUpdates: true,
@@ -101,6 +121,15 @@ class SqliteBackend {
         offset_sec REAL NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (anime_id, episode_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS danmaku_series_bindings (
+        anime_id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL DEFAULT 'dandanplay',
+        remote_anime_id TEXT NOT NULL,
+        anime_title TEXT DEFAULT '',
+        episode_offset REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS api_cache (
@@ -362,6 +391,48 @@ class SqliteBackend {
     return this.getDanmakuBinding(binding.anime_id, binding.episode_number);
   }
 
+  deleteDanmakuBindingsForAnime(animeId) {
+    this.db.prepare('DELETE FROM danmaku_bindings WHERE anime_id = ?').run(String(animeId));
+  }
+
+  // ---- Series-Level Sticky Danmaku Bindings (Kazumi cross-episode source persistence) ----
+  getDanmakuSeriesBinding(animeId) {
+    if (!animeId) return null;
+    return (
+      this.db
+        .prepare('SELECT * FROM danmaku_series_bindings WHERE anime_id = ?')
+        .get(String(animeId)) || null
+    );
+  }
+
+  upsertDanmakuSeriesBinding(binding) {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO danmaku_series_bindings (anime_id, provider, remote_anime_id, anime_title, episode_offset, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id) DO UPDATE SET
+          provider = excluded.provider,
+          remote_anime_id = excluded.remote_anime_id,
+          anime_title = excluded.anime_title,
+          episode_offset = excluded.episode_offset,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        String(binding.anime_id),
+        String(binding.provider || 'dandanplay'),
+        String(binding.remote_anime_id),
+        String(binding.anime_title || ''),
+        Number(binding.episode_offset || 0),
+        now
+      );
+    return this.getDanmakuSeriesBinding(binding.anime_id);
+  }
+
+  deleteDanmakuSeriesBinding(animeId) {
+    this.db.prepare('DELETE FROM danmaku_series_bindings WHERE anime_id = ?').run(String(animeId));
+  }
+
   // ---- API Cache ----
   getCache(cacheKey) {
     const row = this.db.prepare('SELECT payload, expires_at FROM api_cache WHERE cache_key = ?').get(String(cacheKey));
@@ -433,11 +504,12 @@ class SqliteBackend {
   exportAll() {
     return {
       exportedAt: new Date().toISOString(),
-      version: 1,
+      version: 2,
       favorites: this.listFavorites(),
       watch_history: this.db.prepare('SELECT * FROM watch_history ORDER BY updated_at DESC').all(),
       source_states: this.db.prepare('SELECT * FROM source_states').all(),
       danmaku_bindings: this.db.prepare('SELECT * FROM danmaku_bindings').all(),
+      danmaku_series_bindings: this.db.prepare('SELECT * FROM danmaku_series_bindings').all(),
       settings: this.getSettings(),
     };
   }
@@ -468,6 +540,13 @@ class SqliteBackend {
         }
       }
     }
+    if (Array.isArray(bundle.danmaku_series_bindings)) {
+      for (const sb of bundle.danmaku_series_bindings) {
+        if (sb?.anime_id && sb?.remote_anime_id) {
+          this.upsertDanmakuSeriesBinding(sb);
+        }
+      }
+    }
     if (bundle.settings && typeof bundle.settings === 'object') {
       this.updateSettings(bundle.settings);
     }
@@ -491,6 +570,7 @@ class JsonFallbackBackend {
       watch_history: {},
       source_states: {},
       danmaku_bindings: {},
+      danmaku_series_bindings: {},
       api_cache: {},
       settings: {},
     };
@@ -653,6 +733,41 @@ class JsonFallbackBackend {
     return this.state.danmaku_bindings[key];
   }
 
+  deleteDanmakuBindingsForAnime(animeId) {
+    const prefix = `${animeId}::`;
+    for (const k of Object.keys(this.state.danmaku_bindings)) {
+      if (k.startsWith(prefix)) delete this.state.danmaku_bindings[k];
+    }
+    this.persist();
+  }
+
+  getDanmakuSeriesBinding(animeId) {
+    if (!animeId) return null;
+    return this.state.danmaku_series_bindings?.[String(animeId)] || null;
+  }
+
+  upsertDanmakuSeriesBinding(binding) {
+    if (!this.state.danmaku_series_bindings) this.state.danmaku_series_bindings = {};
+    const id = String(binding.anime_id);
+    this.state.danmaku_series_bindings[id] = {
+      anime_id: id,
+      provider: String(binding.provider || 'dandanplay'),
+      remote_anime_id: String(binding.remote_anime_id),
+      anime_title: String(binding.anime_title || ''),
+      episode_offset: Number(binding.episode_offset || 0),
+      updated_at: Date.now(),
+    };
+    this.persist();
+    return this.state.danmaku_series_bindings[id];
+  }
+
+  deleteDanmakuSeriesBinding(animeId) {
+    if (this.state.danmaku_series_bindings) {
+      delete this.state.danmaku_series_bindings[String(animeId)];
+      this.persist();
+    }
+  }
+
   getCache(cacheKey) {
     const entry = this.state.api_cache[cacheKey];
     if (!entry) return null;
@@ -692,11 +807,12 @@ class JsonFallbackBackend {
   exportAll() {
     return {
       exportedAt: new Date().toISOString(),
-      version: 1,
+      version: 2,
       favorites: this.listFavorites(),
       watch_history: Object.values(this.state.watch_history),
       source_states: Object.values(this.state.source_states),
       danmaku_bindings: Object.values(this.state.danmaku_bindings),
+      danmaku_series_bindings: Object.values(this.state.danmaku_series_bindings || {}),
       settings: this.getSettings(),
     };
   }
@@ -706,6 +822,7 @@ class JsonFallbackBackend {
     if (Array.isArray(bundle.watch_history)) bundle.watch_history.forEach((x) => this.upsertProgress(x));
     if (Array.isArray(bundle.source_states)) bundle.source_states.forEach((x) => this.upsertSourceState(x.source_id, x));
     if (Array.isArray(bundle.danmaku_bindings)) bundle.danmaku_bindings.forEach((x) => this.upsertDanmakuBinding(x));
+    if (Array.isArray(bundle.danmaku_series_bindings)) bundle.danmaku_series_bindings.forEach((x) => this.upsertDanmakuSeriesBinding(x));
     if (bundle.settings) this.updateSettings(bundle.settings);
   }
 

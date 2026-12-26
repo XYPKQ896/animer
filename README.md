@@ -21,14 +21,13 @@
 4. **外置播放器联动（IINA / mpv）**
    - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
    - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
-5. **独立弹幕支持（B站公开弹幕免配置 + 弹弹play API v2）**
-   - **开箱即用**：内置免配置的 B站番剧/影视公开弹幕库自动匹配（自动处理 `raw-deflate` XML 解码），无需申请任何 API 密钥即可加载真实弹幕
-   - 支持直接粘贴 **B站链接 / `BV` 号 / `ep` 号 / `ss` 号** 一键直载并永久绑定该集弹幕
-   - 完整支持弹弹play 开放平台 v2 SHA-256 签名鉴权（优先 Bangumi ID 精确匹配）与自定义中继，可按需解锁全网多平台聚合弹幕
-   - 高帧率 Retina Canvas 弹幕引擎，支持开关、不透明度、字号、速度、显示区域、时间轴偏移与本地 XML 导入
+5. **独立弹幕支持（复刻 Kazumi 弹幕体系 · B站免配置 + 弹弹play API v2）**
+   - **开箱即用**：内置免配置的 B站公开弹幕自动匹配，同时完整支持弹弹play API v2（优先 Bangumi ID 精确匹配、支持简繁转换 `chConvert` 与自建 `danmu_api` 中继）
+   - **Kazumi 同款管理能力**：支持 `BiliBili / Gamer 巴哈 / 弹弹play` 三来源独立开关、相同弹幕滑动窗口合并（`×N` 计数）、关键词与 `/正则/` 屏蔽词库、两级选番选集与**跨集固定弹幕源**、弹幕搜索历史及粘贴 B站链接（`BV` / `ep` / `ss`）直载
+   - **复刻 `canvas_danmaku` 渲染引擎**：离屏 Canvas 精灵缓存（消除逐帧描边文字开销）、空闲/暂停自动停帧（0% GPU 占用），支持滚动时长、字号/字重/描边/行高、防挡字幕安全区、海量弹幕、纯白模式、跟随视频倍速与窗口字号自适应
 6. **本地数据管理（SQLite）**
    - 使用 Node.js 22 内置 `node:sqlite`（WAL 模式，免编译原生依赖；旧版本自动降级为原子 JSON 存储）
-   - 本地持久化追番收藏（在看 / 想看 / 看过 / 搁置）、观看历史、各源健康状态、弹幕绑定与全部偏好设置，支持一键导出/导入 JSON 备份
+   - 本地持久化追番收藏（在看 / 想看 / 看过 / 搁置）、观看历史、各源健康状态、单集/跨集弹幕绑定、弹幕屏蔽词与全部偏好设置，支持一键导出/导入 JSON 备份
 
 ---
 
@@ -47,13 +46,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.4.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.5.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.4.0-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.4.0-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.5.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.5.0-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。

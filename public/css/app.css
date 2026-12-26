@@ -1562,6 +1562,141 @@ kbd {
   color: var(--text-secondary);
 }
 
+.dmk-popover-rich {
+  width: 304px;
+  max-height: min(460px, 72vh);
+  overflow-y: auto;
+  padding: 12px 14px;
+}
+
+.dmk-popover-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  margin-bottom: 12px;
+}
+
+.dmk-popover-tab {
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dmk-popover-tab.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.dmk-check-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+  margin-top: 8px;
+}
+
+.dmk-check-item {
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.dmk-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dmk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.dmk-chip:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--text-primary);
+}
+
+.dmk-chip.active {
+  background: var(--accent-soft);
+  border-color: rgba(10, 132, 255, 0.45);
+  color: var(--accent-text);
+}
+
+.dmk-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-tertiary);
+}
+
+.dmk-chip-x:hover {
+  background: rgba(255, 69, 58, 0.25);
+  color: #ff8982;
+}
+
+.dmk-season-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  margin-bottom: 6px;
+  overflow: hidden;
+}
+
+.dmk-season-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dmk-season-head:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dmk-season-eps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--border-hairline);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
 /* Player Info Bar under Video Stage */
 .player-meta-bar {
   display: flex;
@@ -1656,6 +1791,7 @@ kbd {
 
 .danmaku-list-item {
   display: flex;
+  align-items: baseline;
   gap: 8px;
   padding: 5px 6px;
   border-radius: 6px;
@@ -1676,6 +1812,37 @@ kbd {
 .danmaku-list-text {
   color: var(--text-secondary);
   word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+
+.dmk-list-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(10, 132, 255, 0.24);
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dmk-list-shield-btn {
+  opacity: 0;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10.5px;
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff8982;
+  cursor: pointer;
+  transition: opacity var(--transition-fast);
+}
+
+.danmaku-list-item:hover .dmk-list-shield-btn {
+  opacity: 1;
 }
 
 /* ==========================================================================
