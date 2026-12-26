@@ -14,7 +14,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.3.0',
+      currentVersion: '1.4.0',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -29,7 +29,7 @@ export async function renderSettingsView(container) {
       <div class="page-header">
         <div>
           <h1 class="page-title">设置</h1>
-          <p class="page-subtitle">软件自动更新、弹弹play 开放弹幕网络、本机 IINA / mpv 联动与本地数据存储</p>
+          <p class="page-subtitle">软件自动更新、B站公开弹幕 / 弹弹play 开放弹幕、本机 IINA / mpv 联动与本地数据存储</p>
         </div>
         <button class="btn btn-primary btn-sm" id="save-settings-btn">保存更改</button>
       </div>
@@ -41,7 +41,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.3.0')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.4.0')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -104,13 +104,27 @@ export async function renderSettingsView(container) {
         </div>
       </section>
 
-      <!-- Dandanplay Danmaku API -->
+      <!-- Danmaku Service (Bilibili Zero-Config + Dandanplay Open API v2) -->
       <section class="settings-group">
-        <h2 class="settings-group-title">独立弹幕服务（弹弹play 开放平台 API v2）</h2>
+        <h2 class="settings-group-title">独立弹幕服务（B站公开弹幕 / 弹弹play API v2）</h2>
         <div class="settings-card">
           <div class="settings-row">
             <div>
-              <div class="settings-label">API 服务器地址</div>
+              <div class="settings-label">弹幕来源模式</div>
+              <div class="settings-hint">默认「智能自动」免配置即可自动匹配 B站公开弹幕；填入弹弹play 凭证后自动升级为多平台聚合弹幕</div>
+            </div>
+            <div class="settings-control">
+              <select id="set-danmaku-provider" class="select">
+                <option value="auto" ${(settings.danmakuProvider || 'auto') === 'auto' ? 'selected' : ''}>智能自动（免配置 B站 / 弹弹play）</option>
+                <option value="bilibili" ${settings.danmakuProvider === 'bilibili' ? 'selected' : ''}>仅 B站公开弹幕（免配置）</option>
+                <option value="dandanplay" ${settings.danmakuProvider === 'dandanplay' ? 'selected' : ''}>仅弹弹play / 自定义中继</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">弹弹play 服务器地址（可选）</div>
               <div class="settings-hint">默认官方地址 <code>https://api.dandanplay.net</code>，也支持自建兼容中继地址</div>
             </div>
             <div class="settings-control">
@@ -120,28 +134,28 @@ export async function renderSettingsView(container) {
 
           <div class="settings-row">
             <div>
-              <div class="settings-label">AppId</div>
-              <div class="settings-hint">在 <a href="https://doc.dandanplay.com/open/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请，采用 SHA-256 签名验证模式</div>
+              <div class="settings-label">弹弹play AppId（可选）</div>
+              <div class="settings-hint">不填也能用 B站公开弹幕；在 <a href="https://doc.dandanplay.com/open/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请后可解锁 B站+巴哈姆特+弹弹聚合库</div>
             </div>
             <div class="settings-control">
-              <input type="text" id="set-dandan-appid" class="input" placeholder="填入 AppId" value="${escapeHtml(settings.dandanplayAppId || '')}" />
+              <input type="text" id="set-dandan-appid" class="input" placeholder="可选，留空自动使用 B站弹幕" value="${escapeHtml(settings.dandanplayAppId || '')}" />
             </div>
           </div>
 
           <div class="settings-row">
             <div>
-              <div class="settings-label">AppSecret</div>
+              <div class="settings-label">弹弹play AppSecret（可选）</div>
               <div class="settings-hint">仅保存在本机 SQLite 中，用于生成请求签名 <code>X-Signature</code></div>
             </div>
             <div class="settings-control">
-              <input type="password" id="set-dandan-secret" class="input" placeholder="填入 AppSecret" value="${escapeHtml(settings.dandanplayAppSecret || '')}" />
+              <input type="password" id="set-dandan-secret" class="input" placeholder="可选" value="${escapeHtml(settings.dandanplayAppSecret || '')}" />
             </div>
           </div>
 
           <div class="settings-row">
             <div>
               <div class="settings-label">连通性验证</div>
-              <div class="settings-hint">验证弹弹play 签名鉴权与自动匹配接口是否正常</div>
+              <div class="settings-hint">按当前弹幕模式实时测试 B站公开库或弹弹play 签名鉴权是否可用</div>
             </div>
             <div class="settings-control">
               <button class="btn btn-sm" id="test-dandan-btn">测试弹幕连接</button>
@@ -446,6 +460,7 @@ export async function renderSettingsView(container) {
         updateRepo: container.querySelector('#set-update-repo').value.trim() || 'Ray1917/animer',
         updateMirrorPrefix: container.querySelector('#set-update-mirror').value.trim(),
         updateManifestUrl: container.querySelector('#set-update-manifest').value.trim(),
+        danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),
         dandanplayAppSecret: container.querySelector('#set-dandan-secret').value.trim(),
@@ -467,6 +482,7 @@ export async function renderSettingsView(container) {
     btn.disabled = true;
     try {
       await api.updateSettings({
+        danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',
         dandanplayBaseUrl: container.querySelector('#set-dandan-url').value.trim() || 'https://api.dandanplay.net',
         dandanplayAppId: container.querySelector('#set-dandan-appid').value.trim(),
         dandanplayAppSecret: container.querySelector('#set-dandan-secret').value.trim(),

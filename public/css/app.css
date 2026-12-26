@@ -1239,6 +1239,15 @@ kbd {
   justify-content: center;
 }
 
+.video-stage:fullscreen,
+.video-stage:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+
 .video-stage.controls-hidden {
   cursor: none;
 }

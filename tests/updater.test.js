@@ -50,8 +50,8 @@ test('In-app self-updater verification', async (t) => {
     `<plist><dict><key>CFBundleShortVersionString</key><string>1.3.0</string><key>CFBundleVersion</key><string>1.3.0</string></dict></plist>`
   );
 
-  const zipFile = path.join(tmpDir, 'animer-1.4.0.zip');
-  const zipBytes = createFakeUpdateZip(zipFile, '1.4.0');
+  const zipFile = path.join(tmpDir, 'animer-9.9.0.zip');
+  const zipBytes = createFakeUpdateZip(zipFile, '9.9.0');
   const zipSha = crypto.createHash('sha256').update(zipBytes).digest('hex');
 
   const app = await createAppServer({
@@ -70,18 +70,18 @@ test('In-app self-updater verification', async (t) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          version: '1.4.0',
+          version: '9.9.0',
           notes: '新增更流畅的自动更新体验',
           publishedAt: '2026-12-26T00:00:00Z',
-          assetName: 'Animer-1.4.0-arm64.zip',
+          assetName: 'Animer-9.9.0-arm64.zip',
           size: zipBytes.length,
           sha256: zipSha,
-          appZipUrl: `${mockReleaseServer.origin}/releases/Animer-1.4.0-arm64.zip`,
+          appZipUrl: `${mockReleaseServer.origin}/releases/Animer-9.9.0-arm64.zip`,
         })
       );
       return;
     }
-    if (u.pathname === '/releases/Animer-1.4.0-arm64.zip') {
+    if (u.pathname === '/releases/Animer-9.9.0-arm64.zip') {
       res.writeHead(200, {
         'Content-Type': 'application/zip',
         'Content-Length': zipBytes.length,
@@ -117,7 +117,7 @@ test('In-app self-updater verification', async (t) => {
     const checkData = await checkResp.json();
     assert.equal(checkData.status, 'available');
     assert.equal(checkData.installMode, 'macos-app');
-    assert.equal(checkData.latest.version, '1.4.0');
+    assert.equal(checkData.latest.version, '9.9.0');
     assert.equal(checkData.latest.hasUpdate, true);
 
     // Reject tampered SHA-256 checksum
@@ -125,7 +125,7 @@ test('In-app self-updater verification', async (t) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        downloadUrl: `${mockReleaseServer.origin}/releases/Animer-1.4.0-arm64.zip`,
+        downloadUrl: `${mockReleaseServer.origin}/releases/Animer-9.9.0-arm64.zip`,
         expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
       }),
     });
@@ -141,7 +141,7 @@ test('In-app self-updater verification', async (t) => {
     const dlData = await okDl.json();
     assert.equal(dlData.status, 'ready');
     assert.equal(dlData.stagedReady, true);
-    assert.equal(dlData.stagedVersion, '1.4.0');
+    assert.equal(dlData.stagedVersion, '9.9.0');
 
     // Dry-run apply verifies atomic rollback-safe swap script and staged bundle integrity
     const applyRes = await (
@@ -166,19 +166,19 @@ test('In-app self-updater verification', async (t) => {
     const stagedAppDir = stagedMatch[1];
     assert.equal(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Resources', 'bin', 'node'), 'utf8'), 'fake-node-bin');
     assert.equal(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Resources', 'AppIcon.icns'), 'utf8'), 'fake-icns');
-    assert.ok(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Info.plist'), 'utf8').includes('<string>1.4.0</string>'));
-    assert.equal(JSON.parse(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Resources', 'app', 'package.json'), 'utf8')).version, '1.4.0');
+    assert.ok(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Info.plist'), 'utf8').includes('<string>9.9.0</string>'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Resources', 'app', 'package.json'), 'utf8')).version, '9.9.0');
   });
 
   await t.test('3. Direct local .zip upload stages cleanly via POST /api/update/upload', async () => {
-    const upZipPath = path.join(tmpDir, 'animer-macos-v1.5.0.zip');
-    const upBytes = createFakeUpdateZip(upZipPath, '1.5.0');
+    const upZipPath = path.join(tmpDir, 'animer-macos-v9.9.1.zip');
+    const upBytes = createFakeUpdateZip(upZipPath, '9.9.1');
 
     const resp = await fetch(`${origin}/api/update/upload`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
-        'X-Filename': encodeURIComponent('animer-macos-v1.5.0.zip'),
+        'X-Filename': encodeURIComponent('animer-macos-v9.9.1.zip'),
       },
       body: upBytes,
     });
@@ -186,6 +186,6 @@ test('In-app self-updater verification', async (t) => {
     const data = await resp.json();
     assert.equal(data.status, 'ready');
     assert.equal(data.stagedReady, true);
-    assert.equal(data.stagedVersion, '1.5.0');
+    assert.equal(data.stagedVersion, '9.9.1');
   });
 });

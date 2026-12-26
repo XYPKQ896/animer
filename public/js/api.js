@@ -70,7 +70,7 @@ export const api = {
     }),
 
   // Danmaku
-  matchDanmaku: ({ animeId, title, titleCn, episode, demo = true }) => {
+  matchDanmaku: ({ animeId, title, titleCn, episode, demo = false }) => {
     const qs = new URLSearchParams({
       animeId: String(animeId || ''),
       title: String(title || ''),
@@ -82,7 +82,13 @@ export const api = {
   },
   searchDanmaku: (q, episode = '') =>
     request(`/api/danmaku/search?q=${encodeURIComponent(q)}&episode=${encodeURIComponent(episode)}`),
-  getDanmakuComments: (episodeId) => request(`/api/danmaku/comments/${encodeURIComponent(episodeId)}`),
+  getDanmakuComments: (episodeId, provider = 'dandanplay') =>
+    request(`/api/danmaku/comments/${encodeURIComponent(episodeId)}?provider=${encodeURIComponent(provider)}`),
+  loadDanmakuFromBilibili: (input, episodeNumber = 1) =>
+    request('/api/danmaku/from-bilibili', {
+      method: 'POST',
+      body: JSON.stringify({ input, episodeNumber }),
+    }),
   bindDanmaku: (payload) =>
     request('/api/danmaku/bind', { method: 'POST', body: JSON.stringify(payload) }),
   parseXmlDanmaku: async (xmlText) => {

@@ -21,10 +21,11 @@
 4. **外置播放器联动（IINA / mpv）**
    - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
    - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
-5. **独立弹幕支持（弹弹play 开放平台 API v2）**
-   - 完整实现弹弹play 官方 SHA-256 签名鉴权模式（`X-AppId` / `X-Timestamp` / `X-Signature`），支持自定义中继地址
-   - 按番名与集数自动匹配聚合弹幕，支持手动重搜绑定、时间轴偏移、导入本地 B站/弹弹 XML 弹幕
-   - 高帧率 Retina Canvas 弹幕引擎，支持开关、不透明度、字号、速度、显示区域与顶部/底部屏蔽调节
+5. **独立弹幕支持（B站公开弹幕免配置 + 弹弹play API v2）**
+   - **开箱即用**：内置免配置的 B站番剧/影视公开弹幕库自动匹配（自动处理 `raw-deflate` XML 解码），无需申请任何 API 密钥即可加载真实弹幕
+   - 支持直接粘贴 **B站链接 / `BV` 号 / `ep` 号 / `ss` 号** 一键直载并永久绑定该集弹幕
+   - 完整支持弹弹play 开放平台 v2 SHA-256 签名鉴权（优先 Bangumi ID 精确匹配）与自定义中继，可按需解锁全网多平台聚合弹幕
+   - 高帧率 Retina Canvas 弹幕引擎，支持开关、不透明度、字号、速度、显示区域、时间轴偏移与本地 XML 导入
 6. **本地数据管理（SQLite）**
    - 使用 Node.js 22 内置 `node:sqlite`（WAL 模式，免编译原生依赖；旧版本自动降级为原子 JSON 存储）
    - 本地持久化追番收藏（在看 / 想看 / 看过 / 搁置）、观看历史、各源健康状态、弹幕绑定与全部偏好设置，支持一键导出/导入 JSON 备份
@@ -46,13 +47,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.2.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.4.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.2.0-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.2.0-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.4.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.4.0-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。
@@ -104,9 +105,10 @@ npm start
 
 ---
 
-## 配置弹弹play 弹幕与外置播放器
+## 配置弹幕与外置播放器
 
-- **弹弹play 开放弹幕**：前往 [弹弹play 开放弹幕网络文档](https://doc.dandanplay.com/open/) 申请免费 `AppId` 与 `AppSecret`，填入软件「**设置 → 独立弹幕服务**」保存即可（或通过环境变量 `DANDANPLAY_APP_ID` / `DANDANPLAY_APP_SECRET` 注入）。未配置时对内置测试源自动启用演示弹幕。
+- **B站公开弹幕（默认免配置）**：默认采用「智能自动」模式，无需申请任何密钥即可按番名和集数自动匹配 B站公开弹幕；若遇到冷门番或分季未命中，可直接在播放器右侧「**弹幕**」面板手动搜索，或粘贴任意 B站链接 / `BV` / `ep` / `ss` 号一键直载。
+- **弹弹play 聚合弹幕（可选增强）**：如需同时聚合 B站、巴哈姆特、弹弹play 弹幕库，可前往 [弹弹play 开放弹幕网络文档](https://doc.dandanplay.com/open/) 申请免费 `AppId` 与 `AppSecret`，填入软件「**设置 → 独立弹幕服务**」保存即可（或通过环境变量 `DANDANPLAY_APP_ID` / `DANDANPLAY_APP_SECRET` 注入）。
 - **外置播放器**：通过 Homebrew 安装后自动识别：
   ```bash
   brew install --cask iina

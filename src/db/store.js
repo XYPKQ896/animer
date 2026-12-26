@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_SETTINGS = {
+  danmakuProvider: 'auto', // 'auto' | 'bilibili' | 'dandanplay'
   dandanplayBaseUrl: 'https://api.dandanplay.net',
   dandanplayAppId: '',
   dandanplayAppSecret: '',

@@ -392,10 +392,17 @@ export async function renderPlayerView(container, app, params = {}) {
   }
 
   function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      stage.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!fsEl) {
+      if (stage.requestFullscreen) {
+        stage.requestFullscreen().catch(() => {});
+      } else if (stage.webkitRequestFullscreen) {
+        stage.webkitRequestFullscreen();
+      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    } else if (document.webkitExitFullscreen) {
+      document.webkitExitFullscreen();
     }
   }
 
@@ -416,23 +423,29 @@ export async function renderPlayerView(container, app, params = {}) {
 
   async function loadDanmakuForCurrentEpisode() {
     if (!currentEpisode) return;
+    const targetEpNum = Number(currentEpisode.number);
+    const isDemoSource = currentSourceId === 'animer-builtin-demo';
+    const tabBtn = container.querySelector('#side-tab-danmaku');
+    if (tabBtn) tabBtn.textContent = '弹幕 (…)';
+
     try {
       const res = await api.matchDanmaku({
         animeId,
         title: anime.title,
         titleCn: anime.titleCn,
-        episode: currentEpisode.number,
-        demo: true,
+        episode: targetEpNum,
+        demo: isDemoSource,
       });
-      if (isDestroyed) return;
+      if (isDestroyed || Number(currentEpisode?.number) !== targetEpNum) return;
       danmakuData = res;
       dmkConfig.offsetSec = Number(res.offsetSec || 0);
       danmakuEngine?.updateConfig({ offsetSec: dmkConfig.offsetSec });
       danmakuEngine?.setComments(res.comments || []);
-      const tabBtn = container.querySelector('#side-tab-danmaku');
       if (tabBtn) tabBtn.textContent = `弹幕 (${res.count || 0})`;
       if (activeSideTab === 'danmaku') renderSidePanel();
     } catch {
+      if (isDestroyed || Number(currentEpisode?.number) !== targetEpNum) return;
+      if (tabBtn) tabBtn.textContent = '弹幕 (0)';
       // keep playback uninterrupted even if danmaku fails
     }
   }
@@ -703,28 +716,61 @@ export async function renderPlayerView(container, app, params = {}) {
 
     // Danmaku tab
     const list = danmakuData.comments || [];
+    const dmkSource = danmakuData.source || 'none';
+    const dmkBadgeClass =
+      dmkSource === 'bilibili' || dmkSource === 'dandanplay'
+        ? 'tag-ok'
+        : dmkSource === 'local-xml'
+          ? 'tag-blue'
+          : dmkSource === 'demo'
+            ? 'tag-gold'
+            : '';
+    const dmkBadgeLabel =
+      dmkSource === 'bilibili'
+        ? 'B站公开弹幕'
+        : dmkSource === 'dandanplay'
+          ? '弹弹play 已匹配'
+          : dmkSource === 'local-xml'
+            ? '本地 XML 弹幕'
+            : dmkSource === 'demo'
+              ? '演示弹幕模式'
+              : '未匹配到弹幕';
+
     sideBody.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:14px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-          <span class="tag ${danmakuData.matched ? 'tag-ok' : 'tag-gold'}">
-            ${danmakuData.matched ? '弹弹play 已匹配' : danmakuData.source === 'local-xml' ? '本地 XML 弹幕' : '演示弹幕模式'}
-          </span>
+          <span class="tag ${dmkBadgeClass}">${dmkBadgeLabel}</span>
           <span style="font-size:12px;color:var(--text-tertiary)" class="tabular">${list.length} 条</span>
         </div>
 
         ${
-          danmakuData.needsCredentials
-            ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(255,255,255,0.035);padding:8px 10px;border-radius:8px;line-height:1.5">
-                 尚未配置弹弹play AppId / AppSecret，当前加载内置演示弹幕。前往「设置」填入免费凭证即可自动匹配全网聚合弹幕。
+          danmakuData.matched && (danmakuData.animeTitle || danmakuData.episodeTitle)
+            ? `<div style="font-size:12px;color:var(--text-secondary);line-height:1.45;word-break:break-word">
+                 ${escapeHtml(danmakuData.animeTitle || '')}${danmakuData.episodeTitle ? ` · ${escapeHtml(danmakuData.episodeTitle)}` : ''}
                </div>`
             : ''
         }
 
-        <form id="dmk-manual-search-form" style="display:flex;gap:6px">
-          <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="手动搜弹弹play番名…" />
-          <button type="submit" class="btn btn-sm">搜索</button>
+        ${
+          !danmakuData.matched && dmkSource === 'none'
+            ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(255,255,255,0.035);padding:8px 10px;border-radius:8px;line-height:1.5">
+                 ${escapeHtml(danmakuData.error || '未自动匹配到弹幕库，可在下方手动搜索番名或粘贴 B站链接直载。')}
+               </div>`
+            : ''
+        }
+
+        <div>
+          <form id="dmk-manual-search-form" style="display:flex;gap:6px">
+            <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="手动搜 B站 / 弹弹play 番名…" />
+            <button type="submit" class="btn btn-sm">搜索</button>
+          </form>
+          <div id="dmk-search-results"></div>
+        </div>
+
+        <form id="dmk-bili-link-form" style="display:flex;gap:6px">
+          <input type="text" id="dmk-bili-link-input" class="input" style="flex:1;height:30px;font-size:12px" placeholder="粘贴 B站链接 / BV / ep / ss 直载弹幕…" />
+          <button type="submit" class="btn btn-sm" id="dmk-bili-link-btn">直载</button>
         </form>
-        <div id="dmk-search-results"></div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-secondary)">
           <span>时间轴偏移：<strong class="tabular" id="dmk-offset-label">${dmkConfig.offsetSec > 0 ? '+' : ''}${dmkConfig.offsetSec.toFixed(1)}s</strong></span>
@@ -744,16 +790,20 @@ export async function renderPlayerView(container, app, params = {}) {
       <div style="border-top:1px solid var(--border-hairline);padding-top:10px">
         <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">弹幕列表（点击可跳转对应秒数）</div>
         <div style="display:flex;flex-direction:column;gap:2px">
-          ${list
-            .slice(0, 160)
-            .map(
-              (c) => `
+          ${
+            list.length === 0
+              ? `<div style="font-size:12px;color:var(--text-tertiary);padding:8px 0">暂无弹幕，试试上方搜索或粘贴 B站链接</div>`
+              : list
+                  .slice(0, 160)
+                  .map(
+                    (c) => `
               <div class="danmaku-list-item" data-jump-sec="${c.time}">
                 <span class="danmaku-list-time">${formatTime(c.time)}</span>
                 <span class="danmaku-list-text">${escapeHtml(c.text)}</span>
               </div>`
-            )
-            .join('')}
+                  )
+                  .join('')
+          }
         </div>
       </div>
     `;
@@ -794,52 +844,106 @@ export async function renderPlayerView(container, app, params = {}) {
       }
     });
 
+    sideBody.querySelector('#dmk-bili-link-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inputEl = sideBody.querySelector('#dmk-bili-link-input');
+      const submitBtn = sideBody.querySelector('#dmk-bili-link-btn');
+      const raw = inputEl.value.trim();
+      if (!raw) return;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '加载中…';
+      try {
+        const loaded = await api.loadDanmakuFromBilibili(raw, currentEpisode?.number || 1);
+        if (animeId && currentEpisode && loaded.cid) {
+          await api
+            .bindDanmaku({
+              animeId,
+              episodeNumber: currentEpisode.number,
+              dandanEpisodeId: loaded.cid,
+              provider: 'bilibili',
+              animeTitle: loaded.animeTitle,
+              episodeTitle: loaded.episodeTitle,
+              offsetSec: dmkConfig.offsetSec,
+            })
+            .catch(() => {});
+        }
+        danmakuData = {
+          matched: true,
+          source: 'bilibili',
+          episodeId: loaded.cid,
+          animeTitle: loaded.animeTitle,
+          episodeTitle: loaded.episodeTitle,
+          count: loaded.count,
+          comments: loaded.comments,
+        };
+        danmakuEngine?.setComments(loaded.comments || []);
+        container.querySelector('#side-tab-danmaku').textContent = `弹幕 (${loaded.count})`;
+        showToast(`已直载 B站弹幕 ${loaded.count} 条并自动记住该集绑定`);
+        renderSidePanel();
+      } catch (err) {
+        showToast(`B站弹幕加载失败：${err.message}`, { duration: 4500 });
+        submitBtn.disabled = false;
+        submitBtn.textContent = '直载';
+      }
+    });
+
     sideBody.querySelector('#dmk-manual-search-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const q = sideBody.querySelector('#dmk-search-input').value.trim();
       const box = sideBody.querySelector('#dmk-search-results');
       if (!q) return;
-      box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">正在查询弹弹play…</div>`;
+      box.style.marginTop = '6px';
+      box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">正在查询 B站 / 弹弹play 弹幕库…</div>`;
       try {
         const res = await api.searchDanmaku(q, currentEpisode?.number || 1);
         const items = [];
         for (const a of res.animes || []) {
+          const provider = a.provider || 'dandanplay';
           for (const ep of a.episodes || []) {
-            items.push({ animeTitle: a.animeTitle, episodeId: ep.episodeId, episodeTitle: ep.episodeTitle });
+            items.push({
+              provider: ep.provider || provider,
+              animeTitle: a.animeTitle,
+              episodeId: ep.episodeId || ep.cid,
+              episodeTitle: ep.episodeTitle,
+            });
           }
         }
         if (items.length === 0) {
-          box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">未搜索到匹配弹幕库</div>`;
+          const errHint = res.errors?.length ? `（${escapeHtml(res.errors[0])}）` : '';
+          box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">未搜索到匹配弹幕库${errHint}</div>`;
           return;
         }
         box.innerHTML = items
-          .slice(0, 6)
+          .slice(0, 8)
           .map(
             (it) => `
-            <button class="pill-tab" style="width:100%;justify-content:flex-start;margin-bottom:4px;font-size:12px" data-bind-dmk="${it.episodeId}" data-bind-anime="${escapeHtml(it.animeTitle)}" data-bind-ep="${escapeHtml(it.episodeTitle)}">
-              ${escapeHtml(it.animeTitle)} · ${escapeHtml(it.episodeTitle)}
+            <button class="pill-tab" style="width:100%;justify-content:flex-start;gap:6px;margin-bottom:4px;font-size:12px;text-align:left" data-bind-dmk="${it.episodeId}" data-bind-provider="${escapeHtml(it.provider)}" data-bind-anime="${escapeHtml(it.animeTitle)}" data-bind-ep="${escapeHtml(it.episodeTitle)}">
+              <span class="tag ${it.provider === 'bilibili' ? 'tag-blue' : 'tag-ok'}" style="font-size:10px;padding:1px 5px;flex-shrink:0">${it.provider === 'bilibili' ? 'B站' : '弹弹'}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(it.animeTitle)} · ${escapeHtml(it.episodeTitle)}</span>
             </button>`
           )
           .join('');
         box.querySelectorAll('[data-bind-dmk]').forEach((b) => {
           b.addEventListener('click', async () => {
             const epId = Number(b.getAttribute('data-bind-dmk'));
+            const provider = b.getAttribute('data-bind-provider') || 'dandanplay';
             const aTitle = b.getAttribute('data-bind-anime');
             const eTitle = b.getAttribute('data-bind-ep');
             try {
-              const loaded = await api.getDanmakuComments(epId);
+              const loaded = await api.getDanmakuComments(epId, provider);
               await api.bindDanmaku({
                 animeId,
                 episodeNumber: currentEpisode.number,
                 dandanEpisodeId: epId,
+                provider,
                 animeTitle: aTitle,
                 episodeTitle: eTitle,
                 offsetSec: dmkConfig.offsetSec,
               });
-              danmakuData = { matched: true, source: 'dandanplay', episodeId: epId, animeTitle: aTitle, episodeTitle: eTitle, count: loaded.count, comments: loaded.comments };
+              danmakuData = { matched: true, source: provider, episodeId: epId, animeTitle: aTitle, episodeTitle: eTitle, count: loaded.count, comments: loaded.comments };
               danmakuEngine?.setComments(loaded.comments);
               container.querySelector('#side-tab-danmaku').textContent = `弹幕 (${loaded.count})`;
-              showToast(`已绑定并加载 ${loaded.count} 条弹幕`);
+              showToast(`已绑定并加载 ${loaded.count} 条${provider === 'bilibili' ? 'B站' : '弹弹play'}弹幕`);
               renderSidePanel();
             } catch (err) {
               showToast(`弹幕加载失败：${err.message}`);
@@ -1159,7 +1263,13 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   };
 
+  const onFullscreenChange = () => {
+    setTimeout(() => danmakuEngine?.resize(), 60);
+  };
+
   document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
   window.addEventListener('pagehide', persistProgressBeacon);
 
   saveTimer = setInterval(() => {
@@ -1183,6 +1293,8 @@ export async function renderPlayerView(container, app, params = {}) {
     clearTimeout(osdTimer);
     persistProgressBeacon();
     document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('fullscreenchange', onFullscreenChange);
+    document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     document.removeEventListener('click', onDocClick);
     window.removeEventListener('pagehide', persistProgressBeacon);
     danmakuEngine?.destroy();

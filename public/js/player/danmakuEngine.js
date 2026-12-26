@@ -166,6 +166,7 @@ export class DanmakuEngine {
     if (comment.mode === 'top' && this.config.hideTop) return;
     if (comment.mode === 'bottom' && this.config.hideBottom) return;
     if (this.width < 120) return;
+    if (this.active.length >= 90) return;
 
     const textWidth = this.measureText(comment.text);
     const playbackRate = this.video.playbackRate || 1;

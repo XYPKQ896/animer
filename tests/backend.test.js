@@ -307,10 +307,12 @@ test('Animer end-to-end backend verification', async (t) => {
     assert.equal(matchData.comments[0].text, '神回预定');
     assert.equal(matchData.comments[1].mode, 'top');
     assert.equal(matchData.comments[1].color, '#ff0000');
-    assert.equal(seenHeaders[0].appId, 'myApp');
+    const searchReq = seenHeaders.find((h) => h.path === '/api/v2/search/episodes');
+    assert.ok(searchReq, 'Should call /api/v2/search/episodes when bgmtv returns empty');
+    assert.equal(searchReq.appId, 'myApp');
     assert.equal(
-      seenHeaders[0].sig,
-      generateDandanSignature('myApp', seenHeaders[0].ts, '/api/v2/search/episodes', 'mySecret')
+      searchReq.sig,
+      generateDandanSignature('myApp', searchReq.ts, '/api/v2/search/episodes', 'mySecret')
     );
 
     // Local Bilibili XML danmaku parsing

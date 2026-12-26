@@ -249,14 +249,14 @@ export async function createAppServer(overrides = {}) {
       }
     }
 
-    // ---- Danmaku (Dandanplay Open API v2 + Local XML) ----
+    // ---- Danmaku (Bilibili Zero-Config Public XML + Dandanplay Open API v2 + Local XML) ----
     if (pathname === '/api/danmaku/match' && method === 'GET') {
       const data = await danmakuService.matchAndLoad({
         animeId: searchParams.get('animeId') || '',
         title: searchParams.get('title') || '',
         titleCn: searchParams.get('titleCn') || '',
         episodeNumber: Number(searchParams.get('episode') || 1),
-        includeDemoFallback: searchParams.get('demo') !== '0',
+        includeDemoFallback: searchParams.get('demo') === '1',
       });
       sendJson(res, 200, data);
       return true;
@@ -270,16 +270,29 @@ export async function createAppServer(overrides = {}) {
     }
     const dmkCommentMatch = /^\/api\/danmaku\/comments\/(\d+)$/.exec(pathname);
     if (dmkCommentMatch && method === 'GET') {
-      const data = await danmakuService.getComments(Number(dmkCommentMatch[1]));
+      const id = Number(dmkCommentMatch[1]);
+      const provider = searchParams.get('provider') || 'dandanplay';
+      const data =
+        provider === 'bilibili'
+          ? await danmakuService.getBilibiliCommentsByCid(id)
+          : await danmakuService.getComments(id);
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/danmaku/from-bilibili' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await danmakuService.loadFromBilibiliLink(body.input, Number(body.episodeNumber || 1));
       sendJson(res, 200, data);
       return true;
     }
     if (pathname === '/api/danmaku/bind' && method === 'POST') {
       const body = await readJsonBody(req);
+      const rawId = Number(body.dandanEpisodeId || body.cid || 0);
+      const encodedId = body.provider === 'bilibili' ? -Math.abs(rawId) : Math.abs(rawId);
       const saved = store.upsertDanmakuBinding({
         anime_id: body.animeId,
         episode_number: body.episodeNumber,
-        dandan_episode_id: body.dandanEpisodeId,
+        dandan_episode_id: encodedId,
         anime_title: body.animeTitle || '',
         episode_title: body.episodeTitle || '',
         offset_sec: Number(body.offsetSec || 0),
@@ -289,7 +302,7 @@ export async function createAppServer(overrides = {}) {
     }
     if (pathname === '/api/danmaku/parse-xml' && method === 'POST') {
       const xml = await readTextBody(req);
-      const comments = danmakuService.parseBilibiliXml(xml);
+      const comments = danmakuService.parseBilibiliXml(xml, 'local-xml');
       sendJson(res, 200, { count: comments.length, comments, source: 'local-xml' });
       return true;
     }
