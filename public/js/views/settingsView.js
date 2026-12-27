@@ -14,7 +14,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.6.0',
+      currentVersion: '1.7.0',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -42,7 +42,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.6.0')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.7.0')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -105,32 +105,39 @@ export async function renderSettingsView(container) {
         </div>
       </section>
 
-      <!-- Danmaku Service (Kazumi Parity: Bilibili WBI + Protobuf + Bahamut Zero-Config + Dandanplay / danmu_api) -->
+      <!-- Danmaku Service (Mainland-First Zero-Config: Bilibili WBI + Animeko + Tencent + iQIYI + Bahamut + Dandanplay) -->
       <section class="settings-group">
-        <h2 class="settings-group-title">独立弹幕服务（B站 WBI+Protobuf / 巴哈姆特动画疯免配置 · 弹弹play）</h2>
+        <h2 class="settings-group-title">独立弹幕服务（大陆优先：B站 / Animeko 公益库 / 腾讯视频 / 爱奇艺 · 免配置）</h2>
         <div class="settings-card">
           <div class="settings-row">
             <div>
               <div class="settings-label">弹幕来源模式</div>
-              <div class="settings-hint">默认「智能自动」免配置自动依次尝试 <strong>B站（WBI 签名 + Protobuf 兜底）</strong> 与 <strong>巴哈姆特动画疯</strong>（覆盖大量新番）；填入弹弹play 凭证或自建 <code>danmu_api</code> 后自动升级为全网聚合弹幕</div>
+              <div class="settings-hint">默认「智能自动（大陆优先）」免配置依次尝试 <strong>B站 → Animeko 大陆公益库（B站未引进日漫主力）→ 腾讯视频 → 爱奇艺</strong>，全部未命中再由巴哈姆特兜底；如完全不想看台湾巴哈弹幕，可切换「仅大陆弹幕」</div>
             </div>
             <div class="settings-control">
               <select id="set-danmaku-provider" class="select">
-                <option value="auto" ${(settings.danmakuProvider || 'auto') === 'auto' ? 'selected' : ''}>智能自动（免配置 B站 + 巴哈姆特 / 弹弹play）</option>
+                <option value="auto" ${(settings.danmakuProvider || 'auto') === 'auto' ? 'selected' : ''}>智能自动（大陆优先：B站→Animeko→腾讯→爱奇艺→巴哈兜底）</option>
+                <option value="mainland" ${settings.danmakuProvider === 'mainland' ? 'selected' : ''}>仅大陆弹幕（B站 + Animeko + 腾讯 + 爱奇艺，不含巴哈）</option>
                 <option value="bilibili" ${settings.danmakuProvider === 'bilibili' ? 'selected' : ''}>仅 B站公开弹幕（WBI 免配置）</option>
-                <option value="gamer" ${settings.danmakuProvider === 'gamer' ? 'selected' : ''}>仅巴哈姆特动画疯（免配置）</option>
-                <option value="dandanplay" ${settings.danmakuProvider === 'dandanplay' ? 'selected' : ''}>仅弹弹play / 自定义中继</option>
+                <option value="animeko" ${settings.danmakuProvider === 'animeko' ? 'selected' : ''}>仅 Animeko 大陆公益弹幕库（免配置）</option>
+                <option value="tencent" ${settings.danmakuProvider === 'tencent' ? 'selected' : ''}>仅腾讯视频弹幕（免配置）</option>
+                <option value="iqiyi" ${settings.danmakuProvider === 'iqiyi' ? 'selected' : ''}>仅爱奇艺弹幕（免配置）</option>
+                <option value="gamer" ${settings.danmakuProvider === 'gamer' ? 'selected' : ''}>仅巴哈姆特动画疯（台湾，免配置）</option>
+                <option value="dandanplay" ${settings.danmakuProvider === 'dandanplay' ? 'selected' : ''}>仅弹弹play / 自建 danmu_api</option>
               </select>
             </div>
           </div>
 
           <div class="settings-row">
             <div>
-              <div class="settings-label">聚合来源开关（BiliBili / Gamer 巴哈 / 弹弹play）</div>
+              <div class="settings-label">聚合来源显示开关</div>
               <div class="settings-hint">同 Kazumi 弹幕源开关，可按偏好屏蔽单个平台来源，播放器内亦可实时切换</div>
             </div>
-            <div class="settings-control" style="gap:12px;flex-wrap:wrap">
+            <div class="settings-control" style="gap:10px;flex-wrap:wrap">
               <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-bili" ${settings.danmakuSourceBilibili !== false ? 'checked' : ''} /> BiliBili</label>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-animeko" ${settings.danmakuSourceAnimeko !== false ? 'checked' : ''} /> Animeko</label>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-tencent" ${settings.danmakuSourceTencent !== false ? 'checked' : ''} /> 腾讯视频</label>
+              <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-iqiyi" ${settings.danmakuSourceIqiyi !== false ? 'checked' : ''} /> 爱奇艺</label>
               <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-gamer" ${settings.danmakuSourceGamer !== false ? 'checked' : ''} /> Gamer 巴哈</label>
               <label class="dmk-check-item"><input type="checkbox" id="set-dmk-src-dandan" ${settings.danmakuSourceDandan !== false ? 'checked' : ''} /> 弹弹play</label>
             </div>
@@ -178,10 +185,10 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">弹弹play AppId（可选）</div>
-              <div class="settings-hint">不填也能用 B站 + 巴哈姆特双引擎；在 <a href="https://dev.dandanplay.com/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请后可解锁全网聚合弹幕</div>
+              <div class="settings-hint">不填也能用 B站 + Animeko + 腾讯 + 爱奇艺；在 <a href="https://dev.dandanplay.com/" target="_blank" rel="noreferrer">弹弹play 开发者中心</a> 免费申请后可进一步解锁全网聚合大陆弹幕</div>
             </div>
             <div class="settings-control">
-              <input type="text" id="set-dandan-appid" class="input" placeholder="可选，留空自动使用 B站+巴哈姆特" value="${escapeHtml(settings.dandanplayAppId || '')}" />
+              <input type="text" id="set-dandan-appid" class="input" placeholder="可选，留空自动使用大陆免配置引擎" value="${escapeHtml(settings.dandanplayAppId || '')}" />
             </div>
           </div>
 
@@ -198,7 +205,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">连通性验证</div>
-              <div class="settings-hint">按当前弹幕模式实时测试 B站(WBI) / 巴哈姆特动画疯 / 弹弹play 连通状态</div>
+              <div class="settings-hint">按当前弹幕模式实时测试 B站 / Animeko / 腾讯视频 / 爱奇艺 / 巴哈姆特 / 弹弹play 连通状态</div>
             </div>
             <div class="settings-control">
               <button class="btn btn-sm" id="test-dandan-btn">测试弹幕连接</button>
@@ -556,6 +563,9 @@ export async function renderSettingsView(container) {
         updateManifestUrl: container.querySelector('#set-update-manifest').value.trim(),
         danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',
         danmakuSourceBilibili: container.querySelector('#set-dmk-src-bili').checked,
+        danmakuSourceAnimeko: container.querySelector('#set-dmk-src-animeko').checked,
+        danmakuSourceTencent: container.querySelector('#set-dmk-src-tencent').checked,
+        danmakuSourceIqiyi: container.querySelector('#set-dmk-src-iqiyi').checked,
         danmakuSourceGamer: container.querySelector('#set-dmk-src-gamer').checked,
         danmakuSourceDandan: container.querySelector('#set-dmk-src-dandan').checked,
         danmakuChConvert: Number(container.querySelector('#set-dmk-chconvert').value ?? 1),

@@ -21,9 +21,9 @@
 4. **外置播放器联动（IINA / mpv）**
    - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
    - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
-5. **独立弹幕支持（复刻 Kazumi 弹幕体系 · B站免配置 + 弹弹play API v2）**
-   - **开箱即用**：内置免配置的 B站公开弹幕自动匹配，同时完整支持弹弹play API v2（优先 Bangumi ID 精确匹配、支持简繁转换 `chConvert` 与自建 `danmu_api` 中继）
-   - **Kazumi 同款管理能力**：支持 `BiliBili / Gamer 巴哈 / 弹弹play` 三来源独立开关、相同弹幕滑动窗口合并（`×N` 计数）、关键词与 `/正则/` 屏蔽词库、两级选番选集与**跨集固定弹幕源**、弹幕搜索历史及粘贴 B站链接（`BV` / `ep` / `ss`）直载
+5. **独立弹幕支持（大陆优先免配置四引擎 + 巴哈姆特兜底 + 弹弹play API v2）**
+   - **开箱即用大陆优先**：免配置依次匹配 **B站（WBI 签名 + Protobuf 兜底）→ Animeko 大陆公益弹幕库（Bangumi ID 精确匹配，覆盖 B站未引进日漫）→ 腾讯视频 → 爱奇艺**，未命中再由巴哈姆特动画疯兜底；设置中支持一键切换「**仅大陆弹幕**」（完全屏蔽台湾巴哈姆特）
+   - **Kazumi 同款管理能力**：支持 `BiliBili / Animeko / 腾讯视频 / 爱奇艺 / Gamer 巴哈 / 弹弹play` 独立开关、相同弹幕滑动窗口合并（`×N` 计数）、关键词与 `/正则/` 屏蔽词库、两级选番选集与**跨集固定弹幕源**、弹幕搜索历史及粘贴直链（`B站 BV/ep/ss`、`bgm.tv/ep/...`、`v.qq.com`、`iqiyi.com`、`ani.gamer.com.tw`）一键直载
    - **复刻 `canvas_danmaku` 渲染引擎**：离屏 Canvas 精灵缓存（消除逐帧描边文字开销）、空闲/暂停自动停帧（0% GPU 占用），支持滚动时长、字号/字重/描边/行高、防挡字幕安全区、海量弹幕、纯白模式、跟随视频倍速与窗口字号自适应
 6. **本地数据管理（SQLite）**
    - 使用 Node.js 22 内置 `node:sqlite`（WAL 模式，免编译原生依赖；旧版本自动降级为原子 JSON 存储）
@@ -46,13 +46,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.6.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.7.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.6.0-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.6.0-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.7.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.7.0-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。
@@ -106,8 +106,8 @@ npm start
 
 ## 配置弹幕与外置播放器
 
-- **B站公开弹幕（默认免配置）**：默认采用「智能自动」模式，无需申请任何密钥即可按番名和集数自动匹配 B站公开弹幕；若遇到冷门番或分季未命中，可直接在播放器右侧「**弹幕**」面板手动搜索，或粘贴任意 B站链接 / `BV` / `ep` / `ss` 号一键直载。
-- **弹弹play 聚合弹幕（可选增强）**：如需同时聚合 B站、巴哈姆特、弹弹play 弹幕库，可前往 [弹弹play 开放弹幕网络文档](https://doc.dandanplay.com/open/) 申请免费 `AppId` 与 `AppSecret`，填入软件「**设置 → 独立弹幕服务**」保存即可（或通过环境变量 `DANDANPLAY_APP_ID` / `DANDANPLAY_APP_SECRET` 注入）。
+- **大陆免配置四引擎（默认开箱即用）**：默认采用「智能自动（大陆优先）」模式，按 **B站(WBI) → Animeko 大陆公益库 → 腾讯视频 → 爱奇艺 → 巴哈姆特兜底** 的顺序自动匹配；若希望完全排除台湾巴哈姆特弹幕，可在「**设置 → 独立弹幕服务**」将模式设为「**仅大陆弹幕**」。播放器右侧「**弹幕**」面板同样支持搜番选集、跨集固定与直链直载（`B站` / `bgm.tv` / `v.qq.com` / `iqiyi.com` / `ani.gamer.com.tw`）。
+- **弹弹play 聚合弹幕（可选增强）**：如需接入弹弹play 开放弹幕库或自建 `danmu_api` 中继，可在 [弹弹play 开放弹幕网络文档](https://doc.dandanplay.com/open/) 申请免费 `AppId` 与 `AppSecret`，填入「**设置 → 独立弹幕服务**」保存即可（或通过环境变量 `DANDANPLAY_APP_ID` / `DANDANPLAY_APP_SECRET` 注入）。
 - **外置播放器**：通过 Homebrew 安装后自动识别：
   ```bash
   brew install --cask iina

@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_SETTINGS = {
-  danmakuProvider: 'auto', // 'auto' | 'bilibili' | 'gamer' | 'dandanplay'
+  danmakuProvider: 'auto', // 'auto' | 'mainland' | 'bilibili' | 'animeko' | 'tencent' | 'iqiyi' | 'gamer' | 'dandanplay'
   dandanplayBaseUrl: 'https://api.dandanplay.net',
   dandanplayAppId: '',
   dandanplayAppSecret: '',
   danmakuChConvert: 1, // 0: 原样, 1: 简体, 2: 繁体 (Kazumi/Dandanplay chConvert)
   danmakuSourceBilibili: true,
+  danmakuSourceAnimeko: true,
+  danmakuSourceTencent: true,
+  danmakuSourceIqiyi: true,
   danmakuSourceGamer: true,
   danmakuSourceDandan: true,
   danmakuSourceOther: true,
@@ -116,6 +119,7 @@ class SqliteBackend {
         anime_id TEXT NOT NULL,
         episode_number REAL NOT NULL,
         dandan_episode_id INTEGER NOT NULL,
+        episode_key TEXT DEFAULT '',
         provider TEXT DEFAULT '',
         anime_title TEXT DEFAULT '',
         episode_title TEXT DEFAULT '',
@@ -147,9 +151,14 @@ class SqliteBackend {
       );
     `);
 
-    // Idempotent schema migration for pre-v1.6 databases missing danmaku_bindings.provider
+    // Idempotent schema migrations for pre-v1.6 / pre-v1.7 databases
     try {
       this.db.exec("ALTER TABLE danmaku_bindings ADD COLUMN provider TEXT DEFAULT '';");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec("ALTER TABLE danmaku_bindings ADD COLUMN episode_key TEXT DEFAULT '';");
     } catch {
       // column already exists
     }
@@ -376,12 +385,22 @@ class SqliteBackend {
 
   upsertDanmakuBinding(binding) {
     const now = Date.now();
+    const numericId = Number.isFinite(Number(binding.dandan_episode_id)) ? Number(binding.dandan_episode_id) : 0;
+    const epKey = String(
+      binding.episode_key ||
+        (binding.dandan_episode_id !== undefined && binding.dandan_episode_id !== null
+          ? Number.isFinite(Number(binding.dandan_episode_id))
+            ? Math.abs(Number(binding.dandan_episode_id))
+            : binding.dandan_episode_id
+          : '')
+    );
     this.db
       .prepare(`
-        INSERT INTO danmaku_bindings (anime_id, episode_number, dandan_episode_id, provider, anime_title, episode_title, offset_sec, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO danmaku_bindings (anime_id, episode_number, dandan_episode_id, episode_key, provider, anime_title, episode_title, offset_sec, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(anime_id, episode_number) DO UPDATE SET
           dandan_episode_id = excluded.dandan_episode_id,
+          episode_key = excluded.episode_key,
           provider = excluded.provider,
           anime_title = excluded.anime_title,
           episode_title = excluded.episode_title,
@@ -391,7 +410,8 @@ class SqliteBackend {
       .run(
         String(binding.anime_id),
         Number(binding.episode_number),
-        Number(binding.dandan_episode_id),
+        numericId,
+        epKey,
         String(binding.provider || ''),
         String(binding.anime_title || ''),
         String(binding.episode_title || ''),
@@ -545,7 +565,7 @@ class SqliteBackend {
     }
     if (Array.isArray(bundle.danmaku_bindings)) {
       for (const b of bundle.danmaku_bindings) {
-        if (b?.anime_id && b?.episode_number !== undefined && b?.dandan_episode_id) {
+        if (b?.anime_id && b?.episode_number !== undefined && (b?.episode_key || b?.dandan_episode_id)) {
           this.upsertDanmakuBinding(b);
         }
       }
@@ -738,7 +758,22 @@ class JsonFallbackBackend {
 
   upsertDanmakuBinding(binding) {
     const key = `${binding.anime_id}::${Number(binding.episode_number)}`;
-    this.state.danmaku_bindings[key] = { ...binding, updated_at: Date.now() };
+    const numericId = Number.isFinite(Number(binding.dandan_episode_id)) ? Number(binding.dandan_episode_id) : 0;
+    const epKey = String(
+      binding.episode_key ||
+        (binding.dandan_episode_id !== undefined && binding.dandan_episode_id !== null
+          ? Number.isFinite(Number(binding.dandan_episode_id))
+            ? Math.abs(Number(binding.dandan_episode_id))
+            : binding.dandan_episode_id
+          : '')
+    );
+    this.state.danmaku_bindings[key] = {
+      ...binding,
+      dandan_episode_id: numericId,
+      episode_key: epKey,
+      provider: String(binding.provider || ''),
+      updated_at: Date.now(),
+    };
     this.persist();
     return this.state.danmaku_bindings[key];
   }

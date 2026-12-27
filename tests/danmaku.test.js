@@ -7,16 +7,25 @@ import test from 'node:test';
 import zlib from 'node:zlib';
 import { createAppServer } from '../src/server.js';
 import {
+  argbIntToHex,
+  computeIqiyiEntityId,
+  computeIqiyiSegmentUrl,
   decodeBilibiliXmlBuffer,
+  decodeIqiyiSegmentBuffer,
   detectOriginPlatform,
   filterDanmakuComments,
   getBilibiliMixinKey,
   mergeDuplicateDanmaku,
+  parseAnimekoComments,
   parseBahamutComments,
   parseBilibiliProtobufSeg,
   parseBilibiliXml,
   parseDandanComments,
+  parseIqiyiProto,
+  parseIqiyiXml,
+  parseTencentComments,
   signBilibiliWbiParams,
+  signIqiyiParams,
   toTraditionalAnimeText,
 } from '../src/services/danmaku.js';
 
@@ -266,9 +275,19 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
     host: '127.0.0.1',
     dataDir: path.join(tmpDir, 'data'),
     userSourcesDir: path.join(tmpDir, 'user-sources'),
+    bangumiBaseUrl: mockBili.origin,
     bilibiliApiBase: mockBili.origin,
     bilibiliCommentBase: mockBili.origin,
     bilibiliWebBase: mockBili.origin,
+    animekoApiBases: [mockBili.origin],
+    tencentSearchBase: `${mockBili.origin}/tencent/search`,
+    tencentEpisodesBase: `${mockBili.origin}/tencent/episodes`,
+    tencentDanmakuBase: `${mockBili.origin}/tencent/barrage`,
+    iqiyiSearchBase: `${mockBili.origin}/iqiyi/search`,
+    iqiyiEpisodesBase: `${mockBili.origin}/iqiyi/episodes`,
+    iqiyiDecodeBase: `${mockBili.origin}/iqiyi/decode`,
+    iqiyiVideoInfoBase: `${mockBili.origin}/iqiyi/info`,
+    iqiyiDanmakuBase: `${mockBili.origin}/iqiyi/bullet`,
     bahamutApiBase: mockBili.origin,
     bahamutWebBase: mockBili.origin,
   });
@@ -419,10 +438,13 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
 
   await t.test('6. Kazumi originPlatform tags, pakku ×N duplicate merging, and keyword/regex shield filtering', () => {
     assert.equal(detectOriginPlatform('[BiliBili]88412'), 'bilibili');
+    assert.equal(detectOriginPlatform('[Animeko]77'), 'animeko');
+    assert.equal(detectOriginPlatform('[QQ]9988'), 'tencent');
+    assert.equal(detectOriginPlatform('[iQIYI]123'), 'iqiyi');
     assert.equal(detectOriginPlatform('[Gamer]bahamut99'), 'gamer');
     assert.equal(detectOriginPlatform('123456'), 'dandan');
     assert.equal(detectOriginPlatform('[DanDanPlay]user'), 'dandan');
-    assert.equal(detectOriginPlatform('[QQ]9988'), 'other');
+    assert.equal(detectOriginPlatform('[AcFun]5566'), 'other');
 
     const parsed = parseDandanComments([
       { cid: 1, p: '1.0,1,16777215,[BiliBili]1', m: '草！！！' },
@@ -866,9 +888,19 @@ test('Danmaku v1.6: Bilibili WBI signing, cookie jar, -352 retry, Protobuf seg.s
     host: '127.0.0.1',
     dataDir: path.join(tmpDir, 'data'),
     userSourcesDir: path.join(tmpDir, 'user-sources'),
+    bangumiBaseUrl: mockBiliWbi.origin,
     bilibiliApiBase: mockBiliWbi.origin,
     bilibiliCommentBase: mockBiliWbi.origin,
     bilibiliWebBase: mockBiliWbi.origin,
+    animekoApiBases: [mockBiliWbi.origin],
+    tencentSearchBase: `${mockBiliWbi.origin}/tencent/search`,
+    tencentEpisodesBase: `${mockBiliWbi.origin}/tencent/episodes`,
+    tencentDanmakuBase: `${mockBiliWbi.origin}/tencent/barrage`,
+    iqiyiSearchBase: `${mockBiliWbi.origin}/iqiyi/search`,
+    iqiyiEpisodesBase: `${mockBiliWbi.origin}/iqiyi/episodes`,
+    iqiyiDecodeBase: `${mockBiliWbi.origin}/iqiyi/decode`,
+    iqiyiVideoInfoBase: `${mockBiliWbi.origin}/iqiyi/info`,
+    iqiyiDanmakuBase: `${mockBiliWbi.origin}/iqiyi/bullet`,
     bahamutApiBase: mockBahamut.origin,
     bahamutWebBase: mockBahamut.origin,
   });
@@ -991,4 +1023,702 @@ test('Danmaku v1.6: Bilibili WBI signing, cookie jar, -352 retry, Protobuf seg.s
     assert.ok(conn.checks.some((c) => c.provider === 'gamer' && c.ok));
   });
 });
+
+function buildMockIqiyiProtobufSeg(blocks = []) {
+  const chunks = blocks.map((blk) => {
+    const parts = [encodePbVarintField(1, blk.blockTime || 0)];
+    for (const item of blk.items || []) {
+      const itemParts = [encodePbBytesField(2, item.content || '')];
+      if (item.showTime !== undefined) {
+        itemParts.push(encodePbVarintField(6, item.showTime));
+      }
+      parts.push(encodePbBytesField(2, Buffer.concat(itemParts)));
+    }
+    return encodePbBytesField(6, Buffer.concat(parts));
+  });
+  return Buffer.concat(chunks);
+}
+
+test('Danmaku v1.7: Mainland-first zero-config engines (Animeko, Tencent, iQIYI) & mainland-only mode', async (t) => {
+  await t.test('14. Unit parsers: Animeko signed ARGB32, Tencent barrage, iQIYI entityId/sign/Brotli XML & Protobuf', () => {
+    // Signed ARGB32 color conversion
+    assert.equal(argbIntToHex(-1), '#ffffff');
+    assert.equal(argbIntToHex(-65536), '#ff0000');
+    assert.equal(argbIntToHex(255), '#0000ff');
+    assert.equal(argbIntToHex(-16711936), '#00ff00');
+
+    // Animeko parser
+    const animeko = parseAnimekoComments({
+      danmakuList: [
+        { id: 'a1', senderId: 'u1', danmakuInfo: { playTime: 2500, color: -1, text: '大陆简体弹幕！', location: 'NORMAL' } },
+        { id: 'a2', senderId: 'u2', danmakuInfo: { playTime: 10000, color: -65536, text: '红色顶部预警', location: 'TOP' } },
+        { id: 'a3', senderId: 'u3', danmakuInfo: { playTime: 18500, color: 65280, text: '底部字幕补充', location: 'BOTTOM' } },
+      ],
+    });
+    assert.equal(animeko.length, 3);
+    assert.equal(animeko[0].time, 2.5);
+    assert.equal(animeko[0].color, '#ffffff');
+    assert.equal(animeko[0].originPlatform, 'animeko');
+    assert.equal(animeko[1].mode, 'top');
+    assert.equal(animeko[1].color, '#ff0000');
+    assert.equal(animeko[2].mode, 'bottom');
+    assert.equal(animeko[2].color, '#00ff00');
+
+    // Tencent parser
+    const tencent = parseTencentComments([
+      { id: 'q1', time_offset: 3200, content: '腾讯国漫弹幕', content_style: JSON.stringify({ position: 0, color: 'ff9900' }) },
+      { id: 'q2', time_offset: 8000, content: '渐变顶部', content_style: { position: 2, gradient_colors: ['#00ccff', '#ffffff'] } },
+      { id: 'q3', time_offset: 12000, content: '底部弹幕', content_style: '{"position":3}' },
+    ]);
+    assert.equal(tencent.length, 3);
+    assert.equal(tencent[0].time, 3.2);
+    assert.equal(tencent[0].color, '#ff9900');
+    assert.equal(tencent[0].originPlatform, 'tencent');
+    assert.equal(tencent[1].mode, 'top');
+    assert.equal(tencent[1].color, '#00ccff');
+    assert.equal(tencent[2].mode, 'bottom');
+
+    // iQIYI entityId + MD5 sign + segment URL
+    assert.equal(computeIqiyiEntityId('movie_123456'), '123456');
+    const entity = computeIqiyiEntityId('lmzehv13aw');
+    assert.ok(/^\d+$/.test(entity) && BigInt(entity) > 0n);
+    const sig = signIqiyiParams({ b: '2', a: '1' });
+    assert.equal(sig.length, 32);
+    assert.equal(sig, sig.toUpperCase());
+    const segUrl = computeIqiyiSegmentUrl('http://127.0.0.1/bullet', '800001234', 1, 60);
+    assert.match(segUrl, /^http:\/\/127\.0\.0\.1\/bullet\/12\/34\/800001234_60_1_[0-9a-f]{8}\.br$/);
+
+    // iQIYI Brotli-compressed XML
+    const xmlStr = `<?xml version="1.0" encoding="UTF-8"?><danmu><data><entry><list>
+      <bulletInfo><content>爱奇艺 &amp; XML 弹幕</content><showTime>14.5</showTime><color>ffcc00</color><position>100</position></bulletInfo>
+      <bulletInfo><content>底部爱奇艺</content><showTime>28</showTime><position>200</position></bulletInfo>
+    </list></entry></data></danmu>`;
+    const brXml = zlib.brotliCompressSync(Buffer.from(xmlStr, 'utf8'));
+    const decXml = decodeIqiyiSegmentBuffer(brXml).toString('utf8');
+    const parsedXml = parseIqiyiXml(decXml);
+    assert.equal(parsedXml.length, 2);
+    assert.equal(parsedXml[0].text, '爱奇艺 & XML 弹幕');
+    assert.equal(parsedXml[0].time, 14.5);
+    assert.equal(parsedXml[0].mode, 'top');
+    assert.equal(parsedXml[0].color, '#ffcc00');
+    assert.equal(parsedXml[0].originPlatform, 'iqiyi');
+    assert.equal(parsedXml[1].mode, 'bottom');
+
+    // iQIYI Brotli-compressed Protobuf
+    const pbBuf = buildMockIqiyiProtobufSeg([
+      {
+        blockTime: 65,
+        items: [
+          { content: 'Protobuf 爱奇艺 &lt;高能&gt;', showTime: 67 },
+          { content: '继承 blockTime', showTime: undefined },
+        ],
+      },
+    ]);
+    const brPb = zlib.brotliCompressSync(pbBuf);
+    const decPb = decodeIqiyiSegmentBuffer(brPb);
+    const parsedPb = parseIqiyiProto(decPb);
+    assert.equal(parsedPb.length, 2);
+    assert.equal(parsedPb[0].text, '继承 blockTime');
+    assert.equal(parsedPb[0].time, 65);
+    assert.equal(parsedPb[1].text, 'Protobuf 爱奇艺 <高能>');
+    assert.equal(parsedPb[1].time, 67);
+    assert.equal(parsedPb[1].originPlatform, 'iqiyi');
+  });
+
+  let animekoMirror1Hits = 0;
+  let animekoMirror2Hits = 0;
+  let bahamutHits = 0;
+  let iqiyiSignValid = false;
+
+  // Mock Animeko Mirror 1 (fails with HTTP 502 to test mirror failover!)
+  const mockAnimekoBad = await startMockServer((req, res) => {
+    animekoMirror1Hits++;
+    res.writeHead(502);
+    res.end('bad gateway');
+  });
+
+  // Mock Unified Mainland & Fallback Upstreams (Bangumi + Animeko Mirror 2 + Tencent + iQIYI + Bilibili + Bahamut)
+  const mockMainland = await startMockServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+
+    // --- Bangumi v0 (for Animeko subject/episodes lookup) ---
+    if (u.pathname === '/v0/episodes') {
+      const subId = u.searchParams.get('subject_id');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (subId === '467461') {
+        res.end(
+          JSON.stringify({
+            total: 2,
+            data: [
+              { id: 1410001, sort: 1, name: 'Ep1', name_cn: '那就是恋爱的开始吧' },
+              { id: 1410002, sort: 2, name: 'Ep2', name_cn: '那是外星人吧' },
+            ],
+          })
+        );
+        return;
+      }
+      if (subId === '400602') {
+        res.end(
+          JSON.stringify({
+            total: 1,
+            data: [{ id: 1271369, sort: 1, name: 'Ep1', name_cn: '冒险的终点' }],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ total: 0, data: [] }));
+      return;
+    }
+
+    if (u.pathname === '/v0/subjects/467461') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 467461, name: 'ダンダダン', name_cn: '胆大党' }));
+      return;
+    }
+
+    if (u.pathname === '/v0/search/subjects' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c.toString()));
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        const kw = parsed.keyword || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (kw.includes('芙莉莲')) {
+          res.end(JSON.stringify({ data: [{ id: 400602, name: '葬送のフリーレン', name_cn: '葬送的芙莉莲' }] }));
+          return;
+        }
+        res.end(JSON.stringify({ data: [] }));
+      });
+      return;
+    }
+
+    // --- Animeko Mirror 2 (healthy!) ---
+    if (u.pathname === '/v1/danmaku/1410001') {
+      animekoMirror2Hits++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          danmakuList: [
+            { id: 'ak1', senderId: 'u1', danmakuInfo: { playTime: 1800, color: -1, text: 'Animeko 大陆简体弹幕：胆大党开播啦！', location: 'NORMAL' } },
+            { id: 'ak2', senderId: 'u2', danmakuInfo: { playTime: 5500, color: -256, text: 'OP 真的上头', location: 'TOP' } },
+          ],
+        })
+      );
+      return;
+    }
+    if (u.pathname === '/v1/danmaku/1410002') {
+      animekoMirror2Hits++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          danmakuList: [
+            { id: 'ak3', senderId: 'u3', danmakuInfo: { playTime: 3000, color: -1, text: 'Animeko 胆大党第2话大陆弹幕', location: 'NORMAL' } },
+          ],
+        })
+      );
+      return;
+    }
+    if (u.pathname === '/v1/danmaku/1271369') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          danmakuList: [{ id: 'ak-f', senderId: 'u1', danmakuInfo: { playTime: 1000, color: -1, text: '芙莉莲公益弹幕', location: 'NORMAL' } }],
+        })
+      );
+      return;
+    }
+
+    // --- Tencent Video ---
+    if (u.pathname === '/tencent/search' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c.toString()));
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        const kw = parsed.query || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (kw.includes('斗罗大陆') || kw.includes('斩神')) {
+          res.end(
+            JSON.stringify({
+              ret: 0,
+              data: {
+                areaBoxList: [
+                  {
+                    boxId: 'MainNeed',
+                    itemList: [
+                      {
+                        doc: { id: 'mzc00200xyz' },
+                        videoInfo: {
+                          title: kw.includes('斗罗大陆') ? '斗罗大陆' : '斩神之凡尘神域',
+                          typeName: '动漫',
+                          year: 2024,
+                          playFlag: 1,
+                          playSites: [{ enName: 'qq' }],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            })
+          );
+          return;
+        }
+        res.end(JSON.stringify({ ret: 0, data: { areaBoxList: [] } }));
+      });
+      return;
+    }
+
+    if (u.pathname === '/tencent/episodes' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c.toString()));
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ret: 0,
+            data: {
+              module_list_datas: [
+                {
+                  module_datas: [
+                    {
+                      module_params: { has_next: false, tabs: '' },
+                      item_data_lists: {
+                        item_datas: [
+                          { item_params: { vid: 'e0047jq251d', union_title: '第01集 启程', episode_on_chapter: '1', is_trailer: '0' } },
+                          { item_params: { vid: 'e0047jq252e', union_title: '第02集 觉醒', episode_on_chapter: '2', is_trailer: '0' } },
+                          { item_params: { vid: 'pv999999999', union_title: '预告PV', episode_on_chapter: '3', is_trailer: '1' } },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          })
+        );
+      });
+      return;
+    }
+
+    if (u.pathname === '/tencent/barrage/base/e0047jq251d') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ segment_index: { '0': { segment_name: 't/v1/0/30000', segment_start: 0 } } }));
+      return;
+    }
+    if (u.pathname === '/tencent/barrage/segment/e0047jq251d/t/v1/0/30000') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          barrage_list: [
+            { id: 'tb1', time_offset: 4500, content: '腾讯视频大陆弹幕：斩神第1集太燃了！', content_style: '{"color":"00ffaa","position":0}' },
+          ],
+        })
+      );
+      return;
+    }
+    if (u.pathname === '/tencent/barrage/base/e0047jq252e') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ segment_index: { '0': { segment_name: 't/v1/0/30000', segment_start: 0 } } }));
+      return;
+    }
+    if (u.pathname === '/tencent/barrage/segment/e0047jq252e/t/v1/0/30000') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          barrage_list: [
+            { id: 'tb2', time_offset: 6000, content: '腾讯视频第2集跨集固定弹幕！', content_style: '{"position":2}' },
+          ],
+        })
+      );
+      return;
+    }
+
+    // --- iQIYI ---
+    if (u.pathname === '/iqiyi/search') {
+      const kw = u.searchParams.get('key') || '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (kw.includes('大主宰') || kw.includes('名侦探柯南')) {
+        res.end(
+          JSON.stringify({
+            code: '0',
+            data: {
+              templates: [
+                {
+                  template: 101,
+                  albumInfo: {
+                    title: kw.includes('名侦探柯南') ? '名侦探柯南' : '大主宰年番',
+                    channel: '动漫',
+                    btnText: '立即观看',
+                    pageUrl: 'https://www.iqiyi.com/v_lmzehv13aw.html',
+                  },
+                },
+              ],
+            },
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ code: '0', data: { templates: [] } }));
+      return;
+    }
+
+    if (u.pathname === '/iqiyi/episodes') {
+      const receivedSign = u.searchParams.get('sign') || '';
+      const paramsObj = {};
+      for (const [k, v] of u.searchParams.entries()) {
+        if (k !== 'sign') paramsObj[k] = v;
+      }
+      if (receivedSign && receivedSign === signIqiyiParams(paramsObj)) {
+        iqiyiSignValid = true;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status_code: 0,
+          data: {
+            base_data: { title: '大主宰年番' },
+            template: {
+              tabs: [
+                {
+                  blocks: [
+                    {
+                      bk_type: 'album_episodes',
+                      data: {
+                        data: [
+                          {
+                            videos: [
+                              { content_type: '1', play_url: 'iqiyi://play?tvid=800001234', short_display_name: '第1集', album_order: '1' },
+                              { content_type: '1', play_url: 'iqiyi://play?tvid=800001235', short_display_name: '第2集', album_order: '2' },
+                            ],
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        })
+      );
+      return;
+    }
+
+    if (u.pathname === '/iqiyi/decode/lmzehv13aw') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: '0', data: 800001234 }));
+      return;
+    }
+
+    if (u.pathname === '/iqiyi/info/800001234' || u.pathname === '/iqiyi/info/800001235') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'A00000', data: { durationSec: 110, displayBarrage: true } }));
+      return;
+    }
+
+    // Segment 1 of 800001234 -> Brotli XML
+    if (u.pathname.startsWith('/iqiyi/bullet/12/34/800001234_60_1_')) {
+      const xml = '<danmu><data><entry><list><bulletInfo><content>爱奇艺第1集大陆XML弹幕！</content><showTime>9</showTime></bulletInfo></list></entry></data></danmu>';
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(zlib.brotliCompressSync(Buffer.from(xml, 'utf8')));
+      return;
+    }
+    // Segment 1 of 800001235 -> Brotli Protobuf
+    if (u.pathname.startsWith('/iqiyi/bullet/12/35/800001235_60_1_')) {
+      const pb = buildMockIqiyiProtobufSeg([{ blockTime: 12, items: [{ content: '爱奇艺第2集Protobuf大陆弹幕！', showTime: 15 }] }]);
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(zlib.brotliCompressSync(pb));
+      return;
+    }
+
+    // --- Bilibili (to test mainland tie-breaker over 港澳台) ---
+    if (u.pathname === '/x/frontend/finger/spi') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { b_3: 'B3', b_4: 'B4' } }));
+      return;
+    }
+    if (u.pathname === '/x/web-interface/search/type') {
+      const kw = u.searchParams.get('keyword') || '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (kw.includes('电锯人')) {
+        res.end(
+          JSON.stringify({
+            code: 0,
+            data: {
+              result: [
+                { season_id: 7001, title: '电锯人（僅限港澳台地區）' },
+                { season_id: 7002, title: '电锯人' },
+              ],
+            },
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ code: 0, data: { result: [] } }));
+      return;
+    }
+    if (u.pathname === '/pgc/view/web/season') {
+      const ss = u.searchParams.get('season_id');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (ss === '7001') {
+        res.end(JSON.stringify({ code: 0, result: { title: '电锯人（僅限港澳台地區）', episodes: [{ id: 1, cid: 700101, title: '1' }] } }));
+        return;
+      }
+      if (ss === '7002') {
+        res.end(JSON.stringify({ code: 0, result: { title: '电锯人', episodes: [{ id: 2, cid: 700201, title: '1' }] } }));
+        return;
+      }
+      res.end(JSON.stringify({ code: -404 }));
+      return;
+    }
+    if (u.pathname === '/700101.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(buildXmlPayload([[3, 1, 16777215, '港澳台版弹幕']]));
+      return;
+    }
+    if (u.pathname === '/700201.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(buildXmlPayload([[3, 1, 16777215, 'B站大陆正版弹幕']]));
+      return;
+    }
+
+    // --- Bahamut (tracks hits to prove mainland sources run BEFORE it and mainland mode NEVER hits it) ---
+    if (u.pathname === '/search.php') {
+      bahamutHits++;
+      const kw = u.searchParams.get('keyword') || '';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      if (kw.includes('僅巴哈獨占番') || kw.includes('仅巴哈独占番') || kw.includes('膽大黨')) {
+        res.end(`<a href="animeVideo.php?sn=99001"><p class="theme-name">${kw}</p></a>`);
+        return;
+      }
+      res.end('<html></html>');
+      return;
+    }
+    if (u.pathname === '/mobile_app/anime/v3/video.php') {
+      bahamutHits++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: { anime: { anime_sn: 99001, title: '仅巴哈独占番', volumes: { '0': [{ volume: '1', video_sn: 99001 }] } } } }));
+      return;
+    }
+    if (u.pathname === '/ajax/danmuGet.php') {
+      bahamutHits++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ time: 20, position: 0, color: '#FFFFFF', text: '台灣巴哈彈幕', sn: 1 }]));
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-dmk-v17-'));
+  const app = await createAppServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: path.join(tmpDir, 'data'),
+    userSourcesDir: path.join(tmpDir, 'user-sources'),
+    bangumiBaseUrl: mockMainland.origin,
+    bilibiliApiBase: mockMainland.origin,
+    bilibiliCommentBase: mockMainland.origin,
+    bilibiliWebBase: mockMainland.origin,
+    animekoApiBases: [mockAnimekoBad.origin, mockMainland.origin],
+    tencentSearchBase: `${mockMainland.origin}/tencent/search`,
+    tencentEpisodesBase: `${mockMainland.origin}/tencent/episodes`,
+    tencentDanmakuBase: `${mockMainland.origin}/tencent/barrage`,
+    iqiyiSearchBase: `${mockMainland.origin}/iqiyi/search`,
+    iqiyiEpisodesBase: `${mockMainland.origin}/iqiyi/episodes`,
+    iqiyiDecodeBase: `${mockMainland.origin}/iqiyi/decode`,
+    iqiyiVideoInfoBase: `${mockMainland.origin}/iqiyi/info`,
+    iqiyiDanmakuBase: `${mockMainland.origin}/iqiyi/bullet`,
+    bahamutApiBase: mockMainland.origin,
+    bahamutWebBase: mockMainland.origin,
+  });
+  const { origin } = await app.start();
+
+  t.after(async () => {
+    await app.stop();
+    await mockAnimekoBad.close();
+    await mockMainland.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await t.test('15. Animeko mirror failover + exact Bangumi Subject ID priority BEFORE Bahamut + bgm.tv direct links', async () => {
+    bahamutHits = 0;
+    const data = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=467461&titleCn=${encodeURIComponent('胆大党')}&episode=1`)
+    ).json();
+    assert.equal(data.matched, true);
+    assert.equal(data.source, 'animeko');
+    assert.equal(data.mode, 'auto-animeko-bgmid');
+    assert.equal(data.episodeId, 1410001);
+    assert.equal(data.count, 2);
+    assert.equal(data.comments[0].text, 'Animeko 大陆简体弹幕：胆大党开播啦！');
+    assert.equal(data.comments[1].mode, 'top');
+    assert.ok(animekoMirror1Hits >= 1, 'Expected first mirror to be tried');
+    assert.ok(animekoMirror2Hits >= 1, 'Expected failover to second Animeko mirror');
+    assert.equal(bahamutHits, 0, 'Bahamut must NOT be queried when mainland Animeko hits first!');
+
+    // Direct bgm.tv/ep/... and bgm.tv/subject/... links
+    const epDirect = await (
+      await fetch(`${origin}/api/danmaku/from-bilibili`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'https://bgm.tv/ep/1410002', episodeNumber: 2 }),
+      })
+    ).json();
+    assert.equal(epDirect.matched, true);
+    assert.equal(epDirect.source, 'animeko');
+    assert.equal(epDirect.comments[0].text, 'Animeko 胆大党第2话大陆弹幕');
+
+    const subDirect = await (
+      await fetch(`${origin}/api/danmaku/from-bilibili`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'https://bangumi.tv/subject/467461', episodeNumber: 2 }),
+      })
+    ).json();
+    assert.equal(subDirect.matched, true);
+    assert.equal(subDirect.source, 'animeko');
+    assert.equal(subDirect.remoteAnimeId, 467461);
+    assert.equal(subDirect.comments[0].text, 'Animeko 胆大党第2话大陆弹幕');
+  });
+
+  await t.test('16. Tencent Video auto-match + alphanumeric vid binding & sticky binding + v.qq.com direct link', async () => {
+    bahamutHits = 0;
+    const data = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=999111&titleCn=${encodeURIComponent('斩神之凡尘神域')}&episode=1`)
+    ).json();
+    assert.equal(data.matched, true);
+    assert.equal(data.source, 'tencent');
+    assert.equal(data.mode, 'auto-tencent');
+    assert.equal(data.vid, 'e0047jq251d');
+    assert.equal(data.comments[0].text, '腾讯视频大陆弹幕：斩神第1集太燃了！');
+    assert.equal(data.comments[0].color, '#00ffaa');
+    assert.equal(bahamutHits, 0, 'Bahamut must NOT be queried when Tencent hits first!');
+
+    // Alphanumeric routes (/api/danmaku/anime/:cid and /api/danmaku/comments/:vid)
+    const epList = await (await fetch(`${origin}/api/danmaku/anime/mzc00200xyz?provider=tencent`)).json();
+    assert.equal(epList.episodes.length, 2); // trailer filtered out!
+    const directCmts = await (await fetch(`${origin}/api/danmaku/comments/e0047jq251d?provider=tencent`)).json();
+    assert.equal(directCmts.source, 'tencent');
+    assert.equal(directCmts.count, 1);
+
+    // Direct v.qq.com link
+    const qqDirect = await (
+      await fetch(`${origin}/api/danmaku/from-bilibili`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'https://v.qq.com/x/cover/mzc00200xyz/e0047jq252e.html', episodeNumber: 2 }),
+      })
+    ).json();
+    assert.equal(qqDirect.matched, true);
+    assert.equal(qqDirect.source, 'tencent');
+    assert.equal(qqDirect.comments[0].text, '腾讯视频第2集跨集固定弹幕！');
+
+    // Bind alphanumeric Tencent vid + sticky series binding
+    const bindRes = await (
+      await fetch(`${origin}/api/danmaku/bind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          animeId: '920001',
+          episodeNumber: 1,
+          dandanEpisodeId: 'e0047jq251d',
+          episodeKey: 'e0047jq251d',
+          provider: 'tencent',
+          remoteAnimeId: 'mzc00200xyz',
+          animeTitle: '斩神之凡尘神域',
+          episodeTitle: '第01集 启程',
+        }),
+      })
+    ).json();
+    assert.equal(bindRes.ok, true);
+    assert.equal(bindRes.binding.episode_key, 'e0047jq251d');
+
+    const boundEp1 = await (await fetch(`${origin}/api/danmaku/match?animeId=920001&titleCn=任意&episode=1`)).json();
+    assert.equal(boundEp1.mode, 'bound');
+    assert.equal(boundEp1.source, 'tencent');
+    assert.equal(boundEp1.episodeId, 'e0047jq251d');
+
+    const stickyEp2 = await (await fetch(`${origin}/api/danmaku/match?animeId=920001&titleCn=任意&episode=2`)).json();
+    assert.equal(stickyEp2.mode, 'series-bound');
+    assert.equal(stickyEp2.source, 'tencent');
+    assert.equal(stickyEp2.vid, 'e0047jq252e');
+    assert.equal(stickyEp2.comments[0].text, '腾讯视频第2集跨集固定弹幕！');
+  });
+
+  await t.test('17. iQIYI auto-match (signed base_info + Brotli XML & Protobuf segments) + iqiyi.com direct link', async () => {
+    bahamutHits = 0;
+    const ep1 = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=999222&titleCn=${encodeURIComponent('大主宰年番')}&episode=1`)
+    ).json();
+    assert.equal(ep1.matched, true);
+    assert.equal(ep1.source, 'iqiyi');
+    assert.equal(ep1.mode, 'auto-iqiyi');
+    assert.equal(iqiyiSignValid, true, 'Expected valid MD5 sign on iQIYI base_info request');
+    assert.equal(ep1.comments[0].text, '爱奇艺第1集大陆XML弹幕！');
+    assert.equal(bahamutHits, 0, 'Bahamut must NOT be queried when iQIYI hits first!');
+
+    const ep2 = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=999222&titleCn=${encodeURIComponent('大主宰年番')}&episode=2`)
+    ).json();
+    assert.equal(ep2.matched, true);
+    assert.equal(ep2.source, 'iqiyi');
+    assert.equal(ep2.comments[0].text, '爱奇艺第2集Protobuf大陆弹幕！');
+
+    // Direct iqiyi.com/v_lmzehv13aw.html link (triggers decode -> baseinfo -> Brotli segment)
+    const directIqiyi = await (
+      await fetch(`${origin}/api/danmaku/from-bilibili`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'https://www.iqiyi.com/v_lmzehv13aw.html', episodeNumber: 1 }),
+      })
+    ).json();
+    assert.equal(directIqiyi.matched, true);
+    assert.equal(directIqiyi.source, 'iqiyi');
+    assert.equal(directIqiyi.comments[0].text, '爱奇艺第1集大陆XML弹幕！');
+  });
+
+  await t.test('18. Mainland-only mode strictly excludes Taiwan Bahamut + Bilibili prefers mainland over 港澳台', async () => {
+    // Switch to 'mainland' mode
+    await fetch(`${origin}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ danmakuProvider: 'mainland' }),
+    });
+
+    bahamutHits = 0;
+    const onlyGamerMiss = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=999333&titleCn=${encodeURIComponent('仅巴哈独占番')}&episode=1`)
+    ).json();
+    assert.equal(onlyGamerMiss.matched, false);
+    assert.equal(onlyGamerMiss.source, 'none');
+    assert.equal(bahamutHits, 0, 'Mainland-only mode must NEVER query Taiwan Bahamut!');
+    assert.ok(!onlyGamerMiss.diagnostics.some((d) => d.provider === 'gamer'));
+
+    // Manual search in mainland mode must also skip Bahamut
+    await fetch(`${origin}/api/danmaku/search?q=${encodeURIComponent('仅巴哈独占番')}`);
+    assert.equal(bahamutHits, 0, 'Manual search in mainland-only mode must not query Bahamut');
+
+    // Bilibili mainland tie-breaker prefers '电锯人' over '电锯人（僅限港澳台地區）'
+    const biliMainland = await (
+      await fetch(`${origin}/api/danmaku/match?animeId=999444&titleCn=${encodeURIComponent('电锯人')}&episode=1`)
+    ).json();
+    assert.equal(biliMainland.matched, true);
+    assert.equal(biliMainland.source, 'bilibili');
+    assert.equal(biliMainland.animeTitle, '电锯人');
+    assert.equal(biliMainland.comments[0].text, 'B站大陆正版弹幕');
+
+    // Connection test in mainland mode tests Animeko/Tencent/iQIYI without Bahamut
+    const conn = await (
+      await fetch(`${origin}/api/danmaku/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    ).json();
+    assert.equal(conn.ok, true);
+    assert.ok(conn.checks.some((c) => c.provider === 'animeko' && c.ok));
+    assert.ok(conn.checks.some((c) => c.provider === 'tencent' && c.ok));
+    assert.ok(conn.checks.some((c) => c.provider === 'iqiyi' && c.ok));
+    assert.ok(!conn.checks.some((c) => c.provider === 'gamer'));
+  });
+});
+
 

@@ -143,6 +143,9 @@ export async function renderPlayerView(container, app, params = {}) {
     merge: settings.danmakuMerge !== false,
     mergeWindowSec: Number(settings.danmakuMergeWindowSec ?? 15),
     sourceBilibili: settings.danmakuSourceBilibili !== false,
+    sourceAnimeko: settings.danmakuSourceAnimeko !== false,
+    sourceTencent: settings.danmakuSourceTencent !== false,
+    sourceIqiyi: settings.danmakuSourceIqiyi !== false,
     sourceGamer: settings.danmakuSourceGamer !== false,
     sourceDandan: settings.danmakuSourceDandan !== false,
     sourceOther: settings.danmakuSourceOther !== false,
@@ -251,7 +254,10 @@ export async function renderPlayerView(container, app, params = {}) {
                       <div style="font-size:11.5px;color:var(--text-tertiary);margin-bottom:6px">聚合来源过滤（实时生效）</div>
                       <div class="dmk-chip-row" style="margin-bottom:12px">
                         <button type="button" class="dmk-chip ${dmkConfig.sourceBilibili ? 'active' : ''}" data-dmk-src="sourceBilibili">BiliBili</button>
-                        <button type="button" class="dmk-chip ${dmkConfig.sourceGamer ? 'active' : ''}" data-dmk-src="sourceGamer">Gamer 巴哈</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceAnimeko ? 'active' : ''}" data-dmk-src="sourceAnimeko">Animeko</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceTencent ? 'active' : ''}" data-dmk-src="sourceTencent">腾讯</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceIqiyi ? 'active' : ''}" data-dmk-src="sourceIqiyi">爱奇艺</button>
+                        <button type="button" class="dmk-chip ${dmkConfig.sourceGamer ? 'active' : ''}" data-dmk-src="sourceGamer">巴哈</button>
                         <button type="button" class="dmk-chip ${dmkConfig.sourceDandan ? 'active' : ''}" data-dmk-src="sourceDandan">弹弹play</button>
                         <button type="button" class="dmk-chip ${dmkConfig.sourceOther ? 'active' : ''}" data-dmk-src="sourceOther">其他</button>
                       </div>
@@ -484,6 +490,9 @@ export async function renderPlayerView(container, app, params = {}) {
 
   function getDanmakuSourceShortLabel(src) {
     if (src === 'bilibili') return 'B站';
+    if (src === 'animeko') return 'Animeko 公益库';
+    if (src === 'tencent') return '腾讯视频';
+    if (src === 'iqiyi') return '爱奇艺';
     if (src === 'gamer') return '巴哈姆特';
     if (src === 'dandanplay') return '弹弹play';
     if (src === 'local-xml') return '本地XML';
@@ -509,7 +518,7 @@ export async function renderPlayerView(container, app, params = {}) {
     }
     if (processedLen > 0) {
       const cls =
-        src === 'bilibili' || src === 'gamer' || src === 'dandanplay'
+        ['bilibili', 'animeko', 'tencent', 'iqiyi', 'gamer', 'dandanplay'].includes(src)
           ? 'tag-ok'
           : src === 'local-xml'
             ? 'tag-blue'
@@ -885,7 +894,7 @@ export async function renderPlayerView(container, app, params = {}) {
     const stats = danmakuEngine ? danmakuEngine.getStats() : { rawCount: list.length, shieldedCount: 0, sourceHiddenCount: 0, mergedRemovedCount: 0 };
     const dmkSource = danmakuData.source || 'none';
     const dmkBadgeClass =
-      dmkSource === 'bilibili' || dmkSource === 'gamer' || dmkSource === 'dandanplay'
+      ['bilibili', 'animeko', 'tencent', 'iqiyi', 'gamer', 'dandanplay'].includes(dmkSource)
         ? 'tag-ok'
         : dmkSource === 'local-xml'
           ? 'tag-blue'
@@ -895,15 +904,21 @@ export async function renderPlayerView(container, app, params = {}) {
     const dmkBadgeLabel =
       dmkSource === 'bilibili'
         ? 'B站公开弹幕'
-        : dmkSource === 'gamer'
-          ? '巴哈姆特动画疯'
-          : dmkSource === 'dandanplay'
-            ? '弹弹play 聚合'
-            : dmkSource === 'local-xml'
-              ? '本地 XML 弹幕'
-              : dmkSource === 'demo'
-                ? '演示弹幕模式'
-                : '未匹配到弹幕';
+        : dmkSource === 'animeko'
+          ? 'Animeko 大陆公益库'
+          : dmkSource === 'tencent'
+            ? '腾讯视频'
+            : dmkSource === 'iqiyi'
+              ? '爱奇艺'
+              : dmkSource === 'gamer'
+                ? '巴哈姆特动画疯'
+                : dmkSource === 'dandanplay'
+                  ? '弹弹play 聚合'
+                  : dmkSource === 'local-xml'
+                    ? '本地 XML 弹幕'
+                    : dmkSource === 'demo'
+                      ? '演示弹幕模式'
+                      : '未匹配到弹幕';
 
     const statsParts = [];
     if (stats.mergedRemovedCount > 0) statsParts.push(`合并 -${stats.mergedRemovedCount}`);
@@ -922,7 +937,7 @@ export async function renderPlayerView(container, app, params = {}) {
 
         <div style="display:flex;gap:6px">
           <button type="button" class="btn btn-sm" id="dmk-send-test-btn" style="flex:1" title="在画面上发射测试弹幕，立即验证 Canvas 渲染是否正常">发测试弹幕</button>
-          <button type="button" class="btn btn-sm" id="dmk-rematch-btn" style="flex:1" title="重新从 B站 / 巴哈姆特 / 弹弹play 自动匹配本集弹幕">重新匹配</button>
+          <button type="button" class="btn btn-sm" id="dmk-rematch-btn" style="flex:1" title="重新从 B站 / Animeko / 腾讯 / 爱奇艺 / 巴哈自动匹配本集弹幕">重新匹配</button>
         </div>
 
         ${
@@ -960,14 +975,14 @@ export async function renderPlayerView(container, app, params = {}) {
                </div>`
             : !danmakuData.matched && dmkSource === 'none'
               ? `<div style="font-size:12px;color:var(--text-secondary);background:rgba(255,255,255,0.035);padding:8px 10px;border-radius:8px;line-height:1.5">
-                   ${escapeHtml(danmakuData.error || '未自动匹配到弹幕库，可在下方搜番选集或粘贴 B站/巴哈姆特链接直载。')}
+                   ${escapeHtml(danmakuData.error || '未自动匹配到弹幕库，可在下方搜番选集或粘贴 B站/bgm.tv/腾讯/爱奇艺链接直载。')}
                  </div>`
               : ''
         }
 
         <div>
           <form id="dmk-manual-search-form" style="display:flex;gap:6px">
-            <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="搜番选集（B站 / 巴哈姆特 / 弹弹play）…" />
+            <input type="text" id="dmk-search-input" class="input" style="flex:1;height:30px;font-size:12px" value="${escapeHtml(animeTitle)}" placeholder="搜番选集（B站 / Animeko / 腾讯 / 爱奇艺）…" />
             <button type="submit" class="btn btn-sm">搜索</button>
           </form>
           ${
@@ -989,7 +1004,7 @@ export async function renderPlayerView(container, app, params = {}) {
         </div>
 
         <form id="dmk-bili-link-form" style="display:flex;gap:6px">
-          <input type="text" id="dmk-bili-link-input" class="input" style="flex:1;height:30px;font-size:12px" placeholder="粘贴 B站 / 巴哈姆特链接 (BV / ep / ss / sn)…" />
+          <input type="text" id="dmk-bili-link-input" class="input" style="flex:1;height:30px;font-size:12px" placeholder="粘贴 B站 / bgm.tv / 腾讯 / 爱奇艺 / 巴哈链接…" />
           <button type="submit" class="btn btn-sm" id="dmk-bili-link-btn">直载</button>
         </form>
 
@@ -1039,7 +1054,7 @@ export async function renderPlayerView(container, app, params = {}) {
         <div style="display:flex;flex-direction:column;gap:2px">
           ${
             list.length === 0
-              ? `<div style="font-size:12px;color:var(--text-tertiary);padding:8px 0">暂无弹幕，试试上方搜索或粘贴 B站/巴哈姆特链接</div>`
+              ? `<div style="font-size:12px;color:var(--text-tertiary);padding:8px 0">暂无弹幕，试试上方搜索或粘贴 B站/bgm.tv/腾讯/爱奇艺链接</div>`
               : list
                   .slice(0, 180)
                   .map(
@@ -1160,7 +1175,7 @@ export async function renderPlayerView(container, app, params = {}) {
       try {
         const loaded = await api.loadDanmakuFromBilibili(raw, currentEpisode?.number || 1);
         const loadedProvider = loaded.provider || loaded.source || 'bilibili';
-        const loadedEpId = loaded.episodeId || loaded.cid || loaded.sn;
+        const loadedEpId = loaded.episodeId || loaded.cid || loaded.vid || loaded.tvid || loaded.sn;
         const loadedRemoteAnimeId = loaded.remoteAnimeId || loaded.seasonId || undefined;
         let seriesBinding = danmakuData.seriesBinding || null;
         if (animeId && currentEpisode && loadedEpId) {
@@ -1169,6 +1184,7 @@ export async function renderPlayerView(container, app, params = {}) {
               animeId,
               episodeNumber: currentEpisode.number,
               dandanEpisodeId: loadedEpId,
+              episodeKey: String(loadedEpId),
               provider: loadedProvider,
               remoteAnimeId: loadedRemoteAnimeId,
               animeTitle: loaded.animeTitle,
@@ -1191,7 +1207,7 @@ export async function renderPlayerView(container, app, params = {}) {
         };
         danmakuEngine?.setComments(loaded.comments || []);
         syncDanmakuTabCount();
-        const label = loadedProvider === 'gamer' ? '巴哈姆特' : 'B站';
+        const label = getDanmakuSourceShortLabel(loadedProvider) || '直链';
         showToast(
           loadedRemoteAnimeId
             ? `已直载 ${label}弹幕 ${loaded.count} 条并跨集固定本季`
@@ -1212,7 +1228,7 @@ export async function renderPlayerView(container, app, params = {}) {
       if (!q || !box) return;
       addDanmakuSearchHistory(q);
       box.style.marginTop = '6px';
-      box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">正在查询 B站 / 巴哈姆特 / 弹弹play 弹幕库…</div>`;
+      box.innerHTML = `<div style="font-size:12px;color:var(--text-tertiary)">正在查询 B站 / Animeko / 腾讯 / 爱奇艺 弹幕库…</div>`;
       try {
         const res = await api.searchDanmaku(q, '');
         const seasons = res.animes || [];
@@ -1222,11 +1238,27 @@ export async function renderPlayerView(container, app, params = {}) {
           return;
         }
         box.innerHTML = seasons
-          .slice(0, 8)
+          .slice(0, 10)
           .map(
             (s, idx) => {
-              const pTagCls = s.provider === 'bilibili' ? 'tag-blue' : s.provider === 'gamer' ? 'tag-gold' : 'tag-ok';
-              const pTagTxt = s.provider === 'bilibili' ? 'B站' : s.provider === 'gamer' ? '巴哈' : '弹弹';
+              const pTagCls =
+                s.provider === 'bilibili' || s.provider === 'tencent'
+                  ? 'tag-blue'
+                  : s.provider === 'gamer'
+                    ? 'tag-gold'
+                    : 'tag-ok';
+              const pTagTxt =
+                s.provider === 'bilibili'
+                  ? 'B站'
+                  : s.provider === 'animeko'
+                    ? 'Animeko'
+                    : s.provider === 'tencent'
+                      ? '腾讯'
+                      : s.provider === 'iqiyi'
+                        ? '爱奇艺'
+                        : s.provider === 'gamer'
+                          ? '巴哈'
+                          : '弹弹';
               return `
             <div class="dmk-season-card" data-season-idx="${idx}">
               <button type="button" class="dmk-season-head" data-season-toggle="${idx}">
@@ -1245,7 +1277,7 @@ export async function renderPlayerView(container, app, params = {}) {
           const epBox = box.querySelector(`[data-season-eps="${idx}"]`);
           if (!season || !epBox) return;
           let eps = season.episodes || [];
-          // If Dandanplay returned minimal episodes, fetch full episode catalog via /api/danmaku/anime/:id
+          // If provider returned minimal episodes, fetch full episode catalog via /api/danmaku/anime/:id
           if (eps.length <= 1 && season.animeId) {
             epBox.innerHTML = `<div style="font-size:11.5px;color:var(--text-tertiary)">加载完整分集目录…</div>`;
             try {
@@ -1261,11 +1293,12 @@ export async function renderPlayerView(container, app, params = {}) {
             .map((ep, epIdx) => {
               const epNum = Number(ep.number || epIdx + 1);
               const isMatch = epNum === curEpNum;
+              const rawTargetId = ep.episodeId || ep.cid || ep.vid || ep.tvid || ep.sn || '';
               return `
                 <button type="button" class="pill-tab ${isMatch ? 'active' : ''}" style="width:100%;justify-content:flex-start;font-size:11.5px;padding:4px 8px;text-align:left"
-                  data-bind-dmk="${ep.episodeId || ep.cid || ep.sn}"
+                  data-bind-dmk="${escapeHtml(String(rawTargetId))}"
                   data-bind-provider="${escapeHtml(ep.provider || season.provider || 'dandanplay')}"
-                  data-bind-anime-id="${escapeHtml(season.animeId || season.seasonId || '')}"
+                  data-bind-anime-id="${escapeHtml(String(season.animeId || season.seasonId || ''))}"
                   data-bind-anime="${escapeHtml(season.animeTitle)}"
                   data-bind-ep="${escapeHtml(ep.episodeTitle)}"
                   data-bind-ep-num="${epNum}">
@@ -1276,8 +1309,12 @@ export async function renderPlayerView(container, app, params = {}) {
 
           epBox.querySelectorAll('[data-bind-dmk]').forEach((b) => {
             b.addEventListener('click', async () => {
-              const epId = Number(b.getAttribute('data-bind-dmk'));
+              const rawEpId = String(b.getAttribute('data-bind-dmk') || '').trim();
               const provider = b.getAttribute('data-bind-provider') || 'dandanplay';
+              const epId =
+                /^\d+$/.test(rawEpId) && ['bilibili', 'animeko', 'gamer', 'dandanplay'].includes(provider)
+                  ? Number(rawEpId)
+                  : rawEpId;
               const remoteAnimeId = b.getAttribute('data-bind-anime-id') || '';
               const aTitle = b.getAttribute('data-bind-anime');
               const eTitle = b.getAttribute('data-bind-ep');
@@ -1289,6 +1326,7 @@ export async function renderPlayerView(container, app, params = {}) {
                   animeId,
                   episodeNumber: curEpNum,
                   dandanEpisodeId: epId,
+                  episodeKey: rawEpId,
                   provider,
                   remoteAnimeId: remoteAnimeId || undefined,
                   episodeOffset,

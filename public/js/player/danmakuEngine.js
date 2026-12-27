@@ -39,6 +39,9 @@ export function compileShieldRules(rules = []) {
 export function processDanmakuList(rawComments = [], config = {}) {
   const {
     sourceBilibili = true,
+    sourceAnimeko = true,
+    sourceTencent = true,
+    sourceIqiyi = true,
     sourceGamer = true,
     sourceDandan = true,
     sourceOther = true,
@@ -60,9 +63,16 @@ export function processDanmakuList(rawComments = [], config = {}) {
   for (const c of rawComments) {
     const plat =
       c.originPlatform ||
-      (c.source === 'bilibili' ? 'bilibili' : c.source === 'dandanplay' ? 'dandan' : 'other');
+      (['bilibili', 'animeko', 'tencent', 'iqiyi', 'gamer'].includes(c.source)
+        ? c.source
+        : c.source === 'dandanplay'
+          ? 'dandan'
+          : 'other');
     if (
       (plat === 'bilibili' && !sourceBilibili) ||
+      (plat === 'animeko' && !sourceAnimeko) ||
+      (plat === 'tencent' && !sourceTencent) ||
+      (plat === 'iqiyi' && !sourceIqiyi) ||
       (plat === 'gamer' && !sourceGamer) ||
       (plat === 'dandan' && !sourceDandan) ||
       (plat === 'other' && !sourceOther)
@@ -149,6 +159,9 @@ export class DanmakuEngine {
       merge: true,
       mergeWindowSec: 15,
       sourceBilibili: true,
+      sourceAnimeko: true,
+      sourceTencent: true,
+      sourceIqiyi: true,
       sourceGamer: true,
       sourceDandan: true,
       sourceOther: true,
@@ -286,6 +299,9 @@ export class DanmakuEngine {
       'merge',
       'mergeWindowSec',
       'sourceBilibili',
+      'sourceAnimeko',
+      'sourceTencent',
+      'sourceIqiyi',
       'sourceGamer',
       'sourceDandan',
       'sourceOther',

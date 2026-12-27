@@ -39,7 +39,7 @@ export function createConfig(overrides = {}) {
 
   return {
     appName: 'Animer',
-    version: '1.6.0',
+    version: '1.7.0',
     host,
     port,
     rootDir: ROOT_DIR,
@@ -53,11 +53,53 @@ export function createConfig(overrides = {}) {
     appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
     parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: overrides.bangumiBaseUrl || process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
-    bangumiUserAgent: 'Ray1917/animer/1.6.0 (https://github.com/Ray1917/animer)',
+    bangumiUserAgent: 'Ray1917/animer/1.7.0 (https://github.com/Ray1917/animer)',
     dandanplayBaseUrl: overrides.dandanplayBaseUrl || process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     bilibiliApiBase: overrides.bilibiliApiBase || process.env.BILIBILI_API_BASE || 'https://api.bilibili.com',
     bilibiliCommentBase: overrides.bilibiliCommentBase || process.env.BILIBILI_COMMENT_BASE || 'https://comment.bilibili.com',
     bilibiliWebBase: overrides.bilibiliWebBase || 'https://www.bilibili.com',
+    animekoApiBases:
+      overrides.animekoApiBases ||
+      (process.env.ANIMEKO_API_BASE
+        ? process.env.ANIMEKO_API_BASE.split(',').map((s) => s.trim()).filter(Boolean)
+        : [
+            'https://danmaku-cn.myani.org',
+            'https://api.animeko.org',
+            'https://danmaku-global.myani.org',
+            'https://s1.animeko.openani.org',
+          ]),
+    tencentSearchBase:
+      overrides.tencentSearchBase ||
+      process.env.TENCENT_SEARCH_API_BASE ||
+      'https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch',
+    tencentEpisodesBase:
+      overrides.tencentEpisodesBase ||
+      process.env.TENCENT_EPISODES_API_BASE ||
+      'https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData',
+    tencentDanmakuBase:
+      overrides.tencentDanmakuBase ||
+      process.env.TENCENT_DANMAKU_API_BASE ||
+      'https://dm.video.qq.com/barrage',
+    iqiyiSearchBase:
+      overrides.iqiyiSearchBase ||
+      process.env.IQIYI_SEARCH_API_BASE ||
+      'https://mesh.if.iqiyi.com/portal/lw/search/homePageV3',
+    iqiyiEpisodesBase:
+      overrides.iqiyiEpisodesBase ||
+      process.env.IQIYI_EPISODES_API_BASE ||
+      'https://www.iqiyi.com/prelw/tvg/v2/lw/base_info',
+    iqiyiDecodeBase:
+      overrides.iqiyiDecodeBase ||
+      process.env.IQIYI_DECODE_API_BASE ||
+      'https://pcw-api.iq.com/api/decode',
+    iqiyiVideoInfoBase:
+      overrides.iqiyiVideoInfoBase ||
+      process.env.IQIYI_VIDEO_INFO_API_BASE ||
+      'https://pcw-api.iqiyi.com/video/video/baseinfo',
+    iqiyiDanmakuBase:
+      overrides.iqiyiDanmakuBase ||
+      process.env.IQIYI_DANMAKU_API_BASE ||
+      'https://cmts.iqiyi.com/bullet',
     bahamutApiBase: overrides.bahamutApiBase || process.env.BAHAMUT_API_BASE || 'https://api.gamer.com.tw',
     bahamutWebBase: overrides.bahamutWebBase || process.env.BAHAMUT_WEB_BASE || 'https://ani.gamer.com.tw',
     envDandanplayAppId: process.env.DANDANPLAY_APP_ID || '',

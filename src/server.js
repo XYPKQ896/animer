@@ -269,24 +269,30 @@ export async function createAppServer(overrides = {}) {
       sendJson(res, 200, data);
       return true;
     }
-    const dmkAnimeMatch = /^\/api\/danmaku\/anime\/(\d+)$/.exec(pathname);
+    const dmkAnimeMatch = /^\/api\/danmaku\/anime\/([^/]+)$/.exec(pathname);
     if (dmkAnimeMatch && method === 'GET') {
-      const id = Number(dmkAnimeMatch[1]);
+      const id = decodeURIComponent(dmkAnimeMatch[1]);
       const provider = searchParams.get('provider') || 'dandanplay';
       const data = await danmakuService.getAnimeEpisodes(id, provider);
       sendJson(res, 200, data);
       return true;
     }
-    const dmkCommentMatch = /^\/api\/danmaku\/comments\/(\d+)$/.exec(pathname);
+    const dmkCommentMatch = /^\/api\/danmaku\/comments\/([^/]+)$/.exec(pathname);
     if (dmkCommentMatch && method === 'GET') {
-      const id = Number(dmkCommentMatch[1]);
+      const id = decodeURIComponent(dmkCommentMatch[1]);
       const provider = searchParams.get('provider') || 'dandanplay';
       const data =
         provider === 'bilibili'
           ? await danmakuService.getBilibiliCommentsByCid(id)
-          : provider === 'gamer'
-            ? await danmakuService.getBahamutCommentsBySn(id)
-            : await danmakuService.getComments(id);
+          : provider === 'animeko'
+            ? await danmakuService.getAnimekoCommentsByEpId(id)
+            : provider === 'tencent'
+              ? await danmakuService.getTencentCommentsByVid(id)
+              : provider === 'iqiyi'
+                ? await danmakuService.getIqiyiCommentsByVid(id)
+                : provider === 'gamer'
+                  ? await danmakuService.getBahamutCommentsBySn(id)
+                  : await danmakuService.getComments(id);
       sendJson(res, 200, data);
       return true;
     }
@@ -298,13 +304,17 @@ export async function createAppServer(overrides = {}) {
     }
     if (pathname === '/api/danmaku/bind' && method === 'POST') {
       const body = await readJsonBody(req);
-      const rawId = Number(body.dandanEpisodeId || body.cid || 0);
       const provider = body.provider || 'dandanplay';
-      const encodedId = provider === 'bilibili' ? -Math.abs(rawId) : Math.abs(rawId);
+      const rawStr = String(body.episodeKey ?? body.dandanEpisodeId ?? body.cid ?? '').trim();
+      const isNumeric = /^-?\d+$/.test(rawStr);
+      const numericVal = isNumeric ? Number(rawStr) : 0;
+      const encodedId = isNumeric ? (provider === 'bilibili' ? -Math.abs(numericVal) : Math.abs(numericVal)) : 0;
+      const episodeKey = isNumeric ? String(Math.abs(numericVal)) : rawStr;
       const saved = store.upsertDanmakuBinding({
         anime_id: body.animeId,
         episode_number: body.episodeNumber,
         dandan_episode_id: encodedId,
+        episode_key: episodeKey,
         provider,
         anime_title: body.animeTitle || '',
         episode_title: body.episodeTitle || '',
