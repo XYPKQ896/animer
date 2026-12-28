@@ -333,7 +333,7 @@ export function createUpdaterService(config, store) {
   async function checkForUpdates(overrides = {}) {
     const settings = store.getSettings();
     const manifestUrl = String(overrides.manifestUrl ?? settings.updateManifestUrl ?? '').trim();
-    const repo = String(overrides.repo ?? settings.updateRepo ?? 'Ray1917/animer').trim();
+    const repo = String(overrides.repo ?? settings.updateRepo ?? 'XYPKQ896/animer').trim();
     const mirrorPrefix = String(overrides.mirrorPrefix ?? settings.updateMirrorPrefix ?? '').trim();
 
     state.status = 'checking';
@@ -363,7 +363,7 @@ export function createUpdaterService(config, store) {
         };
       } else {
         if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
-          throw new Error('GitHub 仓库格式应为 owner/repo（例如 Ray1917/animer）');
+          throw new Error('GitHub 仓库格式应为 owner/repo（例如 XYPKQ896/animer）');
         }
         const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
         const resp = await fetchWithTimeout(

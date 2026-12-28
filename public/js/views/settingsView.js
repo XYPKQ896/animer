@@ -79,7 +79,7 @@ export async function renderSettingsView(container) {
               <div class="settings-hint">格式为 <code>owner/repo</code>，检查该仓库最新 Release 并自动匹配 macOS 安装包</div>
             </div>
             <div class="settings-control">
-              <input type="text" id="set-update-repo" class="input" placeholder="Ray1917/animer" value="${escapeHtml(settings.updateRepo || 'Ray1917/animer')}" />
+              <input type="text" id="set-update-repo" class="input" placeholder="XYPKQ896/animer" value="${escapeHtml(settings.updateRepo || 'XYPKQ896/animer')}" />
             </div>
           </div>
 
@@ -558,7 +558,7 @@ export async function renderSettingsView(container) {
     try {
       await api.updateSettings({
         autoCheckUpdates: container.querySelector('#set-auto-update').checked,
-        updateRepo: container.querySelector('#set-update-repo').value.trim() || 'Ray1917/animer',
+        updateRepo: container.querySelector('#set-update-repo').value.trim() || 'XYPKQ896/animer',
         updateMirrorPrefix: container.querySelector('#set-update-mirror').value.trim(),
         updateManifestUrl: container.querySelector('#set-update-manifest').value.trim(),
         danmakuProvider: container.querySelector('#set-danmaku-provider').value || 'auto',

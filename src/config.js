@@ -53,7 +53,7 @@ export function createConfig(overrides = {}) {
     appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
     parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: overrides.bangumiBaseUrl || process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
-    bangumiUserAgent: 'Ray1917/animer/1.7.0 (https://github.com/Ray1917/animer)',
+    bangumiUserAgent: 'XYPKQ896/animer/1.7.0 (https://github.com/XYPKQ896/animer)',
     dandanplayBaseUrl: overrides.dandanplayBaseUrl || process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     bilibiliApiBase: overrides.bilibiliApiBase || process.env.BILIBILI_API_BASE || 'https://api.bilibili.com',
     bilibiliCommentBase: overrides.bilibiliCommentBase || process.env.BILIBILI_COMMENT_BASE || 'https://comment.bilibili.com',

@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS = {
   danmakuDensity: 1.0,
   useCdnHlsFallback: true,
   autoCheckUpdates: true,
-  updateRepo: 'Ray1917/animer',
+  updateRepo: 'XYPKQ896/animer',
   updateMirrorPrefix: '',
   updateManifestUrl: '',
 };
