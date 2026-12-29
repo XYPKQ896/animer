@@ -127,7 +127,7 @@ if [[ "$BUNDLE_NODE" -eq 1 ]]; then
         echo "==> Bundling standalone Node runtime ($NODE_VER, $NODE_SZ, $ARCH) from $REAL_NODE into Animer.app ..."
         mkdir -p "$RES_DIR/bin"
         cp "$REAL_NODE" "$RES_DIR/bin/node"
-        chmod +x "$RES_DIR/bin/node"
+        chmod 755 "$RES_DIR/bin/node"
       fi
     fi
   else
@@ -181,9 +181,19 @@ PLIST
 # Strip quarantine / resource fork detritus before ad-hoc signing for Apple Silicon
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
 if [[ -x "$RES_DIR/bin/node" ]]; then
-  codesign --force --sign - "$RES_DIR/bin/node"
+  if ! codesign --verify "$RES_DIR/bin/node" >/dev/null 2>&1; then
+    SIGN_ERR="$(codesign --force --sign - "$RES_DIR/bin/node" 2>&1)" || {
+      echo "::error::codesign bin/node failed: ${SIGN_ERR//$'\n'/ | }"
+      echo "$SIGN_ERR" >&2
+      exit 1
+    }
+  fi
 fi
-codesign --force --sign - "$APP_BUNDLE"
+SIGN_ERR="$(codesign --force --sign - "$APP_BUNDLE" 2>&1)" || {
+  echo "::error::codesign Animer.app failed: ${SIGN_ERR//$'\n'/ | }"
+  echo "$SIGN_ERR" >&2
+  exit 1
+}
 
 APP_SIZE="$(du -sh "$APP_BUNDLE" | awk '{print $1}')"
 echo "==> Build complete: $APP_BUNDLE ($APP_SIZE)"

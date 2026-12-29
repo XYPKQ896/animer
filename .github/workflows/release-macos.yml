@@ -108,9 +108,9 @@ jobs:
             exit 1
           fi
           echo "==> Verifying codesign:"
-          codesign --verify --verbose=2 "$BUNDLED_NODE" || { echo "::error::codesign verify failed on Contents/Resources/bin/node"; exit 1; }
-          codesign --verify --verbose=2 "$APP_BIN" || { echo "::error::codesign verify failed on Contents/MacOS/Animer"; exit 1; }
-          codesign --verify --verbose=2 "$EXTRACTED_APP" || { echo "::error::codesign verify failed on Animer.app"; exit 1; }
+          CS_ERR="$(codesign --verify --verbose=2 "$BUNDLED_NODE" 2>&1)" || { echo "::error::codesign verify bin/node failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
+          CS_ERR="$(codesign --verify --verbose=2 "$APP_BIN" 2>&1)" || { echo "::error::codesign verify Animer failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
+          CS_ERR="$(codesign --verify --verbose=2 "$EXTRACTED_APP" 2>&1)" || { echo "::error::codesign verify Animer.app failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
           if [[ "$(uname -m)" == "arm64" ]]; then
             RUN_NODE="$BUNDLED_NODE"
             "$RUN_NODE" -v
