@@ -274,6 +274,26 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
     }
   }
 
+  // On macOS, regenerate AppIcon.icns if the source update includes assets/icon/Animer-1024.png
+  const newIconPng = path.join(sourceTreeDir, 'assets', 'icon', 'Animer-1024.png');
+  if (process.platform === 'darwin' && fs.existsSync(newIconPng)) {
+    const iconTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-iconset-'));
+    const iconsetDir = path.join(iconTmpRoot, 'AppIcon.iconset');
+    fs.mkdirSync(iconsetDir, { recursive: true });
+    try {
+      for (const sz of [16, 32, 128, 256, 512]) {
+        execFileSync('sips', ['-z', String(sz), String(sz), newIconPng, '--out', path.join(iconsetDir, `icon_${sz}x${sz}.png`)], { stdio: 'ignore' });
+        const sz2 = sz * 2;
+        execFileSync('sips', ['-z', String(sz2), String(sz2), newIconPng, '--out', path.join(iconsetDir, `icon_${sz}x${sz}@2x.png`)], { stdio: 'ignore' });
+      }
+      execFileSync('iconutil', ['-c', 'icns', iconsetDir, '-o', path.join(stagedApp, 'Contents', 'Resources', 'AppIcon.icns')], { stdio: 'ignore' });
+    } catch {
+      // preserve existing AppIcon.icns if sips/iconutil unavailable
+    } finally {
+      fs.rmSync(iconTmpRoot, { recursive: true, force: true });
+    }
+  }
+
   if (process.platform === 'darwin') {
     try {
       execFileSync('xattr', ['-cr', stagedApp], { stdio: 'ignore' });
@@ -577,6 +597,7 @@ swap_app() {
   mv "$TARGET" "$BACKUP"
   if mv "$STAGED" "$TARGET"; then
     xattr -cr "$TARGET" 2>/dev/null || true
+    touch "$TARGET" 2>/dev/null || true
     rm -rf "$BACKUP"
   else
     mv "$BACKUP" "$TARGET" 2>/dev/null || true
@@ -588,8 +609,10 @@ if [ -w "$(dirname "$TARGET")" ] && [ -w "$TARGET" ]; then
   swap_app
 else
   # Request native macOS admin authentication dialog if /Applications requires elevation
-  osascript -e "do shell script \\"rm -rf '$BACKUP' && mv '$TARGET' '$BACKUP' && (mv '$STAGED' '$TARGET' && xattr -cr '$TARGET' && rm -rf '$BACKUP' || (mv '$BACKUP' '$TARGET'; exit 1))\\" with administrator privileges"
+  osascript -e "do shell script \\"rm -rf '$BACKUP' && mv '$TARGET' '$BACKUP' && (mv '$STAGED' '$TARGET' && xattr -cr '$TARGET' && touch '$TARGET' && rm -rf '$BACKUP' || (mv '$BACKUP' '$TARGET'; exit 1))\\" with administrator privileges"
 fi
+
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET" >/dev/null 2>&1 || true
 
 rm -rf "$WORKDIR"
 open -n "$TARGET"
