@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.7.1)"
+        description: "Release version (e.g. 1.7.2)"
         required: false
-        default: "1.7.1"
+        default: "1.7.2"
   push:
     tags:
       - "v*"
@@ -35,17 +35,22 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.7.1' }}"
+            VER="${{ github.event.inputs.version || '1.7.2' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Build standalone Animer.app, app.zip, DMG, PKG, and latest.json
         env:
           ANIMER_VERSION: ${{ steps.meta.outputs.version }}
+          REQUIRE_STANDALONE_NODE: "1"
         run: |
+          SETUP_NODE_BIN="$(command -v node)"
+          echo "==> Using setup-node binary: $SETUP_NODE_BIN ($("$SETUP_NODE_BIN" -v))"
+          echo "==> Dynamic libraries of $SETUP_NODE_BIN:"
+          otool -L "$SETUP_NODE_BIN"
           chmod +x scripts/*.sh "一键安装 Animer.command" Animer.command
-          bash scripts/package-dmg.sh
-          bash scripts/package-pkg.sh
+          bash scripts/package-dmg.sh --node-bin "$SETUP_NODE_BIN"
+          bash scripts/package-pkg.sh --node-bin "$SETUP_NODE_BIN"
           # Build .app.zip optimized for in-app self-update (fast ditto extraction)
           ditto -c -k --sequesterRsrc --keepParent dist/Animer.app "dist/Animer-${ANIMER_VERSION}-arm64.app.zip"
           APPZIP_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" | awk '{print $1}')"
@@ -63,6 +68,61 @@ jobs:
           }
           JSON
           ls -lh dist/
+
+      - name: Smoke-test packaged Animer.app (standalone Node + /api/health)
+        env:
+          ANIMER_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          SMOKE_DIR="$(mktemp -d)"
+          SMOKE_DATA="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR" "$SMOKE_DATA"' EXIT
+          ditto -xk "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" "$SMOKE_DIR"
+          EXTRACTED_APP="$SMOKE_DIR/Animer.app"
+          BUNDLED_NODE="$EXTRACTED_APP/Contents/Resources/bin/node"
+          test -x "$BUNDLED_NODE"
+          echo "==> Checking bundled Node dynamic libraries:"
+          otool -L "$BUNDLED_NODE"
+          BAD_DYLIBS="$(otool -L "$BUNDLED_NODE" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+          if [[ -n "$BAD_DYLIBS" ]]; then
+            echo "ERROR: Bundled Node links non-system dylibs:" >&2
+            echo "$BAD_DYLIBS" >&2
+            exit 1
+          fi
+          "$BUNDLED_NODE" -v
+          ANIMER_PORT=14820 ANIMER_HOST=127.0.0.1 ANIMER_DATA_DIR="$SMOKE_DATA" \
+            "$BUNDLED_NODE" "$EXTRACTED_APP/Contents/Resources/app/src/server.js" &
+          SERVER_PID=$!
+          HEALTH=""
+          for _ in $(seq 1 30); do
+            if HEALTH="$(curl -sf http://127.0.0.1:14820/api/health)"; then
+              break
+            fi
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "ERROR: Bundled backend exited early!" >&2
+              wait "$SERVER_PID" || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          echo "==> Health response: $HEALTH"
+          echo "$HEALTH" | grep -q '"ok":true'
+          echo "$HEALTH" | grep -q "\"version\":\"${ANIMER_VERSION}\""
+          kill -TERM "$SERVER_PID"
+          EXITED=0
+          for _ in $(seq 1 15); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              EXITED=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [[ "$EXITED" -ne 1 ]]; then
+            echo "ERROR: Bundled backend did not exit cleanly after SIGTERM within 3s" >&2
+            kill -KILL "$SERVER_PID" 2>/dev/null || true
+            exit 1
+          fi
+          wait "$SERVER_PID" || true
+          echo "==> Smoke test PASSED"
 
       - name: Upload DMG, PKG, app.zip, and latest.json artifacts
         uses: actions/upload-artifact@v4

@@ -1,4 +1,5 @@
 import Cocoa
+import Darwin
 import WebKit
 
 final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -8,7 +9,18 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var snifferWebView: WKWebView?
     private var snifferRequestId: String?
     private var snifferTimeout: DispatchWorkItem?
-    private let port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
+    private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
+    private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
+    private var portRetryCount: Int = 0
+    private let backendStderrLock = NSLock()
+    private var backendStderrText: String = ""
+    private lazy var localSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 3
+        cfg.timeoutIntervalForResource = 5
+        return URLSession(configuration: cfg)
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -31,9 +43,21 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     func applicationWillTerminate(_ notification: Notification) {
         teardownSniffer()
-        if let proc = serverProcess, proc.isRunning {
+        terminateServerProcess()
+    }
+
+    private func terminateServerProcess() {
+        guard let proc = serverProcess else { return }
+        serverProcess = nil
+        if proc.isRunning {
             proc.terminate()
-            proc.waitUntilExit()
+            let deadline = Date().addingTimeInterval(1.5)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
         }
     }
 
@@ -298,14 +322,14 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     // MARK: - Local Node Backend Management
 
-    private func findNodeBinary() -> String? {
-        var candidates: [String] = []
+    private func findNodeCandidates() -> [String] {
+        var raw: [String] = []
         // 1. Prefer standalone bundled Node inside Animer.app/Contents/Resources/bin/node (zero system deps!)
         if let resPath = Bundle.main.resourcePath {
-            candidates.append((resPath as NSString).appendingPathComponent("bin/node"))
+            raw.append((resPath as NSString).appendingPathComponent("bin/node"))
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        candidates.append(contentsOf: [
+        raw.append(contentsOf: [
             ProcessInfo.processInfo.environment["ANIMER_NODE_BIN"] ?? "",
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
@@ -316,12 +340,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let nvmDir = "\(home)/.nvm/versions/node"
         if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmDir) {
             for v in versions.sorted().reversed() {
-                candidates.append("\(nvmDir)/\(v)/bin/node")
-            }
-        }
-        for path in candidates where !path.isEmpty {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return path
+                raw.append("\(nvmDir)/\(v)/bin/node")
             }
         }
         let probe = Process()
@@ -331,15 +350,63 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         probe.standardOutput = pipe
         probe.standardError = FileHandle.nullDevice
         if (try? probe.run()) != nil {
-            probe.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            probe.waitUntilExit()
             if let found = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !found.isEmpty,
-               FileManager.default.isExecutableFile(atPath: found) {
-                return found
+               !found.isEmpty {
+                raw.append(found)
             }
         }
-        return nil
+
+        var seen = Set<String>()
+        var result: [String] = []
+        for path in raw where !path.isEmpty {
+            if seen.insert(path).inserted && FileManager.default.isExecutableFile(atPath: path) {
+                result.append(path)
+            }
+        }
+        return result
+    }
+
+    private func isNodeBinaryRunnable(_ path: String) -> Bool {
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: path)
+        probe.arguments = ["-v"]
+        let outPipe = Pipe()
+        probe.standardOutput = outPipe
+        probe.standardError = FileHandle.nullDevice
+        guard (try? probe.run()) != nil else {
+            return false
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        probe.waitUntilExit()
+        guard probe.terminationStatus == 0,
+              let ver = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return ver.hasPrefix("v")
+    }
+
+    private func clearBackendStderr() {
+        backendStderrLock.lock()
+        backendStderrText = ""
+        backendStderrLock.unlock()
+    }
+
+    private func appendBackendStderr(_ text: String) {
+        backendStderrLock.lock()
+        backendStderrText.append(text)
+        if backendStderrText.count > 4000 {
+            backendStderrText = String(backendStderrText.suffix(4000))
+        }
+        backendStderrLock.unlock()
+    }
+
+    private func readBackendStderr() -> String {
+        backendStderrLock.lock()
+        let copy = backendStderrText
+        backendStderrLock.unlock()
+        return copy
     }
 
     private func resolveAppDirectory() -> String {
@@ -359,14 +426,27 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let appDir = resolveAppDirectory()
         let serverJs = (appDir as NSString).appendingPathComponent("src/server.js")
 
-        guard let nodeBin = findNodeBinary() else {
-            showInlineError("未检测到 Node.js（需要 Node 20/22+）。\n请使用 Homebrew 安装：brew install node")
-            return
-        }
         guard FileManager.default.fileExists(atPath: serverJs) else {
             showInlineError("未找到 Animer 服务端入口：\(serverJs)")
             return
         }
+
+        let candidates = findNodeCandidates()
+        guard !candidates.isEmpty else {
+            showInlineError("未检测到 Node.js（需要 Node 20/22+）。\n请使用 Homebrew 安装：brew install node")
+            return
+        }
+
+        // Prefer the first Node binary that actually executes `-v` (skips broken bundled/dylib binaries)
+        let nodeBin = candidates.first(where: { isNodeBinaryRunnable($0) }) ?? candidates[0]
+        port = preferredPort
+        portRetryCount = 0
+        launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs)
+    }
+
+    private func launchBackend(nodeBin: String, appDir: String, serverJs: String) {
+        terminateServerProcess()
+        clearBackendStderr()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodeBin)
@@ -382,36 +462,72 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\(env["PATH"] ?? "")"
         proc.environment = env
 
+        let stderrPipe = Pipe()
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+                self?.appendBackendStderr(text)
+            }
+        }
+        proc.standardError = stderrPipe
+        proc.standardOutput = FileHandle.nullDevice
+
         do {
             try proc.run()
             serverProcess = proc
         } catch {
-            showInlineError("启动本地后端服务失败：\(error.localizedDescription)")
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            showInlineError("启动本地后端服务失败：\(error.localizedDescription)\nNode 路径：\(nodeBin)")
             return
         }
 
-        pollHealthAndOpen(attemptsLeft: 40)
+        pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: 50)
     }
 
-    private func pollHealthAndOpen(attemptsLeft: Int) {
-        let healthUrl = URL(string: "http://127.0.0.1:\(port)/api/health")!
-        let task = URLSession.shared.dataTask(with: healthUrl) { [weak self] _, response, _ in
+    private func pollHealthAndOpen(nodeBin: String, appDir: String, serverJs: String, attemptsLeft: Int) {
+        let currentPort = port
+        let healthUrl = URL(string: "http://127.0.0.1:\(currentPort)/api/health")!
+        let task = localSession.dataTask(with: healthUrl) { [weak self] _, response, _ in
             guard let self = self else { return }
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
-                    let appUrl = URL(string: "http://127.0.0.1:\(self.port)/")!
+                    let appUrl = URL(string: "http://127.0.0.1:\(currentPort)/")!
                     let req = URLRequest(url: appUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
                     self.webView.load(req)
                 }
                 return
             }
+            if let proc = self.serverProcess, !proc.isRunning {
+                Thread.sleep(forTimeInterval: 0.08)
+                let errText = self.readBackendStderr().trimmingCharacters(in: .whitespacesAndNewlines)
+                if errText.contains("EADDRINUSE") && self.portRetryCount < 10 {
+                    DispatchQueue.main.async {
+                        self.portRetryCount += 1
+                        self.port += 1
+                        self.launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs)
+                    }
+                    return
+                }
+                let snippet = errText.isEmpty ? "（无详细错误输出）" : String(errText.prefix(500))
+                let exitCode = proc.terminationStatus
+                DispatchQueue.main.async {
+                    self.showInlineError("本地服务启动后提前退出（端口 \(currentPort)，退出码 \(exitCode)）。\nNode 路径：\(nodeBin)\n\(snippet)")
+                }
+                return
+            }
             if attemptsLeft > 0 {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
-                    self.pollHealthAndOpen(attemptsLeft: attemptsLeft - 1)
+                    self.pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: attemptsLeft - 1)
                 }
             } else {
+                let errText = self.readBackendStderr().trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = errText.isEmpty ? "" : "\n\(String(errText.prefix(500)))"
                 DispatchQueue.main.async {
-                    self.showInlineError("等待本地服务响应超时（端口 \(self.port)）。请确认端口未被占用。")
+                    self.showInlineError("等待本地服务响应超时（端口 \(currentPort)）。请确认端口未被占用。\(detail)")
                 }
             }
         }
@@ -419,10 +535,14 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     private func showInlineError(_ message: String) {
-        let escaped = message.replacingOccurrences(of: "\n", with: "<br/>")
+        let escaped = message
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\n", with: "<br/>")
         let html = """
         <!doctype html><html><body style="background:#0e0f12;color:#f2f4f8;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:24px;text-align:center;">
-        <div><h2 style="margin-bottom:10px">Animer 启动遇到问题</h2><p style="color:#a1a8b5;line-height:1.6">\(escaped)</p></div>
+        <div style="max-width:680px"><h2 style="margin-bottom:10px">Animer 启动遇到问题</h2><p style="color:#a1a8b5;line-height:1.6;word-break:break-word">\(escaped)</p></div>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)

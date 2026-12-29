@@ -11,12 +11,18 @@ PKG_VERSION="$(node -p "require('$ROOT_DIR/package.json').version" 2>/dev/null |
 VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
 
 BUNDLE_NODE=0
+REQUIRE_STANDALONE_NODE="${REQUIRE_STANDALONE_NODE:-0}"
 NODE_BIN_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle-node)
       BUNDLE_NODE=1
+      shift
+      ;;
+    --require-standalone-node)
+      BUNDLE_NODE=1
+      REQUIRE_STANDALONE_NODE=1
       shift
       ;;
     --node-bin)
@@ -84,15 +90,34 @@ fi
 
 # Optionally embed standalone Node.js binary inside Animer.app so it runs without external Node
 if [[ "$BUNDLE_NODE" -eq 1 ]]; then
-  export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+  # Append Homebrew paths AFTER existing PATH so setup-node / official standalone Node wins over Homebrew's dynamic binary
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
   SRC_NODE="${NODE_BIN_OVERRIDE:-$(command -v node || true)}"
   if [[ -n "$SRC_NODE" && -x "$SRC_NODE" ]]; then
     REAL_NODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SRC_NODE" 2>/dev/null || echo "$SRC_NODE")"
-    echo "==> Bundling standalone Node runtime ($("$REAL_NODE" -v 2>/dev/null || echo unknown)) into Animer.app ..."
-    mkdir -p "$RES_DIR/bin"
-    cp "$REAL_NODE" "$RES_DIR/bin/node"
-    chmod +x "$RES_DIR/bin/node"
+    NON_SYSTEM_DYLIBS="$(otool -L "$REAL_NODE" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+    if [[ -n "$NON_SYSTEM_DYLIBS" ]]; then
+      if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
+        echo "Error: Refusing to bundle non-standalone Node ($REAL_NODE). Non-system dylibs:" >&2
+        echo "$NON_SYSTEM_DYLIBS" >&2
+        exit 1
+      fi
+      echo "Warning: Skipping bundling dynamically-linked Node ($REAL_NODE); it depends on non-system dylibs:" >&2
+      echo "$NON_SYSTEM_DYLIBS" >&2
+      echo "Warning: Animer.app will fall back to system Node at launch instead of breaking on missing Homebrew libraries." >&2
+    else
+      NODE_VER="$("$REAL_NODE" -v 2>/dev/null || echo unknown)"
+      NODE_SZ="$(du -sh "$REAL_NODE" | awk '{print $1}')"
+      echo "==> Bundling standalone Node runtime ($NODE_VER, $NODE_SZ) from $REAL_NODE into Animer.app ..."
+      mkdir -p "$RES_DIR/bin"
+      cp "$REAL_NODE" "$RES_DIR/bin/node"
+      chmod +x "$RES_DIR/bin/node"
+    fi
   else
+    if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
+      echo "Error: --require-standalone-node requested but no node binary found." >&2
+      exit 1
+    fi
     echo "Warning: --bundle-node requested but no node binary found; Animer.app will look up system Node at launch."
   fi
 fi

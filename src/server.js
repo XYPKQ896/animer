@@ -590,7 +590,16 @@ export async function createAppServer(overrides = {}) {
   }
 
   async function stop() {
-    await new Promise((resolve) => server.close(() => resolve()));
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1500);
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+    });
     store.close();
   }
 
@@ -618,7 +627,10 @@ if (isMain) {
   console.log(`  Storage (${app.store.engine}): ${app.store.dbPath}`);
   console.log(`  Loaded sources: ${app.sourceManager.listSources().length}\n`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     await app.stop();
     process.exit(0);
   };

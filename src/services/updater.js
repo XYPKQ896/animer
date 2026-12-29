@@ -585,7 +585,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 kill -TERM ${nodePid} 2>/dev/null || true
 ${parentPid > 0 ? `kill -TERM ${parentPid} 2>/dev/null || true` : ''}
-sleep 0.4
+sleep 0.5
+kill -KILL ${nodePid} 2>/dev/null || true
+${parentPid > 0 ? `kill -KILL ${parentPid} 2>/dev/null || true` : ''}
+sleep 0.2
 
 TARGET=${shellQuote(targetApp)}
 STAGED=${shellQuote(stagedPath)}
