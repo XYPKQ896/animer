@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 PKG_VERSION="$(node -p "require('$ROOT_DIR/package.json').version" 2>/dev/null || echo 1.3.0)"
 VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
-ARCH="$(uname -m)"
+ARCH="${ANIMER_TARGET_ARCH:-$(uname -m)}"
 PKG_PATH="$DIST_DIR/Animer-${VERSION}-${ARCH}.pkg"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then

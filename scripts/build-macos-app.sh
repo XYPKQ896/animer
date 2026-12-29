@@ -13,6 +13,7 @@ VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
 BUNDLE_NODE=0
 REQUIRE_STANDALONE_NODE="${REQUIRE_STANDALONE_NODE:-0}"
 NODE_BIN_OVERRIDE=""
+ARCH="${ANIMER_TARGET_ARCH:-$(uname -m)}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,6 +29,10 @@ while [[ $# -gt 0 ]]; do
     --node-bin)
       NODE_BIN_OVERRIDE="${2:-}"
       BUNDLE_NODE=1
+      shift 2
+      ;;
+    --arch)
+      ARCH="${2:-}"
       shift 2
       ;;
     *)
@@ -47,7 +52,6 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-ARCH="$(uname -m)"
 TARGET="${ARCH}-apple-macosx13.0"
 echo "==> Building native Animer.app v${VERSION} (${TARGET}) ..."
 
@@ -95,23 +99,36 @@ if [[ "$BUNDLE_NODE" -eq 1 ]]; then
   SRC_NODE="${NODE_BIN_OVERRIDE:-$(command -v node || true)}"
   if [[ -n "$SRC_NODE" && -x "$SRC_NODE" ]]; then
     REAL_NODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SRC_NODE" 2>/dev/null || echo "$SRC_NODE")"
-    NON_SYSTEM_DYLIBS="$(otool -L "$REAL_NODE" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
-    if [[ -n "$NON_SYSTEM_DYLIBS" ]]; then
+    NODE_FILE_INFO="$(file "$REAL_NODE")"
+    if ! echo "$NODE_FILE_INFO" | grep -q "$ARCH"; then
       if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
-        echo "Error: Refusing to bundle non-standalone Node ($REAL_NODE). Non-system dylibs:" >&2
-        echo "$NON_SYSTEM_DYLIBS" >&2
+        echo "Error: Node binary ($REAL_NODE) architecture mismatch for target $ARCH: $NODE_FILE_INFO" >&2
         exit 1
       fi
-      echo "Warning: Skipping bundling dynamically-linked Node ($REAL_NODE); it depends on non-system dylibs:" >&2
-      echo "$NON_SYSTEM_DYLIBS" >&2
-      echo "Warning: Animer.app will fall back to system Node at launch instead of breaking on missing Homebrew libraries." >&2
+      echo "Warning: Skipping bundling Node ($REAL_NODE); architecture does not match $ARCH: $NODE_FILE_INFO" >&2
     else
-      NODE_VER="$("$REAL_NODE" -v 2>/dev/null || echo unknown)"
-      NODE_SZ="$(du -sh "$REAL_NODE" | awk '{print $1}')"
-      echo "==> Bundling standalone Node runtime ($NODE_VER, $NODE_SZ) from $REAL_NODE into Animer.app ..."
-      mkdir -p "$RES_DIR/bin"
-      cp "$REAL_NODE" "$RES_DIR/bin/node"
-      chmod +x "$RES_DIR/bin/node"
+      NON_SYSTEM_DYLIBS="$(otool -L "$REAL_NODE" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+      if [[ -n "$NON_SYSTEM_DYLIBS" ]]; then
+        if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
+          echo "Error: Refusing to bundle non-standalone Node ($REAL_NODE). Non-system dylibs:" >&2
+          echo "$NON_SYSTEM_DYLIBS" >&2
+          exit 1
+        fi
+        echo "Warning: Skipping bundling dynamically-linked Node ($REAL_NODE); it depends on non-system dylibs:" >&2
+        echo "$NON_SYSTEM_DYLIBS" >&2
+        echo "Warning: Animer.app will fall back to system Node at launch instead of breaking on missing Homebrew libraries." >&2
+      else
+        if [[ "$(uname -m)" == "$ARCH" ]]; then
+          NODE_VER="$("$REAL_NODE" -v 2>/dev/null || echo unknown)"
+        else
+          NODE_VER="${NODE_VERSION_LABEL:-$ARCH}"
+        fi
+        NODE_SZ="$(du -sh "$REAL_NODE" | awk '{print $1}')"
+        echo "==> Bundling standalone Node runtime ($NODE_VER, $NODE_SZ, $ARCH) from $REAL_NODE into Animer.app ..."
+        mkdir -p "$RES_DIR/bin"
+        cp "$REAL_NODE" "$RES_DIR/bin/node"
+        chmod +x "$RES_DIR/bin/node"
+      fi
     fi
   else
     if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
