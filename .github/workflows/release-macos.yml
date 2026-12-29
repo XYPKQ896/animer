@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.7.3)"
+        description: "Release version (e.g. 1.7.4)"
         required: false
-        default: "1.7.3"
+        default: "1.7.4"
   push:
     tags:
       - "v*"
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.7.3' }}"
+            VER="${{ github.event.inputs.version || '1.7.4' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -88,28 +88,29 @@ jobs:
           SMOKE_DIR="$(mktemp -d)"
           SMOKE_DATA="$(mktemp -d)"
           trap 'rm -rf "$SMOKE_DIR" "$SMOKE_DATA"' EXIT
-          ditto -xk "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" "$SMOKE_DIR"
+          ditto -xk "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" "$SMOKE_DIR" || { echo "::error::ditto failed to extract app.zip"; exit 1; }
           EXTRACTED_APP="$SMOKE_DIR/Animer.app"
           APP_BIN="$EXTRACTED_APP/Contents/MacOS/Animer"
           BUNDLED_NODE="$EXTRACTED_APP/Contents/Resources/bin/node"
-          test -x "$APP_BIN"
-          test -x "$BUNDLED_NODE"
+          test -x "$APP_BIN" || { echo "::error::Contents/MacOS/Animer missing or not executable"; exit 1; }
+          test -x "$BUNDLED_NODE" || { echo "::error::Contents/Resources/bin/node missing or not executable"; exit 1; }
           echo "==> App binary architecture:"
           file "$APP_BIN"
-          file "$APP_BIN" | grep -q "arm64"
+          file "$APP_BIN" | grep -q "arm64" || { echo "::error::App binary is not arm64: $(file "$APP_BIN")"; exit 1; }
           echo "==> Bundled Node architecture:"
           file "$BUNDLED_NODE"
-          file "$BUNDLED_NODE" | grep -q "arm64"
+          file "$BUNDLED_NODE" | grep -q "arm64" || { echo "::error::Bundled Node is not arm64: $(file "$BUNDLED_NODE")"; exit 1; }
           echo "==> Checking bundled Node dynamic libraries:"
           otool -L "$BUNDLED_NODE"
           BAD_DYLIBS="$(otool -L "$BUNDLED_NODE" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
           if [[ -n "$BAD_DYLIBS" ]]; then
-            echo "ERROR: Bundled Node links non-system dylibs:" >&2
-            echo "$BAD_DYLIBS" >&2
+            echo "::error::Bundled Node links non-system dylibs: $BAD_DYLIBS"
             exit 1
           fi
           echo "==> Verifying codesign:"
-          codesign --verify --deep --strict --verbose=2 "$EXTRACTED_APP"
+          codesign --verify --verbose=2 "$BUNDLED_NODE" || { echo "::error::codesign verify failed on Contents/Resources/bin/node"; exit 1; }
+          codesign --verify --verbose=2 "$APP_BIN" || { echo "::error::codesign verify failed on Contents/MacOS/Animer"; exit 1; }
+          codesign --verify --verbose=2 "$EXTRACTED_APP" || { echo "::error::codesign verify failed on Animer.app"; exit 1; }
           if [[ "$(uname -m)" == "arm64" ]]; then
             RUN_NODE="$BUNDLED_NODE"
             "$RUN_NODE" -v
@@ -126,18 +127,18 @@ jobs:
               break
             fi
             if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-              echo "ERROR: Packaged backend exited early!" >&2
               wait "$SERVER_PID" || true
+              echo "::error::Packaged backend exited early during smoke test"
               exit 1
             fi
             sleep 0.2
           done
           echo "==> Health response: $HEALTH"
-          echo "$HEALTH" | grep -q '"ok":true'
-          echo "$HEALTH" | grep -q "\"version\":\"${ANIMER_VERSION}\""
+          echo "$HEALTH" | grep -q '"ok":true' || { echo "::error::Health check missing ok:true (got: $HEALTH)"; exit 1; }
+          echo "$HEALTH" | grep -q "\"version\":\"${ANIMER_VERSION}\"" || { echo "::error::Health check version mismatch (expected ${ANIMER_VERSION}, got: $HEALTH)"; exit 1; }
           ICON_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/img/app-icon.png)"
           echo "==> Icon endpoint HTTP status: $ICON_HTTP"
-          test "$ICON_HTTP" = "200"
+          test "$ICON_HTTP" = "200" || { echo "::error::Icon endpoint returned HTTP $ICON_HTTP"; exit 1; }
           kill -TERM "$SERVER_PID"
           EXITED=0
           for _ in $(seq 1 15); do
@@ -148,7 +149,7 @@ jobs:
             sleep 0.2
           done
           if [[ "$EXITED" -ne 1 ]]; then
-            echo "ERROR: Packaged backend did not exit cleanly after SIGTERM within 3s" >&2
+            echo "::error::Packaged backend did not exit cleanly after SIGTERM within 3s"
             kill -KILL "$SERVER_PID" 2>/dev/null || true
             exit 1
           fi

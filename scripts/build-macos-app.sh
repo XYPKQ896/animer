@@ -180,7 +180,10 @@ PLIST
 
 # Strip quarantine / resource fork detritus before ad-hoc signing for Apple Silicon
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [[ -x "$RES_DIR/bin/node" ]]; then
+  codesign --force --sign - "$RES_DIR/bin/node"
+fi
+codesign --force --sign - "$APP_BUNDLE"
 
 APP_SIZE="$(du -sh "$APP_BUNDLE" | awk '{print $1}')"
 echo "==> Build complete: $APP_BUNDLE ($APP_SIZE)"
