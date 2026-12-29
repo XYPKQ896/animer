@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.7.4)"
+        description: "Release version (e.g. 1.7.5)"
         required: false
-        default: "1.7.4"
+        default: "1.7.5"
   push:
     tags:
       - "v*"
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.7.4' }}"
+            VER="${{ github.event.inputs.version || '1.7.5' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -87,7 +87,8 @@ jobs:
         run: |
           SMOKE_DIR="$(mktemp -d)"
           SMOKE_DATA="$(mktemp -d)"
-          trap 'rm -rf "$SMOKE_DIR" "$SMOKE_DATA"' EXIT
+          SERVER_LOG="$(mktemp)"
+          trap 'rm -rf "$SMOKE_DIR" "$SMOKE_DATA" "$SERVER_LOG"' EXIT
           ditto -xk "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" "$SMOKE_DIR" || { echo "::error::ditto failed to extract app.zip"; exit 1; }
           EXTRACTED_APP="$SMOKE_DIR/Animer.app"
           APP_BIN="$EXTRACTED_APP/Contents/MacOS/Animer"
@@ -119,7 +120,7 @@ jobs:
             echo "==> Cross-compile host ($(uname -m)): smoke-testing packaged server.js via host Node ($("$RUN_NODE" -v))"
           fi
           ANIMER_PORT=14820 ANIMER_HOST=127.0.0.1 ANIMER_DATA_DIR="$SMOKE_DATA" \
-            "$RUN_NODE" "$EXTRACTED_APP/Contents/Resources/app/src/server.js" &
+            "$RUN_NODE" "$EXTRACTED_APP/Contents/Resources/app/src/server.js" > "$SERVER_LOG" 2>&1 &
           SERVER_PID=$!
           HEALTH=""
           for _ in $(seq 1 30); do
@@ -128,7 +129,9 @@ jobs:
             fi
             if ! kill -0 "$SERVER_PID" 2>/dev/null; then
               wait "$SERVER_PID" || true
-              echo "::error::Packaged backend exited early during smoke test"
+              LOG_SNIP="$(tr '\n' ' ' < "$SERVER_LOG" | head -c 400)"
+              cat "$SERVER_LOG" >&2 || true
+              echo "::error::Packaged backend exited early during smoke test: ${LOG_SNIP}"
               exit 1
             fi
             sleep 0.2
