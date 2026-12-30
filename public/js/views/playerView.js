@@ -28,13 +28,26 @@ export async function renderPlayerView(container, app, params = {}) {
     </div>
   `;
 
+  // Fire settings, external players, and history immediately in parallel with session hydration
+  const bootstrapMetaPromise = Promise.all([
+    api.getSettings(),
+    api.getExternalPlayers().catch(() => ({ players: { iina: { installed: false }, mpv: { installed: false } } })),
+    api.getAnimeHistory(animeId).catch(() => ({ items: [] })),
+  ]);
+
   // Resolve full context (either carried from DetailView or hydrated cleanly on resume/deep-link)
   let session = app.state.activePlaySession;
   if (!session || String(session.anime?.id) !== animeId) {
     try {
-      const anime = await api.getSubject(animeId);
+      const preview = api.getSubjectPreview(animeId);
+      const previewTitle = preview?.titleCn || preview?.title || '';
+      const [anime, preSrcRes] = await Promise.all([
+        api.getSubject(animeId),
+        previewTitle ? api.searchSources(previewTitle).catch(() => null) : Promise.resolve(null),
+      ]);
       const displayTitle = anime.titleCn || anime.title || `番剧 #${animeId}`;
-      const srcRes = await api.searchSources(displayTitle);
+      const srcRes =
+        preSrcRes && displayTitle === previewTitle ? preSrcRes : await api.searchSources(displayTitle);
       const matches = srcRes.results || [];
 
       let chosenSrc =
@@ -85,11 +98,7 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
-  const [{ settings }, extPlayersInfo, animeHistoryRes] = await Promise.all([
-    api.getSettings(),
-    api.getExternalPlayers().catch(() => ({ players: { iina: { installed: false }, mpv: { installed: false } } })),
-    api.getAnimeHistory(animeId).catch(() => ({ items: [] })),
-  ]);
+  const [{ settings }, extPlayersInfo, animeHistoryRes] = await bootstrapMetaPromise;
 
   const progressMap = new Map();
   for (const h of animeHistoryRes.items || []) {

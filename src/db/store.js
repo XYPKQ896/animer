@@ -464,18 +464,31 @@ class SqliteBackend {
   }
 
   // ---- API Cache ----
-  getCache(cacheKey) {
-    const row = this.db.prepare('SELECT payload, expires_at FROM api_cache WHERE cache_key = ?').get(String(cacheKey));
+  getCacheEntry(cacheKey, { allowExpired = false } = {}) {
+    const row = this.db
+      .prepare('SELECT payload, expires_at, updated_at FROM api_cache WHERE cache_key = ?')
+      .get(String(cacheKey));
     if (!row) return null;
-    if (row.expires_at < Date.now()) {
+    const expired = row.expires_at < Date.now();
+    if (expired && !allowExpired) {
       this.db.prepare('DELETE FROM api_cache WHERE cache_key = ?').run(String(cacheKey));
       return null;
     }
     try {
-      return JSON.parse(row.payload);
+      return {
+        payload: JSON.parse(row.payload),
+        expired,
+        expiresAt: row.expires_at,
+        updatedAt: row.updated_at,
+      };
     } catch {
       return null;
     }
+  }
+
+  getCache(cacheKey) {
+    const entry = this.getCacheEntry(cacheKey, { allowExpired: false });
+    return entry ? entry.payload : null;
   }
 
   setCache(cacheKey, payload, ttlMs) {
@@ -813,14 +826,25 @@ class JsonFallbackBackend {
     }
   }
 
-  getCache(cacheKey) {
+  getCacheEntry(cacheKey, { allowExpired = false } = {}) {
     const entry = this.state.api_cache[cacheKey];
     if (!entry) return null;
-    if (entry.expires_at < Date.now()) {
+    const expired = entry.expires_at < Date.now();
+    if (expired && !allowExpired) {
       delete this.state.api_cache[cacheKey];
       return null;
     }
-    return entry.payload;
+    return {
+      payload: entry.payload,
+      expired,
+      expiresAt: entry.expires_at,
+      updatedAt: entry.updated_at || 0,
+    };
+  }
+
+  getCache(cacheKey) {
+    const entry = this.getCacheEntry(cacheKey, { allowExpired: false });
+    return entry ? entry.payload : null;
   }
 
   setCache(cacheKey, payload, ttlMs) {

@@ -34,6 +34,16 @@ export async function renderSearchView(container, app, params = {}) {
     </div>
   `;
 
+  const navToken = app.navSeq;
+  const isCurrent = () => (typeof app.isNavCurrent === 'function' ? app.isNavCurrent(navToken) : true);
+  let prefetchTimer = null;
+
+  function schedulePrefetch(animeId) {
+    clearTimeout(prefetchTimer);
+    if (!animeId) return;
+    prefetchTimer = setTimeout(() => api.prefetchSubject(animeId), 120);
+  }
+
   const input = container.querySelector('#search-page-input');
   const resultsSlot = container.querySelector('#search-results-slot');
   const bannerSlot = container.querySelector('#search-banner-slot');
@@ -64,9 +74,13 @@ export async function renderSearchView(container, app, params = {}) {
       return;
     }
 
-    resultsSlot.innerHTML = `<div class="skeleton-grid">${Array.from({ length: 6 }).map(() => '<div class="skeleton-card"></div>').join('')}</div>`;
+    const warmKey = `bgmSearch:${sort}:24:${q.toLowerCase()}`;
+    if (!api.peek(warmKey)) {
+      resultsSlot.innerHTML = `<div class="skeleton-grid">${Array.from({ length: 6 }).map(() => '<div class="skeleton-card"></div>').join('')}</div>`;
+    }
     try {
       const res = await api.searchBangumi(q, sort, 24);
+      if (!isCurrent()) return;
       bannerSlot.innerHTML = res.offline
         ? `<div class="banner">当前处于离线示例模式，仅检索内置番剧数据。联网后自动搜索完整 Bangumi 库。</div>`
         : '';
@@ -81,6 +95,7 @@ export async function renderSearchView(container, app, params = {}) {
         return;
       }
 
+      api.rememberSubjectPreviews(res.items);
       resultsSlot.innerHTML = `
         <div class="section-header">
           <span style="font-size:13px;color:var(--text-secondary)">找到 ${res.total || res.items.length} 条结果（展示前 ${res.items.length} 部）</span>
@@ -89,11 +104,15 @@ export async function renderSearchView(container, app, params = {}) {
       `;
 
       resultsSlot.querySelectorAll('.anime-card').forEach((card) => {
-        card.addEventListener('click', () => app.navigate('detail', { id: card.getAttribute('data-anime-id') }));
+        const id = card.getAttribute('data-anime-id');
+        card.addEventListener('click', () => app.navigate('detail', { id }));
+        card.addEventListener('pointerenter', () => schedulePrefetch(id));
+        card.addEventListener('focusin', () => schedulePrefetch(id));
       });
       applyStagger(resultsSlot, '.anime-card', { stepMs: 26, maxItems: 12 });
       enhanceImageFade(resultsSlot, '.anime-poster');
     } catch (err) {
+      if (!isCurrent()) return;
       resultsSlot.innerHTML = `<div class="empty-state"><div class="empty-state-title">搜索失败</div><div>${escapeHtml(err.message)}</div></div>`;
     }
   }

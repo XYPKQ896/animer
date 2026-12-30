@@ -93,11 +93,12 @@ export function openQuickSearchModal(navigate) {
               resultsEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-tertiary);font-size:13px">未找到与「${escapeHtml(trimmed)}」匹配的番剧</div>`;
               return;
             }
+            api.rememberSubjectPreviews(res.items);
             resultsEl.innerHTML = res.items
               .map(
                 (item) => `
                 <div class="spotlight-item" data-anime-id="${escapeHtml(item.id)}">
-                  <img class="spotlight-poster" src="${escapeHtml(item.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                  <img class="spotlight-poster" src="${escapeHtml(item.cover || '/demo-upstream/posters/frieren.svg')}" alt="" decoding="async" />
                   <div style="min-width:0;flex:1">
                     <div style="font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(item.titleCn || item.title)}</div>
                     <div style="font-size:12px;color:var(--text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(item.title)} ${item.airDate ? '· ' + escapeHtml(item.airDate) : ''}</div>

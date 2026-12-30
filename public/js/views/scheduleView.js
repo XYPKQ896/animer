@@ -34,7 +34,7 @@ export function renderAnimeCard(item) {
   return `
     <article class="anime-card" data-anime-id="${escapeHtml(item.id)}" tabindex="0" role="button">
       <div class="anime-poster-wrap">
-        <img class="anime-poster" src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" />
+        <img class="anime-poster" src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
         <span class="poster-hover-play" aria-hidden="true">${icon('play')}</span>
         ${scoreHtml}
         ${epBadge}
@@ -46,8 +46,11 @@ export function renderAnimeCard(item) {
 }
 
 export async function renderScheduleView(container, app) {
+  const navToken = app.navSeq;
+  const isCurrent = () => (typeof app.isNavCurrent === 'function' ? app.isNavCurrent(navToken) : true);
   const todayId = getTodayWeekdayId();
   let selectedDay = app.state.selectedWeekday || todayId;
+  const warmCalendar = api.peek('calendar');
 
   container.innerHTML = `
     <div class="page-container">
@@ -81,23 +84,32 @@ export async function renderScheduleView(container, app) {
           <span style="font-size:12.5px;color:var(--text-tertiary)" id="schedule-count-label"></span>
         </div>
         <div id="schedule-grid-slot">
-          <div class="skeleton-grid">${Array.from({ length: 8 }).map(() => '<div class="skeleton-card"></div>').join('')}</div>
+          ${warmCalendar ? '' : `<div class="skeleton-grid">${Array.from({ length: 8 }).map(() => '<div class="skeleton-card"></div>').join('')}</div>`}
         </div>
       </section>
     </div>
   `;
 
-  let calendarData = null;
+  let calendarData = warmCalendar || null;
+  let prefetchTimer = null;
+
+  function schedulePrefetch(animeId) {
+    clearTimeout(prefetchTimer);
+    if (!animeId) return;
+    prefetchTimer = setTimeout(() => api.prefetchSubject(animeId), 120);
+  }
 
   async function loadContinueWatching() {
     const slot = container.querySelector('#continue-watching-slot');
     if (!slot) return;
     try {
       const { items } = await api.listHistory(4, true);
+      if (!isCurrent()) return;
       if (!items || items.length === 0) {
         slot.innerHTML = '';
         return;
       }
+      api.rememberSubjectPreviews(items);
       slot.innerHTML = `
         <section class="section-block">
           <div class="section-header">
@@ -112,7 +124,7 @@ export async function renderScheduleView(container, app) {
                 return `
                   <div class="continue-card" data-resume-anime="${escapeHtml(h.anime_id)}" data-resume-ep="${h.episode_number}" data-resume-source="${escapeHtml(h.source_id || '')}" data-resume-route="${escapeHtml(h.route_name || '')}">
                     <div class="continue-thumb-wrap">
-                      <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                      <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" decoding="async" />
                       <span class="continue-play-overlay" aria-hidden="true">${icon('play')}</span>
                     </div>
                     <div class="continue-meta">
@@ -176,15 +188,17 @@ export async function renderScheduleView(container, app) {
     }
 
     // Feature top-rated anime of the selected day in the cinema Spotlight Hero
+    api.rememberSubjectPreviews(items);
     if (spotlightSlot) {
       const featured = [...items].sort((a, b) => Number(b.score || 0) - Number(a.score || 0))[0];
       const fTitle = featured.titleCn || featured.title || '未命名番剧';
       const fOrig = featured.title && featured.title !== fTitle ? featured.title : '';
-      const fCover = featured.cover || '/demo-upstream/posters/frieren.svg';
+      const fBackdrop = featured.cover || '/demo-upstream/posters/frieren.svg';
+      const fCover = featured.coverLarge || featured.cover || '/demo-upstream/posters/frieren.svg';
       const eyebrowText = selectedDay === todayId ? `今日精选 · ${wd?.full || ''}放送` : `${wd?.full || ''}精选`;
       spotlightSlot.innerHTML = `
-        <section class="schedule-spotlight" aria-label="精选番剧">
-          <div class="spotlight-bg" style="background-image:url('${escapeHtml(fCover)}')"></div>
+        <section class="schedule-spotlight" aria-label="精选番剧" data-spotlight-id="${escapeHtml(featured.id)}">
+          <div class="spotlight-bg" style="background-image:url('${escapeHtml(fBackdrop)}')"></div>
           <div class="spotlight-scrim"></div>
           <div class="spotlight-content">
             <div style="min-width:0">
@@ -201,7 +215,7 @@ export async function renderScheduleView(container, app) {
                 <button class="btn btn-glass" id="spotlight-detail-btn">查看详情</button>
               </div>
             </div>
-            <img class="hero-spotlight-poster" id="spotlight-poster-btn" src="${escapeHtml(fCover)}" alt="${escapeHtml(fTitle)}" />
+            <img class="hero-spotlight-poster" id="spotlight-poster-btn" src="${escapeHtml(fCover)}" alt="${escapeHtml(fTitle)}" fetchpriority="high" decoding="async" />
           </div>
         </section>
       `;
@@ -211,13 +225,17 @@ export async function renderScheduleView(container, app) {
       const openFeaturedDetail = () => app.navigate('detail', { id: featured.id });
       spotlightSlot.querySelector('#spotlight-detail-btn')?.addEventListener('click', openFeaturedDetail);
       spotlightSlot.querySelector('#spotlight-poster-btn')?.addEventListener('click', openFeaturedDetail);
+      spotlightSlot.querySelector('.schedule-spotlight')?.addEventListener('pointerenter', () => schedulePrefetch(featured.id));
       enhanceImageFade(spotlightSlot, '.hero-spotlight-poster');
     }
 
     gridSlot.innerHTML = `<div class="anime-grid">${items.map(renderAnimeCard).join('')}</div>`;
     gridSlot.querySelectorAll('.anime-card').forEach((card) => {
-      const open = () => app.navigate('detail', { id: card.getAttribute('data-anime-id') });
+      const id = card.getAttribute('data-anime-id');
+      const open = () => app.navigate('detail', { id });
       card.addEventListener('click', open);
+      card.addEventListener('pointerenter', () => schedulePrefetch(id));
+      card.addEventListener('focusin', () => schedulePrefetch(id));
       card.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -233,6 +251,7 @@ export async function renderScheduleView(container, app) {
     const bannerSlot = container.querySelector('#schedule-banner-slot');
     try {
       calendarData = await api.getCalendar(forceRefresh);
+      if (!isCurrent()) return;
       if (calendarData.offline) {
         bannerSlot.innerHTML = `
           <div class="banner">
@@ -246,6 +265,7 @@ export async function renderScheduleView(container, app) {
       }
       renderSelectedDay();
     } catch (err) {
+      if (!isCurrent()) return;
       bannerSlot.innerHTML = `<div class="banner">放送表加载失败：${escapeHtml(err.message)}</div>`;
     }
   }
@@ -276,5 +296,10 @@ export async function renderScheduleView(container, app) {
     }
   });
 
-  await Promise.all([loadContinueWatching(), loadCalendar(false)]);
+  if (warmCalendar) {
+    renderSelectedDay();
+    await loadContinueWatching();
+  } else {
+    await Promise.all([loadContinueWatching(), loadCalendar(false)]);
+  }
 }

@@ -1,6 +1,13 @@
 /**
  * Frontend REST API client for the local Animer backend.
+ * Includes in-memory TTL caching, in-flight request deduplication,
+ * lightweight subject preview storage, and hover-intent prefetching.
  */
+const responseCache = new Map(); // key -> { data, expiresAt }
+const inflightRequests = new Map(); // key -> Promise
+const subjectPreviews = new Map(); // animeId -> lightweight card metadata
+const MAX_PREVIEW_ITEMS = 300;
+
 async function request(url, options = {}) {
   const resp = await fetch(url, {
     headers: {
@@ -16,53 +23,191 @@ async function request(url, options = {}) {
   return data;
 }
 
+function peekCache(key) {
+  const entry = responseCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt < Date.now()) {
+    responseCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+function invalidateCache(prefix = '') {
+  if (!prefix) {
+    responseCache.clear();
+    return;
+  }
+  for (const key of responseCache.keys()) {
+    if (key.startsWith(prefix)) {
+      responseCache.delete(key);
+    }
+  }
+}
+
+function cachedRequest(key, url, ttlMs, { force = false } = {}) {
+  if (!force) {
+    const hit = peekCache(key);
+    if (hit !== null) return Promise.resolve(hit);
+    if (inflightRequests.has(key)) return inflightRequests.get(key);
+  }
+
+  const promise = request(url)
+    .then((data) => {
+      // Avoid caching offline fallback responses for long so recovery is immediate
+      const effectiveTtl = data?.offline ? Math.min(ttlMs, 15 * 1000) : ttlMs;
+      responseCache.set(key, { data, expiresAt: Date.now() + effectiveTtl });
+      return data;
+    })
+    .finally(() => {
+      if (inflightRequests.get(key) === promise) {
+        inflightRequests.delete(key);
+      }
+    });
+
+  inflightRequests.set(key, promise);
+  return promise;
+}
+
+function rememberSubjectPreview(item) {
+  if (!item) return;
+  const id = String(item.id ?? item.anime_id ?? '').trim();
+  if (!id) return;
+  const prev = subjectPreviews.get(id) || {};
+  const merged = {
+    id,
+    title: item.title || prev.title || '',
+    titleCn: item.titleCn || item.title_cn || prev.titleCn || item.title || prev.title || '',
+    cover: item.cover || prev.cover || '',
+    coverLarge: item.coverLarge || prev.coverLarge || item.cover || prev.cover || '',
+    score: Number(item.score ?? prev.score ?? 0),
+    rank: item.rank ?? prev.rank ?? null,
+    airDate: item.airDate || item.air_date || prev.airDate || '',
+    totalEpisodes: Number(item.totalEpisodes ?? item.total_eps ?? prev.totalEpisodes ?? 0),
+    summary: item.summary || prev.summary || '',
+    platform: item.platform || prev.platform || 'TV',
+    tags: Array.isArray(item.tags) && item.tags.length ? item.tags : prev.tags || [],
+  };
+  subjectPreviews.delete(id);
+  subjectPreviews.set(id, merged);
+  while (subjectPreviews.size > MAX_PREVIEW_ITEMS) {
+    subjectPreviews.delete(subjectPreviews.keys().next().value);
+  }
+}
+
+function rememberSubjectPreviews(items = []) {
+  if (!Array.isArray(items)) return;
+  for (const item of items) rememberSubjectPreview(item);
+}
+
+function getSubjectPreview(id) {
+  return subjectPreviews.get(String(id || '').trim()) || null;
+}
+
+function invalidateAfter(promise, prefixes = []) {
+  return promise.then((res) => {
+    for (const p of prefixes) invalidateCache(p);
+    return res;
+  });
+}
+
 export const api = {
+  peek: peekCache,
+  invalidate: invalidateCache,
+  rememberSubjectPreview,
+  rememberSubjectPreviews,
+  getSubjectPreview,
+  prefetchSubject(id) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return;
+    const key = `subject:${cleanId}`;
+    if (peekCache(key) || inflightRequests.has(key)) return;
+    api.getSubject(cleanId).catch(() => {});
+  },
+
   health: () => request('/api/health'),
 
   // Bangumi Metadata
-  getCalendar: (refresh = false) => request(`/api/bangumi/calendar${refresh ? '?refresh=1' : ''}`),
-  searchBangumi: (q, sort = 'match', limit = 24) =>
-    request(`/api/bangumi/search?q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}&limit=${limit}`),
-  getSubject: (id) => request(`/api/bangumi/subject/${encodeURIComponent(id)}`),
+  getCalendar: (refresh = false) =>
+    cachedRequest('calendar', `/api/bangumi/calendar${refresh ? '?refresh=1' : ''}`, 5 * 60 * 1000, { force: refresh }),
+  searchBangumi: (q, sort = 'match', limit = 24) => {
+    const cleanQ = String(q || '').trim();
+    return cachedRequest(
+      `bgmSearch:${sort}:${limit}:${cleanQ.toLowerCase()}`,
+      `/api/bangumi/search?q=${encodeURIComponent(cleanQ)}&sort=${encodeURIComponent(sort)}&limit=${limit}`,
+      5 * 60 * 1000
+    );
+  },
+  getSubject: (id) => {
+    const cleanId = String(id || '').trim();
+    return cachedRequest(`subject:${cleanId}`, `/api/bangumi/subject/${encodeURIComponent(cleanId)}`, 10 * 60 * 1000);
+  },
   testBangumi: () => request('/api/bangumi/test', { method: 'POST' }),
 
   // Plugin Sources
-  listSources: () => request('/api/sources'),
-  reloadSources: () => request('/api/sources/reload', { method: 'POST' }),
-  checkAllSourcesHealth: () => request('/api/sources/health', { method: 'POST' }),
-  checkSourceHealth: (id) => request(`/api/sources/${encodeURIComponent(id)}/health`, { method: 'POST' }),
+  listSources: () => cachedRequest('sources:list', '/api/sources', 60 * 1000),
+  reloadSources: () =>
+    invalidateAfter(request('/api/sources/reload', { method: 'POST' }), ['sources:', 'sourceSearch:', 'sourceDetail:']),
+  checkAllSourcesHealth: () =>
+    invalidateAfter(request('/api/sources/health', { method: 'POST' }), ['sources:']),
+  checkSourceHealth: (id) =>
+    invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}/health`, { method: 'POST' }), ['sources:']),
   updateSource: (id, patch) =>
-    request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+    invalidateAfter(
+      request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+      ['sources:', 'sourceSearch:', 'sourceDetail:']
+    ),
   getSourceCode: (id) => request(`/api/sources/${encodeURIComponent(id)}/code`),
   saveCustomSource: (fileName, content) =>
-    request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
+    invalidateAfter(
+      request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
+      ['sources:', 'sourceSearch:', 'sourceDetail:']
+    ),
   previewRuleImport: ({ rawText = '', subscriptionUrl = '' }) =>
     request('/api/sources/import/preview', {
       method: 'POST',
       body: JSON.stringify({ rawText, subscriptionUrl }),
     }),
   commitRuleImport: (items, disableBuiltinDemo = true) =>
-    request('/api/sources/import/commit', {
-      method: 'POST',
-      body: JSON.stringify({ items, disableBuiltinDemo }),
-    }),
+    invalidateAfter(
+      request('/api/sources/import/commit', {
+        method: 'POST',
+        body: JSON.stringify({ items, disableBuiltinDemo }),
+      }),
+      ['sources:', 'sourceSearch:', 'sourceDetail:']
+    ),
   registerProxyStream: ({ url, headers = {}, type = 'auto' }) =>
     request('/api/proxy/register', {
       method: 'POST',
       body: JSON.stringify({ url, headers, type }),
     }),
-  deleteSource: (id) => request(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSource: (id) =>
+    invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }), [
+      'sources:',
+      'sourceSearch:',
+      'sourceDetail:',
+    ]),
   openSourcesDir: (scope = 'user') =>
     request('/api/sources/open-dir', { method: 'POST', body: JSON.stringify({ scope }) }),
   searchSources: (q, ids = null) => {
-    const qs = new URLSearchParams({ q });
+    const cleanQ = String(q || '').trim();
+    const qs = new URLSearchParams({ q: cleanQ });
     if (ids && ids.length) qs.set('ids', ids.join(','));
-    return request(`/api/sources/search?${qs.toString()}`);
+    const idsKey = ids && ids.length ? ids.join(',') : 'all';
+    return cachedRequest(
+      `sourceSearch:${idsKey}:${cleanQ.toLowerCase()}`,
+      `/api/sources/search?${qs.toString()}`,
+      2 * 60 * 1000
+    );
   },
   searchSingleSource: (sourceId, q) =>
     request(`/api/sources/${encodeURIComponent(sourceId)}/search?q=${encodeURIComponent(q)}`),
   getSourceDetail: (sourceId, itemId) =>
-    request(`/api/sources/${encodeURIComponent(sourceId)}/detail?id=${encodeURIComponent(itemId)}`),
+    cachedRequest(
+      `sourceDetail:${sourceId}:${itemId}`,
+      `/api/sources/${encodeURIComponent(sourceId)}/detail?id=${encodeURIComponent(itemId)}`,
+      5 * 60 * 1000
+    ),
   resolveStream: (sourceId, episodeUrl) =>
     request(`/api/sources/${encodeURIComponent(sourceId)}/resolve`, {
       method: 'POST',
@@ -110,21 +255,31 @@ export const api = {
   testDanmaku: () => request('/api/danmaku/test', { method: 'POST' }),
 
   // External Players (IINA / mpv)
-  getExternalPlayers: () => request('/api/external-players'),
+  getExternalPlayers: () => cachedRequest('extPlayers', '/api/external-players', 5 * 60 * 1000),
   launchExternalPlayer: (payload) =>
     request('/api/external-players/launch', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Favorites
-  listFavorites: (status = 'all') => request(`/api/favorites?status=${encodeURIComponent(status)}`),
-  upsertFavorite: (item) => request('/api/favorites', { method: 'POST', body: JSON.stringify(item) }),
-  deleteFavorite: (animeId) => request(`/api/favorites/${encodeURIComponent(animeId)}`, { method: 'DELETE' }),
+  listFavorites: (status = 'all') =>
+    cachedRequest(`favorites:${status}`, `/api/favorites?status=${encodeURIComponent(status)}`, 60 * 1000),
+  upsertFavorite: (item) =>
+    invalidateAfter(request('/api/favorites', { method: 'POST', body: JSON.stringify(item) }), ['favorites:']),
+  deleteFavorite: (animeId) =>
+    invalidateAfter(request(`/api/favorites/${encodeURIComponent(animeId)}`, { method: 'DELETE' }), ['favorites:']),
 
   // History & Resume Playback
   listHistory: (limit = 60, latestPerAnime = false) =>
-    request(`/api/history?limit=${limit}&latestPerAnime=${latestPerAnime ? '1' : '0'}`),
-  getAnimeHistory: (animeId) => request(`/api/history/${encodeURIComponent(animeId)}`),
-  saveProgress: (entry) => request('/api/history/progress', { method: 'POST', body: JSON.stringify(entry) }),
+    cachedRequest(
+      `history:list:${limit}:${latestPerAnime ? 1 : 0}`,
+      `/api/history?limit=${limit}&latestPerAnime=${latestPerAnime ? '1' : '0'}`,
+      30 * 1000
+    ),
+  getAnimeHistory: (animeId) =>
+    cachedRequest(`history:anime:${animeId}`, `/api/history/${encodeURIComponent(animeId)}`, 30 * 1000),
+  saveProgress: (entry) =>
+    invalidateAfter(request('/api/history/progress', { method: 'POST', body: JSON.stringify(entry) }), ['history:']),
   saveProgressBeacon: (entry) => {
+    invalidateCache('history:');
     try {
       const blob = new Blob([JSON.stringify(entry)], { type: 'application/json' });
       navigator.sendBeacon('/api/history/progress', blob);
@@ -133,23 +288,34 @@ export const api = {
     }
   },
   deleteHistory: (animeId, episode = null) =>
-    request(
-      `/api/history/${encodeURIComponent(animeId)}${episode !== null ? `?episode=${encodeURIComponent(episode)}` : ''}`,
-      { method: 'DELETE' }
+    invalidateAfter(
+      request(
+        `/api/history/${encodeURIComponent(animeId)}${episode !== null ? `?episode=${encodeURIComponent(episode)}` : ''}`,
+        { method: 'DELETE' }
+      ),
+      ['history:']
     ),
-  clearHistory: () => request('/api/history', { method: 'DELETE' }),
+  clearHistory: () => invalidateAfter(request('/api/history', { method: 'DELETE' }), ['history:']),
 
   // Settings & Data Management
-  getSettings: () => request('/api/settings'),
-  updateSettings: (patch) => request('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
-  clearCache: (prefix = '') => request('/api/cache/clear', { method: 'POST', body: JSON.stringify({ prefix }) }),
+  getSettings: () => cachedRequest('settings', '/api/settings', 60 * 1000),
+  updateSettings: (patch) =>
+    invalidateAfter(request('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }), [
+      'settings',
+      'extPlayers',
+    ]),
+  clearCache: (prefix = '') =>
+    invalidateAfter(request('/api/cache/clear', { method: 'POST', body: JSON.stringify({ prefix }) }), ['']),
   exportData: () => request('/api/data/export'),
-  importData: (bundle) => request('/api/data/import', { method: 'POST', body: JSON.stringify(bundle) }),
+  importData: (bundle) =>
+    invalidateAfter(request('/api/data/import', { method: 'POST', body: JSON.stringify(bundle) }), ['']),
 
   // In-App Self-Updater
-  getUpdateStatus: () => request('/api/update/status'),
-  checkUpdate: (opts = {}) => request('/api/update/check', { method: 'POST', body: JSON.stringify(opts) }),
-  downloadUpdate: (opts = {}) => request('/api/update/download', { method: 'POST', body: JSON.stringify(opts) }),
+  getUpdateStatus: () => cachedRequest('updateStatus', '/api/update/status', 15 * 1000),
+  checkUpdate: (opts = {}) =>
+    invalidateAfter(request('/api/update/check', { method: 'POST', body: JSON.stringify(opts) }), ['updateStatus']),
+  downloadUpdate: (opts = {}) =>
+    invalidateAfter(request('/api/update/download', { method: 'POST', body: JSON.stringify(opts) }), ['updateStatus']),
   uploadUpdatePackage: async (file) => {
     const resp = await fetch('/api/update/upload', {
       method: 'POST',
@@ -161,9 +327,11 @@ export const api = {
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    invalidateCache('updateStatus');
     return data;
   },
-  applyUpdate: (opts = {}) => request('/api/update/apply', { method: 'POST', body: JSON.stringify(opts) }),
+  applyUpdate: (opts = {}) =>
+    invalidateAfter(request('/api/update/apply', { method: 'POST', body: JSON.stringify(opts) }), ['updateStatus']),
 };
 
 export function escapeHtml(str = '') {

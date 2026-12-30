@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import path from 'node:path';
 import { URL } from 'node:url';
 import { DEFAULT_USER_AGENT, isHttpUrl, sanitizeHeaderMap, setCorsHeaders } from '../utils/http.js';
 
@@ -12,10 +14,118 @@ import { DEFAULT_USER_AGENT, isHttpUrl, sanitizeHeaderMap, setCorsHeaders } from
  * master playlists, media playlists, init maps (#EXT-X-MAP), encryption keys (#EXT-X-KEY),
  * alternate media renditions (#EXT-X-MEDIA), and media segments (.ts / .m4s / .mp4 / disguised).
  */
-export function createProxyService() {
+export function createProxyService(config = {}) {
   const sessions = new Map();
   const MAX_SESSIONS = 300;
   const SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+  // Shared HTTP/HTTPS Keep-Alive agents reduce TCP/TLS handshake latency across cover/media loads
+  const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+  const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
+
+  // 2-tier cover image cache (L1 Memory LRU + L2 Persistent Disk) with in-flight deduplication
+  const imageCache = new Map(); // key -> { buf, contentType, etag, cachedAt }
+  const imageInflight = new Map(); // key -> Promise<{ status, buf, contentType, etag }>
+  let imageCacheBytes = 0;
+  const MAX_IMAGE_ITEMS = 120;
+  const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
+  const MAX_SINGLE_IMAGE_BYTES = 4 * 1024 * 1024;
+  const IMAGE_DISK_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+  const imageCacheDir = config?.dataDir ? path.join(config.dataDir, 'image-cache') : '';
+
+  function setMemImage(key, entry) {
+    if (!entry?.buf || entry.buf.length > MAX_SINGLE_IMAGE_BYTES) return;
+    if (imageCache.has(key)) {
+      imageCacheBytes -= imageCache.get(key).buf.length;
+      imageCache.delete(key);
+    }
+    imageCache.set(key, entry);
+    imageCacheBytes += entry.buf.length;
+    while (imageCache.size > MAX_IMAGE_ITEMS || imageCacheBytes > MAX_IMAGE_BYTES) {
+      const oldestKey = imageCache.keys().next().value;
+      if (!oldestKey || oldestKey === key) break;
+      const old = imageCache.get(oldestKey);
+      if (old?.buf) imageCacheBytes -= old.buf.length;
+      imageCache.delete(oldestKey);
+    }
+  }
+
+  function getMemImage(key) {
+    const hit = imageCache.get(key);
+    if (!hit) return null;
+    // Touch LRU order
+    imageCache.delete(key);
+    imageCache.set(key, hit);
+    return hit;
+  }
+
+  async function readDiskImage(key) {
+    if (!imageCacheDir) return null;
+    const binPath = path.join(imageCacheDir, `${key}.bin`);
+    const metaPath = path.join(imageCacheDir, `${key}.json`);
+    try {
+      const [metaRaw, buf] = await Promise.all([
+        fs.promises.readFile(metaPath, 'utf8'),
+        fs.promises.readFile(binPath),
+      ]);
+      const meta = JSON.parse(metaRaw);
+      if (!meta || Date.now() - Number(meta.cachedAt || 0) > IMAGE_DISK_TTL_MS) {
+        fs.promises.unlink(binPath).catch(() => {});
+        fs.promises.unlink(metaPath).catch(() => {});
+        return null;
+      }
+      const entry = {
+        buf,
+        contentType: meta.contentType || 'image/jpeg',
+        etag: meta.etag || `"${key.slice(0, 16)}"`,
+        cachedAt: meta.cachedAt || Date.now(),
+      };
+      setMemImage(key, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeDiskImageAsync(key, entry) {
+    if (!imageCacheDir || !entry?.buf || entry.buf.length > MAX_SINGLE_IMAGE_BYTES) return;
+    const binPath = path.join(imageCacheDir, `${key}.bin`);
+    const metaPath = path.join(imageCacheDir, `${key}.json`);
+    fs.promises
+      .mkdir(imageCacheDir, { recursive: true })
+      .then(() =>
+        Promise.all([
+          fs.promises.writeFile(binPath, entry.buf),
+          fs.promises.writeFile(
+            metaPath,
+            JSON.stringify({
+              contentType: entry.contentType,
+              etag: entry.etag,
+              cachedAt: entry.cachedAt,
+            }),
+            'utf8'
+          ),
+        ])
+      )
+      .catch(() => {});
+  }
+
+  function clearImageCache() {
+    imageCache.clear();
+    imageCacheBytes = 0;
+    if (imageCacheDir && fs.existsSync(imageCacheDir)) {
+      try {
+        fs.rmSync(imageCacheDir, { recursive: true, force: true });
+      } catch {
+        // ignore disk cleanup errors
+      }
+    }
+  }
+
+  function close() {
+    httpAgent.destroy();
+    httpsAgent.destroy();
+  }
 
   function pruneSessions() {
     const now = Date.now();
@@ -110,13 +220,15 @@ export function createProxyService() {
       }
 
       const parsed = new URL(targetUrl);
-      const client = parsed.protocol === 'https:' ? https : http;
+      const isHttps = parsed.protocol === 'https:';
+      const client = isHttps ? https : http;
 
       const req = client.request(
         parsed,
         {
           method: method === 'HEAD' ? 'HEAD' : 'GET',
           headers,
+          agent: isHttps ? httpsAgent : httpAgent,
           timeout: 15000,
         },
         (upRes) => {
@@ -262,6 +374,24 @@ export function createProxyService() {
     }
   }
 
+  function sendCachedImage(req, res, entry) {
+    const baseHeaders = {
+      'Content-Type': entry.contentType || 'image/jpeg',
+      'Cache-Control': 'public, max-age=604800, immutable',
+      ETag: entry.etag,
+    };
+    if (req.headers['if-none-match'] && req.headers['if-none-match'] === entry.etag) {
+      res.writeHead(304, baseHeaders);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': entry.buf.length,
+    });
+    res.end(entry.buf);
+  }
+
   async function handleImageProxy(req, res, urlObj) {
     setCorsHeaders(res);
     const targetUrl = urlObj.searchParams.get('url');
@@ -272,22 +402,74 @@ export function createProxyService() {
     }
 
     const referer = urlObj.searchParams.get('referer') || new URL(targetUrl).origin + '/';
-    try {
-      const { upRes } = await requestUpstream(targetUrl, 'GET', {
-        'User-Agent': DEFAULT_USER_AGENT,
-        Referer: referer,
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    const cacheKey = crypto.createHash('sha256').update(`${targetUrl}|${referer}`).digest('hex');
+
+    // L1 memory hit
+    const memHit = getMemImage(cacheKey);
+    if (memHit) {
+      sendCachedImage(req, res, memHit);
+      return;
+    }
+
+    // L2 disk hit
+    const diskHit = await readDiskImage(cacheKey);
+    if (diskHit) {
+      sendCachedImage(req, res, diskHit);
+      return;
+    }
+
+    // Deduplicate concurrent fetches for the same image URL
+    let inflightPromise = imageInflight.get(cacheKey);
+    if (!inflightPromise) {
+      inflightPromise = (async () => {
+        const { upRes } = await requestUpstream(targetUrl, 'GET', {
+          'User-Agent': DEFAULT_USER_AGENT,
+          Referer: referer,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        });
+        const status = upRes.statusCode || 502;
+        const contentType = String(upRes.headers['content-type'] || 'image/jpeg');
+        const chunks = [];
+        let total = 0;
+        let overflow = false;
+        for await (const chunk of upRes) {
+          total += chunk.length;
+          if (total > MAX_SINGLE_IMAGE_BYTES) {
+            overflow = true;
+            upRes.destroy();
+            break;
+          }
+          chunks.push(chunk);
+        }
+        if (overflow) {
+          throw new Error('Image exceeds 4MB proxy cache limit');
+        }
+        const buf = Buffer.concat(chunks);
+        const etag = `"${cacheKey.slice(0, 16)}-${buf.length}"`;
+        if (status === 200 && buf.length > 0 && /^image\//i.test(contentType)) {
+          const entry = { buf, contentType, etag, cachedAt: Date.now() };
+          setMemImage(cacheKey, entry);
+          writeDiskImageAsync(cacheKey, entry);
+        }
+        return { status, buf, contentType, etag };
+      })().finally(() => {
+        imageInflight.delete(cacheKey);
       });
-      const status = upRes.statusCode || 502;
-      const headers = {
-        'Content-Type': upRes.headers['content-type'] || 'image/jpeg',
-        'Cache-Control': 'public, max-age=86400',
-      };
-      if (upRes.headers['content-length']) {
-        headers['Content-Length'] = upRes.headers['content-length'];
+      imageInflight.set(cacheKey, inflightPromise);
+    }
+
+    try {
+      const result = await inflightPromise;
+      if (result.status === 200 && result.buf.length > 0) {
+        sendCachedImage(req, res, result);
+        return;
       }
-      res.writeHead(status, headers);
-      upRes.pipe(res);
+      res.writeHead(result.status, {
+        'Content-Type': result.contentType,
+        'Content-Length': result.buf.length,
+        'Cache-Control': 'no-cache',
+      });
+      res.end(result.buf);
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'text/plain' });
@@ -302,6 +484,8 @@ export function createProxyService() {
     rewriteM3u8,
     handleStreamProxy,
     handleImageProxy,
+    clearImageCache,
+    close,
   };
 }
 

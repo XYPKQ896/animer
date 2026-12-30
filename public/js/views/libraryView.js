@@ -32,9 +32,20 @@ export async function renderLibraryView(container, app, params = {}) {
   `;
 
   const slot = container.querySelector('#library-content-slot');
+  const navToken = app.navSeq;
+  const isCurrent = () => (typeof app.isNavCurrent === 'function' ? app.isNavCurrent(navToken) : true);
+  let prefetchTimer = null;
+
+  function schedulePrefetch(animeId) {
+    clearTimeout(prefetchTimer);
+    if (!animeId) return;
+    prefetchTimer = setTimeout(() => api.prefetchSubject(animeId), 120);
+  }
 
   async function renderFavorites() {
     const { items } = await api.listFavorites(statusFilter);
+    if (!isCurrent()) return;
+    api.rememberSubjectPreviews(items);
     slot.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:18px">
         <div class="source-tabs" style="margin:0" id="fav-status-pills">
@@ -67,7 +78,7 @@ export async function renderLibraryView(container, app, params = {}) {
                    return `
                      <article class="anime-card" data-anime-id="${escapeHtml(f.anime_id)}">
                        <div class="anime-poster-wrap">
-                         <img class="anime-poster" src="${escapeHtml(f.cover || '/demo-upstream/posters/frieren.svg')}" alt="${escapeHtml(title)}" loading="lazy" />
+                         <img class="anime-poster" src="${escapeHtml(f.cover || '/demo-upstream/posters/frieren.svg')}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
                          <span class="poster-hover-play" aria-hidden="true">${icon('play')}</span>
                          ${f.score > 0 ? `<span class="poster-score">${icon('star')}${Number(f.score).toFixed(1)}</span>` : ''}
                          <span class="poster-badge">${STATUS_LABELS[f.status] || f.status}</span>
@@ -90,7 +101,10 @@ export async function renderLibraryView(container, app, params = {}) {
     });
 
     slot.querySelectorAll('.anime-card').forEach((card) => {
-      card.addEventListener('click', () => app.navigate('detail', { id: card.getAttribute('data-anime-id') }));
+      const id = card.getAttribute('data-anime-id');
+      card.addEventListener('click', () => app.navigate('detail', { id }));
+      card.addEventListener('pointerenter', () => schedulePrefetch(id));
+      card.addEventListener('focusin', () => schedulePrefetch(id));
     });
     applyStagger(slot, '.anime-card', { stepMs: 26, maxItems: 12 });
     enhanceImageFade(slot, '.anime-poster');
@@ -98,6 +112,8 @@ export async function renderLibraryView(container, app, params = {}) {
 
   async function renderHistory() {
     const { items } = await api.listHistory(80, false);
+    if (!isCurrent()) return;
+    api.rememberSubjectPreviews(items);
     slot.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
         <span style="font-size:13px;color:var(--text-secondary)">最近 ${items.length} 条播放记录</span>
@@ -118,7 +134,7 @@ export async function renderLibraryView(container, app, params = {}) {
                    return `
                      <div class="history-item">
                        <div class="continue-thumb-wrap" style="cursor:pointer" data-open-detail="${escapeHtml(h.anime_id)}">
-                         <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                         <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" decoding="async" />
                          <span class="continue-play-overlay" aria-hidden="true">${icon('play')}</span>
                        </div>
                        <div style="flex:1;min-width:0">

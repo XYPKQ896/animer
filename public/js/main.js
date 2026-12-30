@@ -33,6 +33,11 @@ const app = {
   currentTeardown: null,
   sidebarIndicator: null,
   _hasNavigatedOnce: false,
+  navSeq: 0,
+
+  isNavCurrent(token) {
+    return this.navSeq === token;
+  },
 
   setTopbarTitle(title) {
     const el = document.getElementById('topbar-title');
@@ -48,6 +53,7 @@ const app = {
   },
 
   async navigate(route, params = {}, { pushHistory = true } = {}) {
+    const navToken = ++this.navSeq;
     if (typeof this.currentTeardown === 'function') {
       try {
         this.currentTeardown();
@@ -114,7 +120,15 @@ const app = {
       await renderScheduleView(viewport, this, params);
     }
 
-    this.currentTeardown = typeof teardown === 'function' ? teardown : null;
+    if (this.navSeq === navToken) {
+      this.currentTeardown = typeof teardown === 'function' ? teardown : null;
+    } else if (typeof teardown === 'function') {
+      try {
+        teardown();
+      } catch {
+        // ignore stale teardown
+      }
+    }
   },
 
   goBack() {
@@ -193,24 +207,36 @@ async function bootstrap() {
     }
   });
 
-  // Check backend health & populate source count badge
-  try {
-    const health = await api.health();
-    app.updateSourcesCountBadge(health.sourcesCount || 0);
-    const pillText = document.getElementById('server-status-text');
-    if (pillText) {
-      pillText.textContent = `代理就绪 · ${health.storageEngine === 'sqlite' ? 'SQLite' : 'JSON'}`;
-    }
-  } catch {
-    const dot = document.getElementById('server-status-dot');
-    const txt = document.getElementById('server-status-text');
-    if (dot) dot.className = 'status-dot error';
-    if (txt) txt.textContent = '本地服务未连接';
-  }
+  // Run backend health check and initial route render in parallel for faster startup
+  const healthPromise = api
+    .health()
+    .then((health) => {
+      app.updateSourcesCountBadge(health.sourcesCount || 0);
+      const pillText = document.getElementById('server-status-text');
+      if (pillText) {
+        pillText.textContent = `代理就绪 · ${health.storageEngine === 'sqlite' ? 'SQLite' : 'JSON'}`;
+      }
+    })
+    .catch(() => {
+      const dot = document.getElementById('server-status-dot');
+      const txt = document.getElementById('server-status-text');
+      if (dot) dot.className = 'status-dot error';
+      if (txt) txt.textContent = '本地服务未连接';
+    });
 
-  // Navigate to initial route
+  // Navigate to initial route immediately without waiting on /api/health
   const { route, params } = parseInitialHash();
-  await app.navigate(route, params, { pushHistory: false });
+  await Promise.all([app.navigate(route, params, { pushHistory: false }), healthPromise]);
+
+  // Idle background warmup so switching to Library / Sources / Settings is instant (0ms)
+  setTimeout(() => {
+    Promise.allSettled([
+      api.listSources(),
+      api.getSettings(),
+      api.getExternalPlayers(),
+      api.listFavorites('all'),
+    ]).catch(() => {});
+  }, 700);
 
   // Silent background update check (never blocks startup or pops errors when offline)
   setTimeout(async () => {

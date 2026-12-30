@@ -29,17 +29,36 @@ const STATIC_MIME = {
   '.woff2': 'font/woff2',
 };
 
-function serveStaticFile(res, filePath) {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+function serveStaticFile(req, res, filePath) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile()) {
     return false;
   }
   const ext = path.extname(filePath).toLowerCase();
-  const content = fs.readFileSync(filePath);
+  const etag = `W/"${Math.trunc(stat.mtimeMs)}-${stat.size}"`;
   const noCacheExts = new Set(['.html', '.js', '.mjs', '.css', '.json']);
+  const cacheControl = noCacheExts.has(ext) ? 'no-cache' : 'public, max-age=3600';
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+    });
+    res.end();
+    return true;
+  }
+
+  const content = fs.readFileSync(filePath);
   res.writeHead(200, {
     'Content-Type': STATIC_MIME[ext] || 'application/octet-stream',
     'Content-Length': content.length,
-    'Cache-Control': noCacheExts.has(ext) ? 'no-store, no-cache, must-revalidate' : 'public, max-age=300',
+    ETag: etag,
+    'Cache-Control': cacheControl,
   });
   res.end(content);
   return true;
@@ -48,7 +67,7 @@ function serveStaticFile(res, filePath) {
 export async function createAppServer(overrides = {}) {
   const config = createConfig(overrides);
   const store = createStore(config);
-  const proxyService = createProxyService();
+  const proxyService = createProxyService(config);
 
   let actualOrigin = `http://${config.host}:${config.port}`;
   const getServerOrigin = () => actualOrigin;
@@ -467,7 +486,14 @@ export async function createAppServer(overrides = {}) {
     }
     if (pathname === '/api/cache/clear' && method === 'POST') {
       const body = await readJsonBody(req);
-      store.clearCache(body.prefix || '');
+      const prefix = body.prefix || '';
+      store.clearCache(prefix);
+      if (!prefix || prefix === 'image:') {
+        proxyService.clearImageCache();
+      }
+      if (!prefix || prefix === 'source:') {
+        sourceManager.clearRuntimeCache();
+      }
       sendJson(res, 200, { cleared: true });
       return true;
     }
@@ -553,13 +579,13 @@ export async function createAppServer(overrides = {}) {
       const relPath = pathname === '/' ? '/index.html' : pathname;
       const safeRel = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
       const fullPath = path.join(config.publicDir, safeRel);
-      if (fullPath.startsWith(config.publicDir) && serveStaticFile(res, fullPath)) {
+      if (fullPath.startsWith(config.publicDir) && serveStaticFile(req, res, fullPath)) {
         return;
       }
 
       // SPA fallback
       const indexFile = path.join(config.publicDir, 'index.html');
-      if (serveStaticFile(res, indexFile)) {
+      if (serveStaticFile(req, res, indexFile)) {
         return;
       }
 
@@ -600,6 +626,7 @@ export async function createAppServer(overrides = {}) {
         server.closeAllConnections();
       }
     });
+    proxyService.close();
     store.close();
   }
 
@@ -633,6 +660,9 @@ if (isMain) {
   console.log(`\n  Animer local server ready -> ${info.origin}`);
   console.log(`  Storage (${app.store.engine}): ${app.store.dbPath}`);
   console.log(`  Loaded sources: ${app.sourceManager.listSources().length}\n`);
+
+  // Softly prewarm Bangumi calendar in background so first homepage open is instant
+  app.bangumiService.getCalendar(false).catch(() => {});
 
   let shuttingDown = false;
   const shutdown = async () => {

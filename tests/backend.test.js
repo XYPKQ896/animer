@@ -399,4 +399,74 @@ test('Animer end-to-end backend verification', async (t) => {
     assert.equal(exported.favorites.length, 1);
     assert.equal(exported.watch_history.length, 1);
   });
+
+  await t.test('8. Image proxy caches in memory & disk, deduplicates concurrent fetches, and returns 304 on ETag', async () => {
+    let upstreamHits = 0;
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    const mockImgServer = await startMockServer((req, res) => {
+      upstreamHits += 1;
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': pngBytes.length });
+        res.end(pngBytes);
+      }, 35);
+    });
+    t.after(() => mockImgServer.close());
+
+    const proxyUrl = `${origin}/api/proxy/image?url=${encodeURIComponent(`${mockImgServer.origin}/poster.png`)}`;
+
+    // 3 concurrent requests must collapse into 1 upstream fetch
+    const [r1, r2, r3] = await Promise.all([fetch(proxyUrl), fetch(proxyUrl), fetch(proxyUrl)]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 200);
+    assert.equal(upstreamHits, 1, 'Concurrent image requests should be deduplicated');
+
+    const etag = r1.headers.get('etag');
+    assert.ok(etag, 'Image proxy should emit ETag');
+    assert.match(r1.headers.get('cache-control') || '', /max-age=604800/);
+
+    const buf1 = Buffer.from(await r1.arrayBuffer());
+    assert.deepEqual(buf1, pngBytes);
+    await r2.arrayBuffer();
+    await r3.arrayBuffer();
+
+    // Conditional request with matching ETag returns 304 without hitting upstream
+    const r304 = await fetch(proxyUrl, { headers: { 'If-None-Match': etag } });
+    assert.equal(r304.status, 304);
+    assert.equal(upstreamHits, 1);
+
+    // Clearing cache drops cached image so next request hits upstream again
+    await fetch(`${origin}/api/cache/clear`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const rAfterClear = await fetch(proxyUrl);
+    assert.equal(rAfterClear.status, 200);
+    await rAfterClear.arrayBuffer();
+    assert.equal(upstreamHits, 2);
+  });
+
+  await t.test('9. Store getCacheEntry supports stale-while-revalidate reads and ETag 304 on static assets', async () => {
+    app.store.setCache('swr:test', { hello: 'world' }, -1000);
+    assert.equal(app.store.getCache('swr:test'), null);
+
+    app.store.setCache('swr:test2', { hello: 'stale-ok' }, -1000);
+    const staleEntry = app.store.getCacheEntry('swr:test2', { allowExpired: true });
+    assert.ok(staleEntry);
+    assert.equal(staleEntry.expired, true);
+    assert.deepEqual(staleEntry.payload, { hello: 'stale-ok' });
+
+    const cssResp1 = await fetch(`${origin}/css/app.css`);
+    assert.equal(cssResp1.status, 200);
+    const cssEtag = cssResp1.headers.get('etag');
+    assert.ok(cssEtag);
+    await cssResp1.text();
+
+    const cssResp2 = await fetch(`${origin}/css/app.css`, { headers: { 'If-None-Match': cssEtag } });
+    assert.equal(cssResp2.status, 304);
+  });
 });

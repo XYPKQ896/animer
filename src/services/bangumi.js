@@ -224,8 +224,10 @@ const OFFLINE_CATALOG = [
   },
 ];
 
-function normalizeCoverUrl(images = {}) {
-  const raw = images?.large || images?.common || images?.medium || images?.grid || images?.small || '';
+function normalizeCoverUrl(images = {}, preferLarge = false) {
+  const raw = preferLarge
+    ? images?.large || images?.common || images?.medium || images?.grid || images?.small || ''
+    : images?.common || images?.large || images?.medium || images?.grid || images?.small || '';
   if (!raw) return '';
   if (raw.startsWith('/demo-upstream/')) return raw;
   return `/api/proxy/image?url=${encodeURIComponent(raw)}`;
@@ -236,7 +238,8 @@ function normalizeSubjectCard(raw) {
     id: String(raw.id),
     title: raw.name || '',
     titleCn: raw.name_cn || raw.name || '',
-    cover: raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images),
+    cover: raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images, false),
+    coverLarge: raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images, true),
     rawCover: raw.images?.large || raw.images?.common || '',
     score: Number(raw.rating?.score ?? raw.score ?? 0),
     rank: raw.rating?.rank ?? raw.rank ?? null,
@@ -265,6 +268,20 @@ function flattenInfobox(infobox = []) {
 }
 
 export function createBangumiService(config, store) {
+  const inflight = new Map();
+  const STALE_GRACE_MS = 24 * 60 * 60 * 1000; // serve stale up to 24h while revalidating in background
+
+  function dedupe(key, fn) {
+    if (inflight.has(key)) return inflight.get(key);
+    const p = Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        inflight.delete(key);
+      });
+    inflight.set(key, p);
+    return p;
+  }
+
   function getHeaders() {
     const settings = store.getSettings();
     const token = settings.bangumiToken || config.envBangumiToken;
@@ -295,26 +312,39 @@ export function createBangumiService(config, store) {
     };
   }
 
+  async function fetchFreshCalendar(cacheKey) {
+    const resp = await fetchWithTimeout(`${config.bangumiBaseUrl}/calendar`, {
+      headers: getHeaders(),
+    }, 9000);
+    if (!resp.ok) throw new Error(`Bangumi HTTP ${resp.status}`);
+    const rawDays = await resp.json();
+    const days = (Array.isArray(rawDays) ? rawDays : []).map((day) => ({
+      weekday: day.weekday,
+      items: (day.items || []).map(normalizeSubjectCard),
+    }));
+    const result = { source: 'bangumi', offline: false, days };
+    store.setCache(cacheKey, result, 2 * 60 * 60 * 1000);
+    return result;
+  }
+
   async function getCalendar(forceRefresh = false) {
     const cacheKey = 'bgm:calendar';
     if (!forceRefresh) {
-      const cached = store.getCache(cacheKey);
-      if (cached) return cached;
+      const entry = typeof store.getCacheEntry === 'function'
+        ? store.getCacheEntry(cacheKey, { allowExpired: true })
+        : (() => {
+            const p = store.getCache(cacheKey);
+            return p ? { payload: p, expired: false, updatedAt: Date.now() } : null;
+          })();
+      if (entry && !entry.expired) return entry.payload;
+      if (entry && entry.expired && Date.now() - Number(entry.updatedAt || 0) <= STALE_GRACE_MS) {
+        dedupe(cacheKey, () => fetchFreshCalendar(cacheKey)).catch(() => {});
+        return entry.payload;
+      }
     }
 
     try {
-      const resp = await fetchWithTimeout(`${config.bangumiBaseUrl}/calendar`, {
-        headers: getHeaders(),
-      }, 9000);
-      if (!resp.ok) throw new Error(`Bangumi HTTP ${resp.status}`);
-      const rawDays = await resp.json();
-      const days = (Array.isArray(rawDays) ? rawDays : []).map((day) => ({
-        weekday: day.weekday,
-        items: (day.items || []).map(normalizeSubjectCard),
-      }));
-      const result = { source: 'bangumi', offline: false, days };
-      store.setCache(cacheKey, result, 2 * 60 * 60 * 1000);
-      return result;
+      return await dedupe(cacheKey, () => fetchFreshCalendar(cacheKey));
     } catch (err) {
       return {
         ...buildOfflineCalendar(),
@@ -332,43 +362,45 @@ export function createBangumiService(config, store) {
     if (cached) return cached;
 
     try {
-      const resp = await fetchWithTimeout(
-        `${config.bangumiBaseUrl}/v0/search/subjects?limit=${limit}&offset=${offset}`,
-        {
-          method: 'POST',
-          headers: {
-            ...getHeaders(),
-            'Content-Type': 'application/json',
+      return await dedupe(cacheKey, async () => {
+        const resp = await fetchWithTimeout(
+          `${config.bangumiBaseUrl}/v0/search/subjects?limit=${limit}&offset=${offset}`,
+          {
+            method: 'POST',
+            headers: {
+              ...getHeaders(),
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              keyword: q,
+              sort,
+              filter: { type: [2] },
+            }),
           },
-          body: JSON.stringify({
-            keyword: q,
-            sort,
-            filter: { type: [2] },
-          }),
-        },
-        10000
-      );
-
-      if (!resp.ok) {
-        // Fallback to legacy search endpoint
-        const legacyResp = await fetchWithTimeout(
-          `${config.bangumiBaseUrl}/search/subject/${encodeURIComponent(q)}?type=2&responseGroup=large&max_results=${limit}&start=${offset}`,
-          { headers: getHeaders() },
           10000
         );
-        if (!legacyResp.ok) throw new Error(`Bangumi search HTTP ${resp.status}`);
-        const legacyData = await legacyResp.json();
-        const items = (legacyData.list || []).map(normalizeSubjectCard);
-        const result = { source: 'bangumi', offline: false, total: legacyData.results || items.length, items };
+
+        if (!resp.ok) {
+          // Fallback to legacy search endpoint
+          const legacyResp = await fetchWithTimeout(
+            `${config.bangumiBaseUrl}/search/subject/${encodeURIComponent(q)}?type=2&responseGroup=large&max_results=${limit}&start=${offset}`,
+            { headers: getHeaders() },
+            10000
+          );
+          if (!legacyResp.ok) throw new Error(`Bangumi search HTTP ${resp.status}`);
+          const legacyData = await legacyResp.json();
+          const items = (legacyData.list || []).map(normalizeSubjectCard);
+          const result = { source: 'bangumi', offline: false, total: legacyData.results || items.length, items };
+          store.setCache(cacheKey, result, 15 * 60 * 1000);
+          return result;
+        }
+
+        const data = await resp.json();
+        const items = (data.data || []).map(normalizeSubjectCard);
+        const result = { source: 'bangumi', offline: false, total: data.total || items.length, items };
         store.setCache(cacheKey, result, 15 * 60 * 1000);
         return result;
-      }
-
-      const data = await resp.json();
-      const items = (data.data || []).map(normalizeSubjectCard);
-      const result = { source: 'bangumi', offline: false, total: data.total || items.length, items };
-      store.setCache(cacheKey, result, 15 * 60 * 1000);
-      return result;
+      });
     } catch (err) {
       const lower = q.toLowerCase();
       const matched = OFFLINE_CATALOG.filter(
@@ -387,51 +419,64 @@ export function createBangumiService(config, store) {
     }
   }
 
+  async function fetchFreshSubjectDetail(id, cacheKey) {
+    const [subResp, epResp] = await Promise.all([
+      fetchWithTimeout(`${config.bangumiBaseUrl}/v0/subjects/${encodeURIComponent(id)}`, {
+        headers: getHeaders(),
+      }, 10000),
+      fetchWithTimeout(
+        `${config.bangumiBaseUrl}/v0/episodes?subject_id=${encodeURIComponent(id)}&limit=100&offset=0`,
+        { headers: getHeaders() },
+        10000
+      ),
+    ]);
+
+    if (!subResp.ok) throw new Error(`Bangumi subject HTTP ${subResp.status}`);
+    const rawSub = await subResp.json();
+    const rawEps = epResp.ok ? await epResp.json() : { data: [] };
+
+    const base = normalizeSubjectCard(rawSub);
+    const episodes = (rawEps.data || []).map((ep) => ({
+      id: ep.id,
+      sort: Number(ep.sort || ep.ep || 0),
+      ep: ep.ep ?? ep.sort,
+      type: ep.type ?? 0, // 0 = Main, 1 = SP, 2 = OP, 3 = ED
+      name: ep.name || '',
+      nameCn: ep.name_cn || '',
+      airdate: ep.airdate || '',
+      duration: ep.duration || '',
+      desc: ep.desc || '',
+    }));
+
+    const detail = {
+      ...base,
+      source: 'bangumi',
+      offline: false,
+      bgmUrl: `https://bgm.tv/subject/${id}`,
+      infobox: flattenInfobox(rawSub.infobox),
+      episodes,
+    };
+    store.setCache(cacheKey, detail, 3 * 60 * 60 * 1000);
+    return detail;
+  }
+
   async function getSubjectDetail(subjectId) {
     const id = String(subjectId).trim();
     const cacheKey = `bgm:subject:${id}`;
-    const cached = store.getCache(cacheKey);
-    if (cached) return cached;
+    const entry = typeof store.getCacheEntry === 'function'
+      ? store.getCacheEntry(cacheKey, { allowExpired: true })
+      : (() => {
+          const p = store.getCache(cacheKey);
+          return p ? { payload: p, expired: false, updatedAt: Date.now() } : null;
+        })();
+    if (entry && !entry.expired) return entry.payload;
+    if (entry && entry.expired && Date.now() - Number(entry.updatedAt || 0) <= STALE_GRACE_MS) {
+      dedupe(cacheKey, () => fetchFreshSubjectDetail(id, cacheKey)).catch(() => {});
+      return entry.payload;
+    }
 
     try {
-      const [subResp, epResp] = await Promise.all([
-        fetchWithTimeout(`${config.bangumiBaseUrl}/v0/subjects/${encodeURIComponent(id)}`, {
-          headers: getHeaders(),
-        }, 10000),
-        fetchWithTimeout(
-          `${config.bangumiBaseUrl}/v0/episodes?subject_id=${encodeURIComponent(id)}&limit=100&offset=0`,
-          { headers: getHeaders() },
-          10000
-        ),
-      ]);
-
-      if (!subResp.ok) throw new Error(`Bangumi subject HTTP ${subResp.status}`);
-      const rawSub = await subResp.json();
-      const rawEps = epResp.ok ? await epResp.json() : { data: [] };
-
-      const base = normalizeSubjectCard(rawSub);
-      const episodes = (rawEps.data || []).map((ep) => ({
-        id: ep.id,
-        sort: Number(ep.sort || ep.ep || 0),
-        ep: ep.ep ?? ep.sort,
-        type: ep.type ?? 0, // 0 = Main, 1 = SP, 2 = OP, 3 = ED
-        name: ep.name || '',
-        nameCn: ep.name_cn || '',
-        airdate: ep.airdate || '',
-        duration: ep.duration || '',
-        desc: ep.desc || '',
-      }));
-
-      const detail = {
-        ...base,
-        source: 'bangumi',
-        offline: false,
-        bgmUrl: `https://bgm.tv/subject/${id}`,
-        infobox: flattenInfobox(rawSub.infobox),
-        episodes,
-      };
-      store.setCache(cacheKey, detail, 3 * 60 * 60 * 1000);
-      return detail;
+      return await dedupe(cacheKey, () => fetchFreshSubjectDetail(id, cacheKey));
     } catch (err) {
       const local = OFFLINE_CATALOG.find((x) => String(x.id) === id);
       if (local) {

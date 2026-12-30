@@ -775,6 +775,36 @@ function looksLikeRawKazumiRule(obj) {
 
 export function createSourceManager(config, store, proxyService, getServerOrigin) {
   const loaded = new Map();
+  const searchCache = new Map(); // key -> { data, expiresAt }
+  const detailCache = new Map(); // key -> { data, expiresAt }
+  const inflightSearch = new Map();
+  const inflightDetail = new Map();
+  const SEARCH_CACHE_TTL_MS = 3 * 60 * 1000;
+  const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+  const MAX_CACHE_ENTRIES = 80;
+
+  function setBoundedCache(map, key, data, ttlMs) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, { data, expiresAt: Date.now() + ttlMs });
+    while (map.size > MAX_CACHE_ENTRIES) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
+  function getBoundedCache(map, key) {
+    const entry = map.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt < Date.now()) {
+      map.delete(key);
+      return null;
+    }
+    return entry.data;
+  }
+
+  function clearRuntimeCache() {
+    searchCache.clear();
+    detailCache.clear();
+  }
 
   function buildContext(manifest) {
     return {
@@ -871,6 +901,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
 
   async function reload() {
     loaded.clear();
+    clearRuntimeCache();
     const errors = [];
     const scanDirs = [
       { dir: config.builtinSourcesDir, scope: 'builtin' },
@@ -934,23 +965,37 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   async function searchSingleSource(sourceId, keyword) {
     const plugin = getPlugin(sourceId);
     if (!plugin) throw new Error(`未找到动漫源: ${sourceId}`);
-    const ctx = buildContext(plugin.manifest);
-    const start = Date.now();
-    const rawItems = await plugin.search(keyword, ctx);
-    const latencyMs = Date.now() - start;
-    const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => ({
-      ...it,
-      sourceId: plugin.manifest.id,
-      sourceName: plugin.manifest.name,
-      score: titleSimilarity(keyword, it.title || ''),
-    }));
-    items.sort((a, b) => b.score - a.score);
-    return {
-      sourceId: plugin.manifest.id,
-      sourceName: plugin.manifest.name,
-      latencyMs,
-      items,
-    };
+    const cacheKey = `${sourceId}::${String(keyword || '').trim().toLowerCase()}`;
+    const cached = getBoundedCache(searchCache, cacheKey);
+    if (cached) return cached;
+    if (inflightSearch.has(cacheKey)) return inflightSearch.get(cacheKey);
+
+    const run = (async () => {
+      const ctx = buildContext(plugin.manifest);
+      const start = Date.now();
+      const rawItems = await plugin.search(keyword, ctx);
+      const latencyMs = Date.now() - start;
+      const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => ({
+        ...it,
+        sourceId: plugin.manifest.id,
+        sourceName: plugin.manifest.name,
+        score: titleSimilarity(keyword, it.title || ''),
+      }));
+      items.sort((a, b) => b.score - a.score);
+      const result = {
+        sourceId: plugin.manifest.id,
+        sourceName: plugin.manifest.name,
+        latencyMs,
+        items,
+      };
+      setBoundedCache(searchCache, cacheKey, result, SEARCH_CACHE_TTL_MS);
+      return result;
+    })().finally(() => {
+      inflightSearch.delete(cacheKey);
+    });
+
+    inflightSearch.set(cacheKey, run);
+    return run;
   }
 
   async function searchAcrossSources(keyword, { sourceIds = null } = {}) {
@@ -995,26 +1040,40 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   async function getSourceDetail(sourceId, sourceAnimeId) {
     const plugin = getPlugin(sourceId);
     if (!plugin) throw new Error(`未找到动漫源: ${sourceId}`);
-    const ctx = buildContext(plugin.manifest);
-    const detail = await plugin.getDetail(sourceAnimeId, ctx);
-    const routes = (detail.routes || []).map((route, rIdx) => ({
-      name: route.name || `线路 ${rIdx + 1}`,
-      episodes: (route.episodes || []).map((ep, eIdx) => ({
-        number: Number(ep.number ?? extractEpisodeNumber(ep.title, eIdx + 1)),
-        title: ep.title || `第 ${eIdx + 1} 话`,
-        url: ep.url,
-        headers: ep.headers || null,
-        type: ep.type || detectStreamType(ep.url),
-      })),
-    }));
-    return {
-      sourceId: plugin.manifest.id,
-      sourceName: plugin.manifest.name,
-      id: String(detail.id || sourceAnimeId),
-      title: detail.title || '',
-      cover: detail.cover || '',
-      routes,
-    };
+    const cacheKey = `${sourceId}::${String(sourceAnimeId)}`;
+    const cached = getBoundedCache(detailCache, cacheKey);
+    if (cached) return cached;
+    if (inflightDetail.has(cacheKey)) return inflightDetail.get(cacheKey);
+
+    const run = (async () => {
+      const ctx = buildContext(plugin.manifest);
+      const detail = await plugin.getDetail(sourceAnimeId, ctx);
+      const routes = (detail.routes || []).map((route, rIdx) => ({
+        name: route.name || `线路 ${rIdx + 1}`,
+        episodes: (route.episodes || []).map((ep, eIdx) => ({
+          number: Number(ep.number ?? extractEpisodeNumber(ep.title, eIdx + 1)),
+          title: ep.title || `第 ${eIdx + 1} 话`,
+          url: ep.url,
+          headers: ep.headers || null,
+          type: ep.type || detectStreamType(ep.url),
+        })),
+      }));
+      const result = {
+        sourceId: plugin.manifest.id,
+        sourceName: plugin.manifest.name,
+        id: String(detail.id || sourceAnimeId),
+        title: detail.title || '',
+        cover: detail.cover || '',
+        routes,
+      };
+      setBoundedCache(detailCache, cacheKey, result, DETAIL_CACHE_TTL_MS);
+      return result;
+    })().finally(() => {
+      inflightDetail.delete(cacheKey);
+    });
+
+    inflightDetail.set(cacheKey, run);
+    return run;
   }
 
   async function resolveStream(sourceId, episodeUrl) {
@@ -1172,10 +1231,12 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   }
 
   function setSourceEnabled(sourceId, enabled) {
+    clearRuntimeCache();
     return store.upsertSourceState(sourceId, { enabled: Boolean(enabled) });
   }
 
   function setSourcePriority(sourceId, priority) {
+    clearRuntimeCache();
     return store.upsertSourceState(sourceId, { priority: Number(priority) });
   }
 
@@ -1194,5 +1255,6 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     deleteCustomSource,
     setSourceEnabled,
     setSourcePriority,
+    clearRuntimeCache,
   };
 }

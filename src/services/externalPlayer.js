@@ -20,34 +20,42 @@ function firstExisting(candidates = []) {
 }
 
 export function createExternalPlayerService(store) {
-  function detectPlayers() {
+  let cachedDetect = null; // { key, expiresAt, result }
+  const DETECT_CACHE_TTL_MS = 60 * 1000;
+
+  function detectPlayers(force = false) {
     const settings = store.getSettings();
+    const cacheKey = `${settings.iinaPath || ''}|${settings.mpvPath || ''}|${settings.externalPlayerMode || 'proxy'}`;
+    if (!force && cachedDetect && cachedDetect.key === cacheKey && cachedDetect.expiresAt > Date.now()) {
+      return cachedDetect.result;
+    }
+
     const home = os.homedir();
     const isMac = process.platform === 'darwin';
 
-    const iinaCli = firstExisting([
-      settings.iinaPath,
-      '/Applications/IINA.app/Contents/MacOS/iina-cli',
-      path.join(home, 'Applications/IINA.app/Contents/MacOS/iina-cli'),
-      '/opt/homebrew/bin/iina-cli',
-      '/usr/local/bin/iina-cli',
-      whichBinary('iina-cli'),
-    ]);
+    const iinaCli =
+      firstExisting([
+        settings.iinaPath,
+        '/Applications/IINA.app/Contents/MacOS/iina-cli',
+        path.join(home, 'Applications/IINA.app/Contents/MacOS/iina-cli'),
+        '/opt/homebrew/bin/iina-cli',
+        '/usr/local/bin/iina-cli',
+      ]) || whichBinary('iina-cli');
 
     const iinaApp = isMac
       ? firstExisting(['/Applications/IINA.app', path.join(home, 'Applications/IINA.app')])
       : null;
 
-    const mpvBin = firstExisting([
-      settings.mpvPath,
-      '/opt/homebrew/bin/mpv',
-      '/usr/local/bin/mpv',
-      '/Applications/mpv.app/Contents/MacOS/mpv',
-      path.join(home, 'Applications/mpv.app/Contents/MacOS/mpv'),
-      whichBinary('mpv'),
-    ]);
+    const mpvBin =
+      firstExisting([
+        settings.mpvPath,
+        '/opt/homebrew/bin/mpv',
+        '/usr/local/bin/mpv',
+        '/Applications/mpv.app/Contents/MacOS/mpv',
+        path.join(home, 'Applications/mpv.app/Contents/MacOS/mpv'),
+      ]) || whichBinary('mpv');
 
-    return {
+    const result = {
       platform: process.platform,
       arch: process.arch,
       mode: settings.externalPlayerMode || 'proxy',
@@ -71,6 +79,9 @@ export function createExternalPlayerService(store) {
         },
       },
     };
+
+    cachedDetect = { key: cacheKey, expiresAt: Date.now() + DETECT_CACHE_TTL_MS, result };
+    return result;
   }
 
   function buildLaunchSpec({ player, proxyUrl, rawUrl, headers = {}, title = '', startSec = 0, mode = null }) {
