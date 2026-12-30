@@ -5,6 +5,7 @@ import { applyStagger, initSlidingIndicator, replayAnimation } from '../componen
 import { showToast } from '../components/toast.js';
 import { DanmakuEngine } from '../player/danmakuEngine.js';
 import { attachMediaStream } from '../player/hlsEngine.js';
+import { SUPER_RES_MODES, SUPER_RES_MODE_MAP, SuperResEngine } from '../player/superResEngine.js';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -118,6 +119,7 @@ export async function renderPlayerView(container, app, params = {}) {
   let currentStream = null;
   let streamController = null;
   let danmakuEngine = null;
+  let superResEngine = null;
   let danmakuLoading = false;
   let danmakuData = { comments: [], matched: false, mode: 'empty', animeTitle: '', episodeTitle: '', offsetSec: 0, diagnostics: [] };
   let activeSideTab = 'episodes';
@@ -175,13 +177,30 @@ export async function renderPlayerView(container, app, params = {}) {
     offsetSec: 0,
   };
 
+  const srConfig = {
+    mode: SUPER_RES_MODE_MAP[settings.superResMode] ? settings.superResMode : 'off',
+    strength: Number(settings.superResStrength ?? 0.65),
+    denoise: Number(settings.superResDenoise ?? 0.35),
+    vivid: Boolean(settings.superResVivid),
+  };
+  let srCompareEnabled = false;
+  let srCompareRatio = 0.5;
+  let srMetricsState = null;
+
   container.innerHTML = `
     <div class="player-layout" id="player-layout">
       <div class="player-primary">
         <!-- Video Cinema Stage -->
         <div class="video-stage" id="video-stage">
-          <video id="animer-video" playsinline preload="auto"></video>
+          <video id="animer-video" playsinline preload="auto" crossorigin="anonymous"></video>
+          <canvas id="superres-canvas" class="superres-canvas hidden" data-sr-mode="${escapeHtml(srConfig.mode)}" data-sr-status="off"></canvas>
           <canvas id="danmaku-canvas" class="danmaku-canvas"></canvas>
+
+          <div class="sr-compare-overlay hidden" id="sr-compare-overlay">
+            <div class="sr-compare-divider" id="sr-compare-divider" title="左右拖动对比原画与超分效果">
+              <div class="sr-compare-handle">原画 ◂▸ 超分</div>
+            </div>
+          </div>
 
           <div class="video-overlay-status" id="video-loading-overlay">
             <div class="spinner"></div>
@@ -296,6 +315,44 @@ export async function renderPlayerView(container, app, params = {}) {
                 </div>
 
                 <div class="popover-anchor">
+                  <button class="ctrl-btn ${srConfig.mode !== 'off' ? 'active' : ''}" id="ctrl-superres-btn" title="GPU 实时超分辨率 (U)">
+                    ${icon('sparkles')} <span id="ctrl-superres-label">${escapeHtml(SUPER_RES_MODE_MAP[srConfig.mode]?.shortLabel || '超分')}</span>
+                  </button>
+                  <div class="player-popover sr-popover hidden" id="superres-popover">
+                    <div class="sr-popover-header">
+                      <span class="sr-popover-title">GPU 实时超分辨率</span>
+                      <span class="sr-metrics-bar ${srConfig.mode !== 'off' ? 'active' : ''}" id="sr-metrics-badge">${srConfig.mode === 'off' ? '原画直出' : '初始化中…'}</span>
+                    </div>
+
+                    <div class="sr-mode-list" id="sr-mode-list">
+                      ${SUPER_RES_MODES.map(
+                        (m) => `
+                        <button type="button" class="sr-mode-item ${m.id === srConfig.mode ? 'active' : ''}" data-sr-mode="${m.id}">
+                          <span class="sr-mode-name">${escapeHtml(m.label)}</span>
+                          <span class="sr-mode-desc">${escapeHtml(m.desc)}</span>
+                        </button>`
+                      ).join('')}
+                    </div>
+
+                    <div class="sr-divider-hr"></div>
+
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label"><span>锐化与线条强度</span><span class="tabular" id="sr-val-strength">${Math.round(srConfig.strength * 100)}%</span></div>
+                      <input type="range" id="sr-strength" class="range-slider" min="0" max="1" step="0.05" value="${srConfig.strength}" />
+                    </div>
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label"><span>动漫降噪（Anime4K）</span><span class="tabular" id="sr-val-denoise">${Math.round(srConfig.denoise * 100)}%</span></div>
+                      <input type="range" id="sr-denoise" class="range-slider" min="0" max="1" step="0.05" value="${srConfig.denoise}" />
+                    </div>
+
+                    <div class="dmk-check-grid" style="margin-top:10px">
+                      <label class="dmk-check-item"><input type="checkbox" id="sr-compare-toggle" /> 分屏对比</label>
+                      <label class="dmk-check-item"><input type="checkbox" id="sr-vivid-toggle" ${srConfig.vivid ? 'checked' : ''} /> 色彩通透</label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="popover-anchor">
                   <button class="ctrl-btn tabular" id="ctrl-speed-btn" title="播放倍速 ([ / ])">1.0×</button>
                   <div class="player-popover speed-popover hidden" id="speed-popover">
                     ${SPEED_OPTIONS.map(
@@ -352,6 +409,9 @@ export async function renderPlayerView(container, app, params = {}) {
 
   const stage = container.querySelector('#video-stage');
   const video = container.querySelector('#animer-video');
+  const srCanvas = container.querySelector('#superres-canvas');
+  const srCompareOverlay = container.querySelector('#sr-compare-overlay');
+  const srCompareDivider = container.querySelector('#sr-compare-divider');
   const canvas = container.querySelector('#danmaku-canvas');
   const loadingOverlay = container.querySelector('#video-loading-overlay');
   const loadingText = container.querySelector('#video-loading-text');
@@ -365,6 +425,11 @@ export async function renderPlayerView(container, app, params = {}) {
   const ctrlPlay = container.querySelector('#ctrl-play');
   const ctrlMute = container.querySelector('#ctrl-mute');
   const ctrlVolume = container.querySelector('#ctrl-volume');
+  const ctrlSuperResBtn = container.querySelector('#ctrl-superres-btn');
+  const ctrlSuperResLabel = container.querySelector('#ctrl-superres-label');
+  const superResPopover = container.querySelector('#superres-popover');
+  const srMetricsBadge = container.querySelector('#sr-metrics-badge');
+  const srCompareToggle = container.querySelector('#sr-compare-toggle');
   const ctrlSpeedBtn = container.querySelector('#ctrl-speed-btn');
   const speedPopover = container.querySelector('#speed-popover');
   const ctrlDmkToggle = container.querySelector('#ctrl-danmaku-toggle');
@@ -381,6 +446,98 @@ export async function renderPlayerView(container, app, params = {}) {
 
   danmakuEngine = new DanmakuEngine(canvas, video, dmkConfig);
   window.__ANIMER_DANMAKU_ENGINE__ = danmakuEngine;
+
+  function syncCompareOverlayGeometry() {
+    if (!srCompareEnabled || srConfig.mode === 'off' || !superResEngine) {
+      srCompareOverlay.classList.add('hidden');
+      return;
+    }
+    const rect = superResEngine.getVideoRectInStage();
+    srCompareOverlay.style.left = `${rect.left}px`;
+    srCompareOverlay.style.top = `${rect.top}px`;
+    srCompareOverlay.style.width = `${rect.width}px`;
+    srCompareOverlay.style.height = `${rect.height}px`;
+    srCompareDivider.style.left = `${srCompareRatio * 100}%`;
+    srCompareOverlay.classList.remove('hidden');
+  }
+
+  function updateSuperResUI(metrics = srMetricsState) {
+    const modeInfo = SUPER_RES_MODE_MAP[srConfig.mode] || SUPER_RES_MODES[0];
+    const isOn = srConfig.mode !== 'off';
+    ctrlSuperResBtn.classList.toggle('active', isOn);
+    ctrlSuperResLabel.textContent = modeInfo.shortLabel;
+    superResPopover.querySelectorAll('[data-sr-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-sr-mode') === srConfig.mode);
+    });
+
+    if (srMetricsBadge) {
+      srMetricsBadge.classList.toggle('active', isOn);
+      if (!isOn) {
+        srMetricsBadge.textContent = '原画直出';
+      } else if (metrics?.unsupported) {
+        srMetricsBadge.textContent = 'WebGL 不可用';
+      } else if (metrics?.inputHeight > 0 && metrics?.outputHeight > 0) {
+        const backendTag = metrics.backend === 'webgl2' ? 'WebGL2' : metrics.backend === 'webgl1' ? 'WebGL' : 'GPU';
+        srMetricsBadge.textContent = `${metrics.inputHeight}p → ${metrics.outputHeight}p · ${backendTag}`;
+      } else {
+        srMetricsBadge.textContent = `${modeInfo.label} · 就绪`;
+      }
+    }
+
+    const srPill = container.querySelector('#player-sr-pill');
+    if (srPill) {
+      if (isOn) {
+        srPill.classList.remove('hidden');
+        const resPart =
+          metrics?.inputHeight > 0 && metrics?.outputHeight > 0
+            ? ` (${metrics.inputHeight}p→${metrics.outputHeight}p)`
+            : '';
+        srPill.textContent = `超分 · ${modeInfo.label}${resPart}`;
+      } else {
+        srPill.classList.add('hidden');
+      }
+    }
+
+    if (!isOn && srCompareEnabled) {
+      srCompareEnabled = false;
+      if (srCompareToggle) srCompareToggle.checked = false;
+    }
+    syncCompareOverlayGeometry();
+  }
+
+  superResEngine = new SuperResEngine(srCanvas, video, srConfig, {
+    onMetricsChange: (metrics) => {
+      if (isDestroyed) return;
+      srMetricsState = metrics;
+      updateSuperResUI(metrics);
+    },
+    onUnsupported: (msg) => {
+      if (!isDestroyed) showToast(msg, { duration: 4000 });
+    },
+  });
+  window.__ANIMER_SUPERRES_ENGINE__ = superResEngine;
+  updateSuperResUI(superResEngine.getDebugState());
+
+  function setSuperResMode(nextMode, { persist = true, showOsdMsg = true } = {}) {
+    if (!SUPER_RES_MODE_MAP[nextMode]) return;
+    srConfig.mode = nextMode;
+    srMetricsState = superResEngine?.setConfig({ mode: nextMode }) || null;
+    if (nextMode === 'off') {
+      srCompareEnabled = false;
+      if (srCompareToggle) srCompareToggle.checked = false;
+      superResEngine?.setCompareSplit(null);
+    } else if (srCompareEnabled) {
+      superResEngine?.setCompareSplit(srCompareRatio);
+    }
+    updateSuperResUI(srMetricsState);
+    if (persist) {
+      api.updateSettings({ superResMode: nextMode }).catch(() => {});
+    }
+    if (showOsdMsg) {
+      const label = SUPER_RES_MODE_MAP[nextMode]?.label || nextMode;
+      showOsd(nextMode === 'off' ? '超分辨率：已关闭' : `超分辨率：${label}`);
+    }
+  }
 
   function showOsd(text) {
     osdEl.textContent = text;
@@ -422,7 +579,8 @@ export async function renderPlayerView(container, app, params = {}) {
           !video.paused &&
           !isScrubbing &&
           speedPopover.classList.contains('hidden') &&
-          dmkPopover.classList.contains('hidden')
+          dmkPopover.classList.contains('hidden') &&
+          superResPopover.classList.contains('hidden')
         ) {
           stage.classList.add('controls-hidden');
         }
@@ -827,10 +985,19 @@ export async function renderPlayerView(container, app, params = {}) {
         <span class="tag tag-blue">${resolved.type === 'hls' ? 'HLS .m3u8' : 'MP4 直链'}</span>
         <span>${escapeHtml(currentSourceName)} · ${escapeHtml(routeName)}</span>
         ${resolved.quality ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
+        <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill" title="点击调整 GPU 实时超分辨率设置">超分</button>
         <button type="button" class="tag dmk-status-pill" id="player-danmaku-pill" title="点击打开右侧弹幕面板与诊断">弹幕加载中…</button>
       `;
       metaEl.querySelector('#player-danmaku-pill')?.addEventListener('click', openDanmakuSideTab);
+      metaEl.querySelector('#player-sr-pill')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        speedPopover.classList.add('hidden');
+        dmkPopover.classList.add('hidden');
+        stage.classList.remove('controls-hidden');
+        superResPopover.classList.remove('hidden');
+      });
       updateDanmakuStatusPill();
+      updateSuperResUI();
 
       // Determine exact resume position (preserveTime when switching source/route, else saved DB progress)
       const savedEntry = progressMap.get(Number(epObj.number));
@@ -1720,10 +1887,108 @@ export async function renderPlayerView(container, app, params = {}) {
     ctrlMute.innerHTML = video.volume === 0 ? icon('mute') : icon('volume');
   });
 
-  // Popovers (Speed & Danmaku Settings)
+  // Popovers (Super-Resolution, Speed & Danmaku Settings)
+  ctrlSuperResBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    speedPopover.classList.add('hidden');
+    dmkPopover.classList.add('hidden');
+    superResPopover.classList.toggle('hidden');
+    if (!superResPopover.classList.contains('hidden')) {
+      updateSuperResUI(superResEngine?.getDebugState());
+    }
+  });
+
+  superResPopover.querySelectorAll('[data-sr-mode]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const targetMode = btn.getAttribute('data-sr-mode');
+      setSuperResMode(targetMode);
+    });
+  });
+
+  const bindSrRange = (id, key, labelId, settingName) => {
+    const input = container.querySelector(`#${id}`);
+    const label = container.querySelector(`#${labelId}`);
+    if (!input || !label) return;
+    input.addEventListener('input', () => {
+      const val = Number(input.value);
+      srConfig[key] = val;
+      label.textContent = `${Math.round(val * 100)}%`;
+      superResEngine?.setConfig({ [key]: val });
+    });
+    input.addEventListener('change', () => {
+      api.updateSettings({ [settingName]: srConfig[key] }).catch(() => {});
+    });
+  };
+  bindSrRange('sr-strength', 'strength', 'sr-val-strength', 'superResStrength');
+  bindSrRange('sr-denoise', 'denoise', 'sr-val-denoise', 'superResDenoise');
+
+  container.querySelector('#sr-vivid-toggle')?.addEventListener('change', (e) => {
+    srConfig.vivid = e.target.checked;
+    superResEngine?.setConfig({ vivid: srConfig.vivid });
+    api.updateSettings({ superResVivid: srConfig.vivid }).catch(() => {});
+  });
+
+  srCompareToggle?.addEventListener('change', (e) => {
+    srCompareEnabled = e.target.checked;
+    if (srCompareEnabled && srConfig.mode === 'off') {
+      // Auto-enable balanced Anime4K when user turns on comparison from off state
+      setSuperResMode('anime4k-fast', { persist: true, showOsdMsg: false });
+    }
+    superResEngine?.setCompareSplit(srCompareEnabled ? srCompareRatio : null);
+    syncCompareOverlayGeometry();
+    showOsd(srCompareEnabled ? '已开启原画 / 超分分屏对比（可左右拖动）' : '已关闭分屏对比');
+  });
+
+  // Draggable Before/After Split-Screen Compare Divider
+  let isDraggingCompare = false;
+  const updateCompareFromClientX = (clientX) => {
+    const overlayRect = srCompareOverlay.getBoundingClientRect();
+    if (!overlayRect.width) return;
+    srCompareRatio = Math.max(0.05, Math.min(0.95, (clientX - overlayRect.left) / overlayRect.width));
+    srCompareDivider.style.left = `${srCompareRatio * 100}%`;
+    superResEngine?.setCompareSplit(srCompareRatio);
+  };
+  srCompareDivider.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    isDraggingCompare = true;
+    srCompareDivider.classList.add('dragging');
+    try {
+      srCompareDivider.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    updateCompareFromClientX(e.clientX);
+  });
+  srCompareDivider.addEventListener('pointermove', (e) => {
+    if (!isDraggingCompare) return;
+    e.stopPropagation();
+    updateCompareFromClientX(e.clientX);
+  });
+  const endCompareDrag = (e) => {
+    if (!isDraggingCompare) return;
+    e.stopPropagation();
+    isDraggingCompare = false;
+    srCompareDivider.classList.remove('dragging');
+    try {
+      if (srCompareDivider.hasPointerCapture(e.pointerId)) {
+        srCompareDivider.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+  srCompareDivider.addEventListener('pointerup', endCompareDrag);
+  srCompareDivider.addEventListener('pointercancel', endCompareDrag);
+  srCompareDivider.addEventListener('click', (e) => e.stopPropagation());
+  srCompareDivider.addEventListener('dblclick', (e) => e.stopPropagation());
+
   ctrlSpeedBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     dmkPopover.classList.add('hidden');
+    superResPopover.classList.add('hidden');
     speedPopover.classList.toggle('hidden');
   });
   speedPopover.querySelectorAll('.speed-option').forEach((btn) => {
@@ -1736,6 +2001,7 @@ export async function renderPlayerView(container, app, params = {}) {
   ctrlDmkSettings.addEventListener('click', (e) => {
     e.stopPropagation();
     speedPopover.classList.add('hidden');
+    superResPopover.classList.add('hidden');
     dmkPopover.classList.toggle('hidden');
     if (!dmkPopover.classList.contains('hidden')) {
       requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false));
@@ -1830,6 +2096,7 @@ export async function renderPlayerView(container, app, params = {}) {
     if (!e.target.closest('.popover-anchor')) {
       speedPopover.classList.add('hidden');
       dmkPopover.classList.add('hidden');
+      superResPopover.classList.add('hidden');
     }
   };
   document.addEventListener('click', onDocClick);
@@ -1861,6 +2128,7 @@ export async function renderPlayerView(container, app, params = {}) {
         headers: currentStream.headers,
         title: `${animeTitle} - ${currentEpisode?.title || `EP ${currentEpisode?.number || 1}`}`,
         startSec: Math.floor(video.currentTime || 0),
+        superResMode: settings.superResExternalSync !== false ? srConfig.mode : 'off',
       });
       if (res.ok) {
         showToast(res.message);
@@ -1966,6 +2234,14 @@ export async function renderPlayerView(container, app, params = {}) {
         e.preventDefault();
         toggleDanmaku();
         break;
+      case 'u':
+      case 'U': {
+        e.preventDefault();
+        const order = SUPER_RES_MODES.map((m) => m.id);
+        const nextMode = order[(order.indexOf(srConfig.mode) + 1) % order.length];
+        setSuperResMode(nextMode);
+        break;
+      }
       case 'n':
       case 'N':
         e.preventDefault();
@@ -2010,7 +2286,12 @@ export async function renderPlayerView(container, app, params = {}) {
   };
 
   const onFullscreenChange = () => {
-    setTimeout(() => danmakuEngine?.resize(), 60);
+    setTimeout(() => {
+      danmakuEngine?.resize();
+      superResEngine?.syncCanvasSize();
+      if (superResEngine?.isActive()) superResEngine.renderFrame(true);
+      syncCompareOverlayGeometry();
+    }, 60);
   };
 
   document.addEventListener('keydown', onKeyDown);
@@ -2052,6 +2333,10 @@ export async function renderPlayerView(container, app, params = {}) {
     danmakuEngine?.destroy();
     if (window.__ANIMER_DANMAKU_ENGINE__ === danmakuEngine) {
       delete window.__ANIMER_DANMAKU_ENGINE__;
+    }
+    superResEngine?.destroy();
+    if (window.__ANIMER_SUPERRES_ENGINE__ === superResEngine) {
+      delete window.__ANIMER_SUPERRES_ENGINE__;
     }
     streamController?.destroy();
   };

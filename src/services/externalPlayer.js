@@ -2,6 +2,9 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SHADERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets/shaders');
 
 function whichBinary(name) {
   try {
@@ -84,13 +87,39 @@ export function createExternalPlayerService(store) {
     return result;
   }
 
-  function buildLaunchSpec({ player, proxyUrl, rawUrl, headers = {}, title = '', startSec = 0, mode = null }) {
+  function resolveShaderForMode(mode) {
+    if (!mode || mode === 'off') return null;
+    const filename = mode === 'cas' ? 'animer-cas.glsl' : 'animer-anime4k.glsl';
+    const fullPath = path.join(SHADERS_DIR, filename);
+    return fs.existsSync(fullPath) ? fullPath : null;
+  }
+
+  function buildLaunchSpec({
+    player,
+    proxyUrl,
+    rawUrl,
+    headers = {},
+    title = '',
+    startSec = 0,
+    mode = null,
+    superResMode = null,
+  }) {
     const detected = detectPlayers();
+    const settings = store.getSettings();
     const useMode = mode || detected.mode || 'proxy';
     const playUrl = useMode === 'direct' && rawUrl ? rawUrl : proxyUrl || rawUrl;
     if (!playUrl) {
       throw new Error('缺少可播放的视频流地址');
     }
+
+    const activeSrMode =
+      superResMode !== null && superResMode !== undefined
+        ? superResMode
+        : settings.superResExternalSync !== false
+          ? settings.superResMode || 'off'
+          : 'off';
+    const shaderPath = resolveShaderForMode(activeSrMode);
+    const isAnime4k = activeSrMode === 'anime4k-fast' || activeSrMode === 'anime4k-hq';
 
     const cleanTitle = String(title || 'Animer').replace(/[\r\n]+/g, ' ').trim();
     const safeStart = Math.max(0, Math.floor(Number(startSec || 0)));
@@ -118,12 +147,16 @@ export function createExternalPlayerService(store) {
           '--mpv-demuxer-max-bytes=128MiB',
           '--mpv-demuxer-readahead-secs=30',
         ];
+        if (shaderPath) {
+          args.push(`--mpv-glsl-shaders=${shaderPath}`);
+          if (isAnime4k) args.push('--mpv-scale=ewa_lanczossharp');
+        }
         if (safeStart > 1) args.push(`--mpv-start=${safeStart}`);
         if (useMode === 'direct' && headerPairs.length > 0) {
           args.push(`--mpv-http-header-fields=${headerPairs.join(',')}`);
         }
         args.push(playUrl);
-        return { ok: true, command: info.cliPath, args, playUrl, method: 'cli' };
+        return { ok: true, command: info.cliPath, args, playUrl, method: 'cli', superResShader: shaderPath };
       }
 
       // macOS IINA URL scheme fallback
@@ -134,6 +167,7 @@ export function createExternalPlayerService(store) {
         args: ['-a', 'IINA', iinaUrl],
         playUrl,
         method: 'url-scheme',
+        superResShader: null,
       };
     }
 
@@ -157,12 +191,16 @@ export function createExternalPlayerService(store) {
         '--demuxer-max-bytes=128MiB',
         '--demuxer-readahead-secs=30',
       ];
+      if (shaderPath) {
+        args.push(`--glsl-shaders=${shaderPath}`);
+        if (isAnime4k) args.push('--scale=ewa_lanczossharp');
+      }
       if (safeStart > 1) args.push(`--start=${safeStart}`);
       if (useMode === 'direct' && headerPairs.length > 0) {
         args.push(`--http-header-fields=${headerPairs.join(',')}`);
       }
       args.push(playUrl);
-      return { ok: true, command: info.cliPath, args, playUrl, method: 'cli' };
+      return { ok: true, command: info.cliPath, args, playUrl, method: 'cli', superResShader: shaderPath };
     }
 
     throw new Error(`不支持的外置播放器: ${player}`);

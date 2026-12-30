@@ -15,7 +15,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.3',
+      currentVersion: '1.8.4',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -43,7 +43,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.3')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.4')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -269,6 +269,60 @@ export async function renderSettingsView(container) {
                 <option value="proxy" ${settings.externalPlayerMode !== 'direct' ? 'selected' : ''}>本地代理流（推荐）</option>
                 <option value="direct" ${settings.externalPlayerMode === 'direct' ? 'selected' : ''}>上游直链 + HTTP Header</option>
               </select>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Super-Resolution (Real-Time GPU Shaders) -->
+      <section class="settings-group">
+        <h2 class="settings-group-title">画质与超分辨率（GPU 实时着色器）</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认超分辨率模式</div>
+              <div class="settings-hint">基于 Apple Silicon WebGL2 Metal GPU 实时渲染，按实际视频帧率同步（低功耗），播放器内可按 <code>U</code> 键随时切换并开启分屏对比</div>
+            </div>
+            <div class="settings-control">
+              <select id="set-sr-mode" class="select">
+                <option value="off" ${(settings.superResMode || 'off') === 'off' ? 'selected' : ''}>关闭（原画直出）</option>
+                <option value="cas" ${settings.superResMode === 'cas' ? 'selected' : ''}>轻度锐化 (FidelityFX CAS · 适合 1080p)</option>
+                <option value="anime4k-fast" ${settings.superResMode === 'anime4k-fast' ? 'selected' : ''}>Anime4K 均衡（推荐 · 720p/1080p）</option>
+                <option value="anime4k-hq" ${settings.superResMode === 'anime4k-hq' ? 'selected' : ''}>Anime4K 极致（三通道去噪+线条细化 · 老番）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认锐化与线条强度</div>
+              <div class="settings-hint">控制线条修复与防振铃自适应锐化力度，当前 <strong class="tabular" id="set-sr-strength-val">${Math.round(Number(settings.superResStrength ?? 0.65) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-sr-strength" class="range-slider" style="width:150px" min="0" max="1" step="0.05" value="${Number(settings.superResStrength ?? 0.65)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认动漫降噪强度</div>
+              <div class="settings-hint">在 Anime4K 模式下平滑低码率色块噪点并保留黑线边缘，当前 <strong class="tabular" id="set-sr-denoise-val">${Math.round(Number(settings.superResDenoise ?? 0.35) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-sr-denoise" class="range-slider" style="width:150px" min="0" max="1" step="0.05" value="${Number(settings.superResDenoise ?? 0.35)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">外置播放器（IINA / mpv）自动联动 GLSL 超分着色器</div>
+              <div class="settings-hint">调用本机 IINA 或 mpv 时自动挂载内置 <code>animer-cas.glsl</code> / <code>animer-anime4k.glsl</code> 着色器与 <code>ewa_lanczossharp</code> 缩放器</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-sr-ext-sync" ${settings.superResExternalSync !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
             </div>
           </div>
         </div>
@@ -554,6 +608,15 @@ export async function renderSettingsView(container) {
     }
   });
 
+  container.querySelector('#set-sr-strength')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-sr-strength-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+  container.querySelector('#set-sr-denoise')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-sr-denoise-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+
   // ---- Save Settings & Other Controls ----
   container.querySelector('#save-settings-btn').addEventListener('click', async () => {
     try {
@@ -578,6 +641,10 @@ export async function renderSettingsView(container) {
         iinaPath: container.querySelector('#set-iina-path').value.trim(),
         mpvPath: container.querySelector('#set-mpv-path').value.trim(),
         externalPlayerMode: container.querySelector('#set-ext-mode').value,
+        superResMode: container.querySelector('#set-sr-mode').value || 'off',
+        superResStrength: Number(container.querySelector('#set-sr-strength').value ?? 0.65),
+        superResDenoise: Number(container.querySelector('#set-sr-denoise').value ?? 0.35),
+        superResExternalSync: container.querySelector('#set-sr-ext-sync').checked,
         skipOpSeconds: Math.max(10, Math.min(300, Number(container.querySelector('#set-skip-op').value || 85))),
         useCdnHlsFallback: container.querySelector('#set-cdn-hls').checked,
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),

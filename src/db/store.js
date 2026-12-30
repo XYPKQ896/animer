@@ -43,6 +43,11 @@ export const DEFAULT_SETTINGS = {
   danmakuShieldRules: [], // string[] of keywords or /regex/
   danmakuSearchHistory: [], // recent manual danmaku search queries
   danmakuDensity: 1.0,
+  superResMode: 'off', // 'off' | 'cas' | 'anime4k-fast' | 'anime4k-hq'
+  superResStrength: 0.65,
+  superResDenoise: 0.35,
+  superResVivid: false,
+  superResExternalSync: true,
   useCdnHlsFallback: true,
   autoCheckUpdates: true,
   updateRepo: 'XYPKQ896/animer',

@@ -632,4 +632,66 @@ test('Animer end-to-end backend verification', async (t) => {
     assert.ok(iinaSpec.args.includes('--mpv-cache=yes'));
     assert.ok(iinaSpec.args.includes('--mpv-demuxer-readahead-secs=30'));
   });
+
+  await t.test('12. Super-Resolution settings persistence & mpv/IINA GLSL shader injection', async () => {
+    // Verify default Super-Res settings
+    const initRes = await (await fetch(`${origin}/api/settings`)).json();
+    assert.equal(initRes.settings.superResMode, 'off');
+    assert.equal(initRes.settings.superResExternalSync, true);
+
+    // Update Super-Res settings and confirm persistence
+    const patchRes = await (
+      await fetch(`${origin}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          superResMode: 'anime4k-fast',
+          superResStrength: 0.75,
+          superResDenoise: 0.4,
+          superResVivid: true,
+        }),
+      })
+    ).json();
+    assert.equal(patchRes.settings.superResMode, 'anime4k-fast');
+    assert.equal(patchRes.settings.superResStrength, 0.75);
+    assert.equal(patchRes.settings.superResDenoise, 0.4);
+    assert.equal(patchRes.settings.superResVivid, true);
+
+    const fakeBin = path.join(tmpDir, 'fake-mpv-sr');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    app.store.updateSettings({ mpvPath: fakeBin, iinaPath: fakeBin });
+
+    // Anime4K mode attaches animer-anime4k.glsl + ewa_lanczossharp
+    const mpvA4k = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'SR Test',
+    });
+    assert.ok(mpvA4k.superResShader && mpvA4k.superResShader.endsWith('animer-anime4k.glsl'));
+    assert.ok(fs.existsSync(mpvA4k.superResShader));
+    assert.ok(mpvA4k.args.some((a) => a.startsWith('--glsl-shaders=') && a.endsWith('animer-anime4k.glsl')));
+    assert.ok(mpvA4k.args.includes('--scale=ewa_lanczossharp'));
+
+    // CAS mode attaches animer-cas.glsl on IINA without forcing ewa_lanczossharp
+    const iinaCas = app.externalPlayerService.buildLaunchSpec({
+      player: 'iina',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'SR Test',
+      superResMode: 'cas',
+    });
+    assert.ok(iinaCas.superResShader && iinaCas.superResShader.endsWith('animer-cas.glsl'));
+    assert.ok(fs.existsSync(iinaCas.superResShader));
+    assert.ok(iinaCas.args.some((a) => a.startsWith('--mpv-glsl-shaders=') && a.endsWith('animer-cas.glsl')));
+    assert.ok(!iinaCas.args.includes('--mpv-scale=ewa_lanczossharp'));
+
+    // Explicit off omits shader args
+    const mpvOff = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'SR Off',
+      superResMode: 'off',
+    });
+    assert.equal(mpvOff.superResShader, null);
+    assert.ok(!mpvOff.args.some((a) => a.includes('--glsl-shaders')));
+  });
 });
