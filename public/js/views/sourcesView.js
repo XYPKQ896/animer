@@ -1,6 +1,7 @@
 import { api, escapeHtml, formatRelativeTime } from '../api.js';
 import { icon } from '../components/icons.js';
 import { openCommunityImportModal, openSourceEditorModal } from '../components/modals.js';
+import { applyStagger } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 
 const TYPE_LABELS = {
@@ -177,6 +178,7 @@ export async function renderSourcesView(container, app) {
         }
       });
     });
+    applyStagger(listSlot, '.source-row', { stepMs: 28, maxItems: 10, className: 'stagger-row' });
   }
 
   async function loadSources() {
@@ -192,6 +194,7 @@ export async function renderSourcesView(container, app) {
 
   container.querySelector('#btn-check-all-sources').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
+    btn.classList.add('is-spinning');
     btn.disabled = true;
     try {
       const res = await api.checkAllSourcesHealth();
@@ -202,6 +205,7 @@ export async function renderSourcesView(container, app) {
     } catch (err) {
       showToast(`测速失败：${err.message}`);
     } finally {
+      btn.classList.remove('is-spinning');
       btn.disabled = false;
     }
   });

@@ -1,19 +1,39 @@
 import { api, escapeHtml } from '../api.js';
 import { icon } from './icons.js';
+import { applyStagger, enhanceImageFade, initSlidingIndicator, prefersReducedMotion } from './motion.js';
 import { showToast } from './toast.js';
 
 const modalRoot = () => document.getElementById('modal-root');
+let modalSessionId = 0;
+let closeTimer = null;
 
 export function closeModal() {
   const root = modalRoot();
-  if (!root) return;
-  root.classList.add('hidden');
-  root.innerHTML = '';
+  if (!root || root.classList.contains('hidden') || root.classList.contains('closing')) return;
+  clearTimeout(closeTimer);
+  const session = modalSessionId;
+
+  if (prefersReducedMotion()) {
+    root.classList.add('hidden');
+    root.innerHTML = '';
+    return;
+  }
+
+  root.classList.add('closing');
+  closeTimer = setTimeout(() => {
+    if (session !== modalSessionId) return;
+    root.classList.remove('closing');
+    root.classList.add('hidden');
+    root.innerHTML = '';
+  }, 170);
 }
 
 export function openModal(html, { wide = false, spotlight = false, onMount = null } = {}) {
   const root = modalRoot();
   if (!root) return;
+  modalSessionId += 1;
+  clearTimeout(closeTimer);
+  root.classList.remove('closing');
   const cls = ['modal-card', wide ? 'wide' : '', spotlight ? 'spotlight-card' : ''].filter(Boolean).join(' ');
   root.innerHTML = `<div class="${cls}">${html}</div>`;
   root.classList.remove('hidden');
@@ -94,6 +114,8 @@ export function openQuickSearchModal(navigate) {
                 navigate('detail', { id });
               });
             });
+            applyStagger(resultsEl, '.spotlight-item', { stepMs: 20, maxItems: 10, className: 'stagger-row' });
+            enhanceImageFade(resultsEl, '.spotlight-poster');
           } catch (err) {
             resultsEl.innerHTML = `<div style="padding:18px;text-align:center;color:#ff6961;font-size:13px">搜索失败：${escapeHtml(err.message)}</div>`;
           }
@@ -454,11 +476,14 @@ export function openCommunityImportModal({ onImported = null } = {}) {
           root.querySelector('#import-input-file').classList.toggle('hidden', mode !== 'file');
         };
 
+        const importTabsIndicator = initSlidingIndicator(root.querySelector('#import-mode-tabs'));
+
         root.querySelectorAll('#import-mode-tabs .segmented-btn').forEach((btn) => {
           btn.addEventListener('click', () => {
             mode = btn.getAttribute('data-imp-mode');
             root.querySelectorAll('#import-mode-tabs .segmented-btn').forEach((b) => b.classList.remove('active'));
             btn.classList.add('active');
+            importTabsIndicator.sync(true);
             updateModeUI();
           });
         });

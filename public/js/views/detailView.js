@@ -1,5 +1,6 @@
 import { api, escapeHtml, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
+import { applyStagger, enhanceImageFade } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 
 const FAV_OPTIONS = [
@@ -18,11 +19,21 @@ export async function renderDetailView(container, app, params = {}) {
   }
 
   container.innerHTML = `
-    <div class="page-container">
-      <div class="empty-state">
-        <div class="spinner" style="margin:0 auto 12px"></div>
-        <div>正在加载番剧详情与源匹配…</div>
+    <div class="detail-hero-wrap">
+      <div class="detail-hero">
+        <div class="detail-skeleton-cover"></div>
+        <div class="detail-skeleton-lines">
+          <div class="skeleton-line lg"></div>
+          <div class="skeleton-line md"></div>
+          <div class="skeleton-line full" style="margin-top:10px"></div>
+          <div class="skeleton-line full"></div>
+          <div class="skeleton-line short"></div>
+        </div>
       </div>
+    </div>
+    <div class="detail-body">
+      <div class="skeleton-panel"></div>
+      <div class="skeleton-panel"></div>
     </div>
   `;
 
@@ -185,6 +196,7 @@ export async function renderDetailView(container, app, params = {}) {
   `;
 
   // Favorite selector handler
+  enhanceImageFade(container, '.detail-cover');
   const favSelect = container.querySelector('#detail-fav-select');
   favSelect.addEventListener('change', async () => {
     const val = favSelect.value;
@@ -378,6 +390,7 @@ export async function renderDetailView(container, app, params = {}) {
         launchPlayer(currentSource.sourceId, currentSource.sourceName, routes, selectedRouteIdx, epObj);
       });
     });
+    applyStagger(body, '#detail-episode-grid .episode-btn', { stepMs: 14, maxItems: 16, className: 'stagger-row' });
 
     // Wire up Hero Play button once routes are available
     const heroPlayBtn = container.querySelector('#detail-play-primary');

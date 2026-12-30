@@ -1,6 +1,7 @@
 import { api, escapeHtml, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
 import { openShortcutsModal } from '../components/modals.js';
+import { applyStagger, initSlidingIndicator, replayAnimation } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 import { DanmakuEngine } from '../player/danmakuEngine.js';
 import { attachMediaStream } from '../player/hlsEngine.js';
@@ -345,6 +346,13 @@ export async function renderPlayerView(container, app, params = {}) {
   const ctrlDmkSettings = container.querySelector('#ctrl-danmaku-settings');
   const dmkPopover = container.querySelector('#danmaku-popover');
   const sideBody = container.querySelector('#side-panel-body');
+  const sideTabsIndicator = initSlidingIndicator(container.querySelector('#player-side-tabs'), {
+    itemSelector: '.side-tab-btn',
+  });
+  const dmkPopoverTabsIndicator = initSlidingIndicator(container.querySelector('#dmk-popover-tabs'), {
+    itemSelector: '.dmk-popover-tab',
+  });
+  let lastRenderedSideTab = '';
 
   danmakuEngine = new DanmakuEngine(canvas, video, dmkConfig);
   window.__ANIMER_DANMAKU_ENGINE__ = danmakuEngine;
@@ -485,6 +493,7 @@ export async function renderPlayerView(container, app, params = {}) {
     container.querySelectorAll('#player-side-tabs .side-tab-btn').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-side') === 'danmaku');
     });
+    sideTabsIndicator.sync(true);
     renderSidePanel();
   }
 
@@ -763,6 +772,11 @@ export async function renderPlayerView(container, app, params = {}) {
 
   function renderSidePanel() {
     const eps = currentRoutes[currentRouteIndex]?.episodes || [];
+    const tabChanged = activeSideTab !== lastRenderedSideTab;
+    lastRenderedSideTab = activeSideTab;
+    if (tabChanged) {
+      replayAnimation(sideBody, 'side-panel-reveal');
+    }
 
     if (activeSideTab === 'episodes') {
       sideBody.innerHTML = `
@@ -801,6 +815,9 @@ export async function renderPlayerView(container, app, params = {}) {
           if (ep) loadEpisodeStream(ep);
         });
       });
+      if (tabChanged) {
+        applyStagger(sideBody, '.episode-btn', { stepMs: 12, maxItems: 14, className: 'stagger-row' });
+      }
       return;
     }
 
@@ -1493,6 +1510,9 @@ export async function renderPlayerView(container, app, params = {}) {
     e.stopPropagation();
     speedPopover.classList.add('hidden');
     dmkPopover.classList.toggle('hidden');
+    if (!dmkPopover.classList.contains('hidden')) {
+      requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false));
+    }
   });
 
   // Popover tab switch (外观与速度 / 过滤与来源)
@@ -1501,6 +1521,7 @@ export async function renderPlayerView(container, app, params = {}) {
       e.stopPropagation();
       const target = tabBtn.getAttribute('data-dmk-pop-tab');
       dmkPopover.querySelectorAll('[data-dmk-pop-tab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+      dmkPopoverTabsIndicator.sync(true);
       dmkPopover.querySelector('#dmk-pop-pane-appearance')?.classList.toggle('hidden', target !== 'appearance');
       dmkPopover.querySelector('#dmk-pop-pane-filter')?.classList.toggle('hidden', target !== 'filter');
     });
@@ -1573,6 +1594,7 @@ export async function renderPlayerView(container, app, params = {}) {
     container.querySelectorAll('#player-side-tabs .side-tab-btn').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-side') === 'danmaku');
     });
+    sideTabsIndicator.sync(true);
     renderSidePanel();
     setTimeout(() => sideBody.querySelector('#dmk-shield-input')?.focus(), 40);
   });
@@ -1591,6 +1613,7 @@ export async function renderPlayerView(container, app, params = {}) {
       activeSideTab = btn.getAttribute('data-side');
       container.querySelectorAll('#player-side-tabs .side-tab-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
+      sideTabsIndicator.sync(true);
       renderSidePanel();
     });
   });
@@ -1793,6 +1816,8 @@ export async function renderPlayerView(container, app, params = {}) {
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     document.removeEventListener('click', onDocClick);
     window.removeEventListener('pagehide', persistProgressBeacon);
+    sideTabsIndicator.destroy();
+    dmkPopoverTabsIndicator.destroy();
     danmakuEngine?.destroy();
     if (window.__ANIMER_DANMAKU_ENGINE__ === danmakuEngine) {
       delete window.__ANIMER_DANMAKU_ENGINE__;

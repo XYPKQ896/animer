@@ -1,4 +1,5 @@
 import { api, escapeHtml, formatRelativeTime } from '../api.js';
+import { applyStagger } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 
 function formatBytes(bytes) {
@@ -14,7 +15,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.0',
+      currentVersion: '1.8.1',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -42,7 +43,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.0')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.1')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -641,4 +642,6 @@ export async function renderSettingsView(container) {
       showToast(`导入失败：${err.message}`);
     }
   });
+
+  applyStagger(container, '.settings-group', { stepMs: 38, maxItems: 6, className: 'stagger-row' });
 }

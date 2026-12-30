@@ -1,5 +1,6 @@
 import { api, escapeHtml, formatRelativeTime, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
+import { applyStagger, enhanceImageFade, initSlidingIndicator } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 
 const STATUS_LABELS = {
@@ -91,6 +92,8 @@ export async function renderLibraryView(container, app, params = {}) {
     slot.querySelectorAll('.anime-card').forEach((card) => {
       card.addEventListener('click', () => app.navigate('detail', { id: card.getAttribute('data-anime-id') }));
     });
+    applyStagger(slot, '.anime-card', { stepMs: 26, maxItems: 12 });
+    enhanceImageFade(slot, '.anime-poster');
   }
 
   async function renderHistory() {
@@ -174,6 +177,8 @@ export async function renderLibraryView(container, app, params = {}) {
         renderHistory();
       });
     });
+    applyStagger(slot, '.history-item', { stepMs: 24, maxItems: 12, className: 'stagger-row' });
+    enhanceImageFade(slot, '.continue-thumb');
   }
 
   async function renderTab() {
@@ -181,11 +186,14 @@ export async function renderLibraryView(container, app, params = {}) {
     else await renderFavorites();
   }
 
+  const tabIndicator = initSlidingIndicator(container.querySelector('#library-main-tabs'));
+
   container.querySelectorAll('#library-main-tabs .segmented-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeTab = btn.getAttribute('data-tab');
       container.querySelectorAll('#library-main-tabs .segmented-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
+      tabIndicator.sync(true);
       renderTab();
     });
   });

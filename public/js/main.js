@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { hydrateIcons } from './components/icons.js';
 import { closeModal, openQuickSearchModal, openShortcutsModal } from './components/modals.js';
+import { initSlidingIndicator, replayAnimation } from './components/motion.js';
 import { showToast } from './components/toast.js';
 import { renderDetailView } from './views/detailView.js';
 import { renderLibraryView } from './views/libraryView.js';
@@ -30,10 +31,15 @@ const app = {
     activePlaySession: null,
   },
   currentTeardown: null,
+  sidebarIndicator: null,
+  _hasNavigatedOnce: false,
 
   setTopbarTitle(title) {
     const el = document.getElementById('topbar-title');
-    if (el) el.textContent = title;
+    if (el && el.textContent !== title) {
+      el.textContent = title;
+      replayAnimation(el, 'title-swap');
+    }
   },
 
   updateSourcesCountBadge(count) {
@@ -74,6 +80,8 @@ const app = {
     document.querySelectorAll('.sidebar-nav .nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-route') === activeNavRoute);
     });
+    this.sidebarIndicator?.sync(Boolean(this._hasNavigatedOnce));
+    this._hasNavigatedOnce = true;
 
     // Show back button on sub-views
     const backBtn = document.getElementById('topbar-back-btn');
@@ -143,6 +151,14 @@ async function bootstrap() {
   if (window.__ANIMER_NATIVE_MACOS__ || navigator.userAgent.includes('AnimerMacApp')) {
     document.documentElement.classList.add('macos-native-window');
   }
+
+  // Fluid macOS sidebar active pill indicator
+  app.sidebarIndicator = initSlidingIndicator(document.querySelector('.sidebar-nav'), {
+    itemSelector: '.nav-item',
+    activeSelector: '.active',
+    indicatorClass: 'nav-active-indicator',
+    axis: 'y',
+  });
 
   // Sidebar navigation (top-level sections reset sub-page back stack)
   document.querySelectorAll('.sidebar-nav .nav-item').forEach((btn) => {

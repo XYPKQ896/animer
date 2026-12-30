@@ -1,5 +1,6 @@
 import { api, escapeHtml } from '../api.js';
 import { icon } from '../components/icons.js';
+import { applyStagger, enhanceImageFade, initSlidingIndicator } from '../components/motion.js';
 import { renderAnimeCard } from './scheduleView.js';
 
 export async function renderSearchView(container, app, params = {}) {
@@ -90,6 +91,8 @@ export async function renderSearchView(container, app, params = {}) {
       resultsSlot.querySelectorAll('.anime-card').forEach((card) => {
         card.addEventListener('click', () => app.navigate('detail', { id: card.getAttribute('data-anime-id') }));
       });
+      applyStagger(resultsSlot, '.anime-card', { stepMs: 26, maxItems: 12 });
+      enhanceImageFade(resultsSlot, '.anime-poster');
     } catch (err) {
       resultsSlot.innerHTML = `<div class="empty-state"><div class="empty-state-title">搜索失败</div><div>${escapeHtml(err.message)}</div></div>`;
     }
@@ -100,11 +103,14 @@ export async function renderSearchView(container, app, params = {}) {
     executeSearch(input.value);
   });
 
+  const sortIndicator = initSlidingIndicator(container.querySelector('#search-sort-control'));
+
   container.querySelectorAll('#search-sort-control .segmented-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       sort = btn.getAttribute('data-sort');
       container.querySelectorAll('#search-sort-control .segmented-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
+      sortIndicator.sync(true);
       if (input.value.trim()) executeSearch(input.value);
     });
   });

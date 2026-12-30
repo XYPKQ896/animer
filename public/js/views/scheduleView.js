@@ -1,5 +1,6 @@
 import { api, escapeHtml, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
+import { applyStagger, enhanceImageFade, initSlidingIndicator, replayAnimation } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 
 const WEEKDAY_LABELS = [
@@ -140,6 +141,8 @@ export async function renderScheduleView(container, app) {
           app.navigate('player', { id, ep, sourceId, routeName });
         });
       });
+      applyStagger(slot, '.continue-card', { stepMs: 36, maxItems: 4 });
+      enhanceImageFade(slot, '.continue-thumb');
     } catch {
       slot.innerHTML = '';
     }
@@ -155,7 +158,10 @@ export async function renderScheduleView(container, app) {
     const items = dayObj?.items || [];
 
     const wd = WEEKDAY_LABELS.find((w) => w.id === selectedDay);
-    if (heading) heading.textContent = `${wd?.full || ''}放送`;
+    if (heading) {
+      heading.textContent = `${wd?.full || ''}放送`;
+      replayAnimation(heading, 'title-swap');
+    }
     if (countLabel) countLabel.textContent = `共 ${items.length} 部`;
 
     if (items.length === 0) {
@@ -205,6 +211,7 @@ export async function renderScheduleView(container, app) {
       const openFeaturedDetail = () => app.navigate('detail', { id: featured.id });
       spotlightSlot.querySelector('#spotlight-detail-btn')?.addEventListener('click', openFeaturedDetail);
       spotlightSlot.querySelector('#spotlight-poster-btn')?.addEventListener('click', openFeaturedDetail);
+      enhanceImageFade(spotlightSlot, '.hero-spotlight-poster');
     }
 
     gridSlot.innerHTML = `<div class="anime-grid">${items.map(renderAnimeCard).join('')}</div>`;
@@ -218,6 +225,8 @@ export async function renderScheduleView(container, app) {
         }
       });
     });
+    applyStagger(gridSlot, '.anime-card', { stepMs: 28, maxItems: 12 });
+    enhanceImageFade(gridSlot, '.anime-poster');
   }
 
   async function loadCalendar(forceRefresh = false) {
@@ -241,19 +250,30 @@ export async function renderScheduleView(container, app) {
     }
   }
 
+  const weekdayIndicator = initSlidingIndicator(container.querySelector('#weekday-segmented'));
+
   container.querySelectorAll('#weekday-segmented .segmented-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       selectedDay = Number(btn.getAttribute('data-day'));
       app.state.selectedWeekday = selectedDay;
       container.querySelectorAll('#weekday-segmented .segmented-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
+      weekdayIndicator.sync(true);
       renderSelectedDay();
     });
   });
 
-  container.querySelector('#schedule-refresh-btn')?.addEventListener('click', async () => {
+  container.querySelector('#schedule-refresh-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.classList.add('is-spinning');
+    btn.disabled = true;
     showToast('正在刷新 Bangumi 放送表…');
-    await loadCalendar(true);
+    try {
+      await loadCalendar(true);
+    } finally {
+      btn.classList.remove('is-spinning');
+      btn.disabled = false;
+    }
   });
 
   await Promise.all([loadContinueWatching(), loadCalendar(false)]);

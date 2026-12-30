@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from './motion.js';
+
 /**
  * Lightweight macOS-style toast notifications with optional action button.
  */
@@ -13,26 +15,34 @@ export function showToast(message, options = {}) {
   textSpan.textContent = message;
   el.appendChild(textSpan);
 
+  let dismissed = false;
+  let timer = null;
+
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    clearTimeout(timer);
+    if (prefersReducedMotion()) {
+      el.remove();
+      return;
+    }
+    el.classList.add('toast-leaving');
+    setTimeout(() => el.remove(), 190);
+  };
+
   if (actionLabel && typeof onAction === 'function') {
     const btn = document.createElement('button');
     btn.className = 'toast-action';
     btn.textContent = actionLabel;
     btn.addEventListener('click', () => {
       onAction();
-      el.remove();
+      dismiss();
     });
     el.appendChild(btn);
   }
 
   container.appendChild(el);
-  const timer = setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 180ms ease';
-    setTimeout(() => el.remove(), 200);
-  }, duration);
+  timer = setTimeout(dismiss, duration);
 
-  return () => {
-    clearTimeout(timer);
-    el.remove();
-  };
+  return dismiss;
 }
