@@ -15,10 +15,10 @@ export async function renderSearchView(container, app, params = {}) {
         </div>
       </div>
 
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:22px">
-        <form id="search-page-form" style="display:flex;gap:8px;flex:1;min-width:260px;max-width:560px">
-          <input type="text" id="search-page-input" class="input" style="flex:1;height:38px" placeholder="输入中文名、日文原名或关键词（如：芙莉莲、孤独摇滚、药屋少女）…" value="${escapeHtml(query)}" />
-          <button type="submit" class="btn btn-primary" style="height:38px;padding:0 18px">${icon('search')} 搜索</button>
+      <div class="search-hero-bar">
+        <form id="search-page-form" style="display:flex;gap:8px;flex:1;min-width:260px;max-width:600px">
+          <input type="text" id="search-page-input" class="input" style="flex:1;height:42px;font-size:14px" placeholder="输入中文名、日文原名或关键词（如：芙莉莲、孤独摇滚、药屋少女）…" value="${escapeHtml(query)}" />
+          <button type="submit" class="btn btn-primary" style="height:42px;padding:0 20px">${icon('search')} 搜索</button>
         </form>
 
         <div class="segmented" id="search-sort-control">
@@ -46,10 +46,10 @@ export async function renderSearchView(container, app, params = {}) {
       resultsSlot.innerHTML = `
         <div class="empty-state">
           <div class="empty-state-title">输入关键词开始搜索</div>
-          <div style="margin-bottom:14px">支持中文译名、日文原名或英文简称</div>
-          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <div style="margin-bottom:16px">支持中文译名、日文原名或英文简称</div>
+          <div class="search-quick-tags">
             ${['葬送的芙莉莲', '药屋少女的呢喃', '孤独摇滚', '胆大党', '迷宫饭']
-              .map((kw) => `<button class="btn btn-sm" data-quick-kw="${escapeHtml(kw)}">${escapeHtml(kw)}</button>`)
+              .map((kw) => `<button class="search-quick-tag" data-quick-kw="${escapeHtml(kw)}">${escapeHtml(kw)}</button>`)
               .join('')}
           </div>
         </div>

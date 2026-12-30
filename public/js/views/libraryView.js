@@ -67,6 +67,7 @@ export async function renderLibraryView(container, app, params = {}) {
                      <article class="anime-card" data-anime-id="${escapeHtml(f.anime_id)}">
                        <div class="anime-poster-wrap">
                          <img class="anime-poster" src="${escapeHtml(f.cover || '/demo-upstream/posters/frieren.svg')}" alt="${escapeHtml(title)}" loading="lazy" />
+                         <span class="poster-hover-play" aria-hidden="true">${icon('play')}</span>
                          ${f.score > 0 ? `<span class="poster-score">${icon('star')}${Number(f.score).toFixed(1)}</span>` : ''}
                          <span class="poster-badge">${STATUS_LABELS[f.status] || f.status}</span>
                        </div>
@@ -113,7 +114,10 @@ export async function renderLibraryView(container, app, params = {}) {
                    const title = h.anime_title_cn || h.anime_title || `番剧 #${h.anime_id}`;
                    return `
                      <div class="history-item">
-                       <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" style="cursor:pointer" data-open-detail="${escapeHtml(h.anime_id)}" />
+                       <div class="continue-thumb-wrap" style="cursor:pointer" data-open-detail="${escapeHtml(h.anime_id)}">
+                         <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                         <span class="continue-play-overlay" aria-hidden="true">${icon('play')}</span>
+                       </div>
                        <div style="flex:1;min-width:0">
                          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                            <span style="font-weight:600;font-size:14px;cursor:pointer" data-open-detail="${escapeHtml(h.anime_id)}">${escapeHtml(title)}</span>

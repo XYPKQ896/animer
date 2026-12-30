@@ -34,6 +34,7 @@ export function renderAnimeCard(item) {
     <article class="anime-card" data-anime-id="${escapeHtml(item.id)}" tabindex="0" role="button">
       <div class="anime-poster-wrap">
         <img class="anime-poster" src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" />
+        <span class="poster-hover-play" aria-hidden="true">${icon('play')}</span>
         ${scoreHtml}
         ${epBadge}
       </div>
@@ -70,6 +71,7 @@ export async function renderScheduleView(container, app) {
       </div>
 
       <div id="schedule-banner-slot"></div>
+      <div id="schedule-spotlight-slot"></div>
       <div id="continue-watching-slot"></div>
 
       <section class="section-block">
@@ -108,7 +110,10 @@ export async function renderScheduleView(container, app) {
                 const displayTitle = h.anime_title_cn || h.anime_title || `番剧 #${h.anime_id}`;
                 return `
                   <div class="continue-card" data-resume-anime="${escapeHtml(h.anime_id)}" data-resume-ep="${h.episode_number}" data-resume-source="${escapeHtml(h.source_id || '')}" data-resume-route="${escapeHtml(h.route_name || '')}">
-                    <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                    <div class="continue-thumb-wrap">
+                      <img class="continue-thumb" src="${escapeHtml(h.cover || '/demo-upstream/posters/frieren.svg')}" alt="" />
+                      <span class="continue-play-overlay" aria-hidden="true">${icon('play')}</span>
+                    </div>
                     <div class="continue-meta">
                       <div class="continue-title">${escapeHtml(displayTitle)}</div>
                       <div class="continue-sub tabular">第 ${h.episode_number} 话 · ${formatTime(h.position_sec)}${h.duration_sec > 0 ? ' / ' + formatTime(h.duration_sec) : ''}</div>
@@ -142,6 +147,7 @@ export async function renderScheduleView(container, app) {
 
   function renderSelectedDay() {
     if (!calendarData) return;
+    const spotlightSlot = container.querySelector('#schedule-spotlight-slot');
     const gridSlot = container.querySelector('#schedule-grid-slot');
     const heading = container.querySelector('#schedule-day-heading');
     const countLabel = container.querySelector('#schedule-count-label');
@@ -153,6 +159,7 @@ export async function renderScheduleView(container, app) {
     if (countLabel) countLabel.textContent = `共 ${items.length} 部`;
 
     if (items.length === 0) {
+      if (spotlightSlot) spotlightSlot.innerHTML = '';
       gridSlot.innerHTML = `
         <div class="empty-state">
           <div class="empty-state-title">当日暂无放送条目</div>
@@ -160,6 +167,44 @@ export async function renderScheduleView(container, app) {
         </div>
       `;
       return;
+    }
+
+    // Feature top-rated anime of the selected day in the cinema Spotlight Hero
+    if (spotlightSlot) {
+      const featured = [...items].sort((a, b) => Number(b.score || 0) - Number(a.score || 0))[0];
+      const fTitle = featured.titleCn || featured.title || '未命名番剧';
+      const fOrig = featured.title && featured.title !== fTitle ? featured.title : '';
+      const fCover = featured.cover || '/demo-upstream/posters/frieren.svg';
+      const eyebrowText = selectedDay === todayId ? `今日精选 · ${wd?.full || ''}放送` : `${wd?.full || ''}精选`;
+      spotlightSlot.innerHTML = `
+        <section class="schedule-spotlight" aria-label="精选番剧">
+          <div class="spotlight-bg" style="background-image:url('${escapeHtml(fCover)}')"></div>
+          <div class="spotlight-scrim"></div>
+          <div class="spotlight-content">
+            <div style="min-width:0">
+              <div class="spotlight-eyebrow">${escapeHtml(eyebrowText)}</div>
+              <h2 class="spotlight-title">${escapeHtml(fTitle)}</h2>
+              ${fOrig ? `<div class="spotlight-orig">${escapeHtml(fOrig)}</div>` : ''}
+              <div class="spotlight-meta">
+                ${featured.score > 0 ? `<span class="spotlight-score">${icon('star')} ${Number(featured.score).toFixed(1)}</span>` : ''}
+                ${featured.totalEpisodes > 0 ? `<span class="tag tabular">共 ${featured.totalEpisodes} 话</span>` : ''}
+                ${featured.airDate ? `<span class="tabular">首播 ${escapeHtml(featured.airDate)}</span>` : ''}
+              </div>
+              <div class="spotlight-actions">
+                <button class="btn btn-primary" id="spotlight-play-btn">${icon('play')} 立即观看</button>
+                <button class="btn btn-glass" id="spotlight-detail-btn">查看详情</button>
+              </div>
+            </div>
+            <img class="hero-spotlight-poster" id="spotlight-poster-btn" src="${escapeHtml(fCover)}" alt="${escapeHtml(fTitle)}" />
+          </div>
+        </section>
+      `;
+      spotlightSlot.querySelector('#spotlight-play-btn')?.addEventListener('click', () => {
+        app.navigate('player', { id: featured.id, ep: 1 });
+      });
+      const openFeaturedDetail = () => app.navigate('detail', { id: featured.id });
+      spotlightSlot.querySelector('#spotlight-detail-btn')?.addEventListener('click', openFeaturedDetail);
+      spotlightSlot.querySelector('#spotlight-poster-btn')?.addEventListener('click', openFeaturedDetail);
     }
 
     gridSlot.innerHTML = `<div class="anime-grid">${items.map(renderAnimeCard).join('')}</div>`;
