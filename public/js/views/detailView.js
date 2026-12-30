@@ -284,27 +284,53 @@ export async function renderDetailView(container, app, params = {}) {
       });
     });
 
+    let streamHoverTimer = null;
+    const scheduleStreamPrefetch = (epObj) => {
+      if (!epObj?.url || !currentSource?.sourceId) return;
+      clearTimeout(streamHoverTimer);
+      streamHoverTimer = setTimeout(() => {
+        if (isCurrent()) {
+          api.prefetchEpisodeStream(currentSource.sourceId, epObj.url, { prewarmHls: true });
+        }
+      }, 160);
+    };
+    const cancelStreamPrefetch = () => clearTimeout(streamHoverTimer);
+
     body.querySelectorAll('#detail-episode-grid .episode-btn').forEach((btn) => {
+      const epObj = episodes[Number(btn.getAttribute('data-ep-idx'))];
       btn.addEventListener('click', () => {
-        const epObj = episodes[Number(btn.getAttribute('data-ep-idx'))];
         if (!epObj) return;
         launchPlayer(currentSource.sourceId, currentSource.sourceName, routes, selectedRouteIdx, epObj);
       });
+      if (epObj) {
+        btn.addEventListener('mouseenter', () => scheduleStreamPrefetch(epObj));
+        btn.addEventListener('focus', () => scheduleStreamPrefetch(epObj));
+        btn.addEventListener('mouseleave', cancelStreamPrefetch);
+        btn.addEventListener('blur', cancelStreamPrefetch);
+      }
     });
     applyStagger(body, '#detail-episode-grid .episode-btn', { stepMs: 14, maxItems: 16, className: 'stagger-row' });
 
     // Wire up Hero Play button once routes are available
     const heroPlayBtn = container.querySelector('#detail-play-primary');
     if (heroPlayBtn) {
+      const resolvePrimaryEp = () => {
+        if (!episodes.length) return null;
+        const targetEpNum = latestProgress ? Number(latestProgress.episode_number) : episodes[0].number;
+        return episodes.find((e) => Number(e.number) === targetEpNum) || episodes[0];
+      };
       heroPlayBtn.onclick = () => {
-        if (!episodes.length) {
+        const targetEp = resolvePrimaryEp();
+        if (!targetEp) {
           showToast('当前源暂无可播放分集，请先选择可用动漫源');
           return;
         }
-        const targetEpNum = latestProgress ? Number(latestProgress.episode_number) : episodes[0].number;
-        const targetEp = episodes.find((e) => Number(e.number) === targetEpNum) || episodes[0];
         launchPlayer(currentSource.sourceId, currentSource.sourceName, routes, selectedRouteIdx, targetEp);
       };
+      heroPlayBtn.onmouseenter = () => scheduleStreamPrefetch(resolvePrimaryEp());
+      heroPlayBtn.onfocus = () => scheduleStreamPrefetch(resolvePrimaryEp());
+      heroPlayBtn.onmouseleave = cancelStreamPrefetch;
+      heroPlayBtn.onblur = cancelStreamPrefetch;
     }
   }
 

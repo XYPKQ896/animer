@@ -469,4 +469,167 @@ test('Animer end-to-end backend verification', async (t) => {
     const cssResp2 = await fetch(`${origin}/css/app.css`, { headers: { 'If-None-Match': cssEtag } });
     assert.equal(cssResp2.status, 304);
   });
+
+  await t.test('10. HLS proxy prefetches segments into RAM cache, serves 206 Range from cache, retries 503, and supports prewarm', async () => {
+    const hits = new Map();
+    let seg2FlakyAttempts = 0;
+    const segPayloads = {
+      '/hls/init.mp4': Buffer.alloc(512, 0x11),
+      '/hls/seg_0.m4s': Buffer.alloc(4096, 0x22),
+      '/hls/seg_1.m4s': Buffer.alloc(4096, 0x33),
+      '/hls/seg_2.m4s': Buffer.alloc(4096, 0x44),
+      '/hls/seg_3.m4s': Buffer.alloc(4096, 0x55),
+    };
+
+    const mockHlsServer = await startMockServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      hits.set(u.pathname, (hits.get(u.pathname) || 0) + 1);
+
+      if (u.pathname === '/hls/master.m3u8') {
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+        res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\n720p.m3u8\n');
+        return;
+      }
+      if (u.pathname === '/hls/720p.m3u8') {
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+        res.end(
+          [
+            '#EXTM3U',
+            '#EXT-X-VERSION:7',
+            '#EXT-X-TARGETDURATION:3',
+            '#EXT-X-PLAYLIST-TYPE:VOD',
+            '#EXT-X-MAP:URI="init.mp4"',
+            '#EXTINF:3.0,',
+            'seg_0.m4s',
+            '#EXTINF:3.0,',
+            'seg_1.m4s',
+            '#EXTINF:3.0,',
+            'seg_2.m4s',
+            '#EXTINF:3.0,',
+            'seg_3.m4s',
+            '#EXT-X-ENDLIST',
+          ].join('\n')
+        );
+        return;
+      }
+      if (u.pathname === '/hls/seg_2.m4s' && seg2FlakyAttempts === 0) {
+        seg2FlakyAttempts += 1;
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('Temporary upstream 503');
+        return;
+      }
+      const payload = segPayloads[u.pathname];
+      if (payload) {
+        res.writeHead(200, {
+          'Content-Type': u.pathname.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment',
+          'Content-Length': payload.length,
+        });
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+    t.after(() => mockHlsServer.close());
+
+    // Register & prewarm session via /api/proxy/register + /api/proxy/prewarm
+    const regResp = await fetch(`${origin}/api/proxy/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: `${mockHlsServer.origin}/hls/master.m3u8`, type: 'hls' }),
+    });
+    const reg = await regResp.json();
+    assert.equal(reg.isHls, true);
+
+    const warmResp = await fetch(`${origin}/api/proxy/prewarm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: reg.token }),
+    });
+    const warm = await warmResp.json();
+    assert.equal(warm.ok, true);
+    assert.equal(warm.warming, true);
+
+    // Give prewarm background fetch a brief moment to populate VOD playlist + initial segments
+    await new Promise((r) => setTimeout(r, 120));
+
+    const masterResp = await fetch(`${origin}${reg.proxyPath}`);
+    const masterText = await masterResp.text();
+    const variantPath = masterText.split('\n').find((l) => l.startsWith('/api/proxy/stream/'));
+    assert.ok(variantPath);
+
+    // Media playlist should already be cached from prewarm
+    const mediaResp = await fetch(`${origin}${variantPath}`);
+    assert.equal(mediaResp.status, 200);
+    assert.equal(mediaResp.headers.get('x-animer-proxy-cache'), 'HIT');
+    const mediaText = await mediaResp.text();
+    const segPaths = mediaText.split('\n').filter((l) => l.startsWith('/api/proxy/stream/'));
+    assert.equal(segPaths.length, 4);
+
+    // First segment should serve from RAM cache (HIT or COALESCE)
+    const seg0Resp = await fetch(`${origin}${segPaths[0]}`);
+    assert.equal(seg0Resp.status, 200);
+    assert.ok(['HIT', 'COALESCE'].includes(seg0Resp.headers.get('x-animer-proxy-cache')));
+    const seg0Buf = Buffer.from(await seg0Resp.arrayBuffer());
+    assert.deepEqual(seg0Buf, segPayloads['/hls/seg_0.m4s']);
+
+    // Wait briefly for lookahead prefetch of seg_2 (which hits transient 503 once and auto-retries!)
+    const seg2Resp = await fetch(`${origin}${segPaths[2]}`);
+    assert.equal(seg2Resp.status, 200);
+    const seg2Buf = Buffer.from(await seg2Resp.arrayBuffer());
+    assert.deepEqual(seg2Buf, segPayloads['/hls/seg_2.m4s']);
+    assert.equal(seg2FlakyAttempts, 1, 'Transient 503 should have been encountered and transparently retried');
+
+    // Byte-range request on cached seg_0 must return 206 Partial Content without hitting upstream again
+    const seg0HitsBefore = hits.get('/hls/seg_0.m4s') || 0;
+    const rangeResp = await fetch(`${origin}${segPaths[0]}`, { headers: { Range: 'bytes=0-15' } });
+    assert.equal(rangeResp.status, 206);
+    assert.equal(rangeResp.headers.get('x-animer-proxy-cache'), 'HIT');
+    assert.equal(rangeResp.headers.get('content-range'), 'bytes 0-15/4096');
+    const rangeBuf = Buffer.from(await rangeResp.arrayBuffer());
+    assert.equal(rangeBuf.length, 16);
+    assert.equal(hits.get('/hls/seg_0.m4s'), seg0HitsBefore, 'Range request on cached segment must not hit upstream');
+  });
+
+  await t.test('11. Stream resolution caches/deduplicates calls and external players include smooth buffer flags', async () => {
+    const epUrl = `${origin}/demo-upstream/protected-hls/master.m3u8?ep=cache-test`;
+    const [r1, r2] = await Promise.all([
+      fetch(`${origin}/api/sources/animer-builtin-demo/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episodeUrl: epUrl }),
+      }).then((r) => r.json()),
+      fetch(`${origin}/api/sources/animer-builtin-demo/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ episodeUrl: epUrl }),
+      }).then((r) => r.json()),
+    ]);
+    assert.ok(r1.token && r1.token === r2.token);
+    assert.equal(r1.proxyPath, r2.proxyPath);
+
+    const fakeBin = path.join(tmpDir, 'fake-mpv-2');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    app.store.updateSettings({ mpvPath: fakeBin, iinaPath: fakeBin });
+
+    const mpvSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: r1.proxyUrl,
+      rawUrl: r1.rawUrl,
+      title: 'Cache Test',
+      mode: 'proxy',
+    });
+    assert.ok(mpvSpec.args.includes('--cache=yes'));
+    assert.ok(mpvSpec.args.includes('--demuxer-readahead-secs=30'));
+
+    const iinaSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'iina',
+      proxyUrl: r1.proxyUrl,
+      rawUrl: r1.rawUrl,
+      title: 'Cache Test',
+      mode: 'proxy',
+    });
+    assert.ok(iinaSpec.args.includes('--mpv-cache=yes'));
+    assert.ok(iinaSpec.args.includes('--mpv-demuxer-readahead-secs=30'));
+  });
 });

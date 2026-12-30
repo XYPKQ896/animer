@@ -126,6 +126,18 @@ export async function renderPlayerView(container, app, params = {}) {
   let skipOpSeconds = Number(settings.skipOpSeconds || 85);
   let hideControlsTimer = null;
   let osdTimer = null;
+  let waitingOverlayTimer = null;
+  let seekCommitTimer = null;
+  let seekPersistTimer = null;
+  let hoverPrefetchTimer = null;
+  let pendingSeekTarget = null;
+  let pendingSeekDelta = 0;
+  let lastSeekTapTs = 0;
+  let isScrubbing = false;
+  let scrubRatio = 0;
+  let lastTimeLabel = '';
+  let streamLoadSeq = 0;
+  let prefetchedNextKey = '';
   let lastSavedSec = -1;
   let saveTimer = null;
   let isDestroyed = false;
@@ -168,7 +180,7 @@ export async function renderPlayerView(container, app, params = {}) {
       <div class="player-primary">
         <!-- Video Cinema Stage -->
         <div class="video-stage" id="video-stage">
-          <video id="animer-video" playsinline preload="metadata"></video>
+          <video id="animer-video" playsinline preload="auto"></video>
           <canvas id="danmaku-canvas" class="danmaku-canvas"></canvas>
 
           <div class="video-overlay-status" id="video-loading-overlay">
@@ -183,9 +195,13 @@ export async function renderPlayerView(container, app, params = {}) {
             <div class="scrubber-wrap" id="scrubber-wrap">
               <div class="scrubber-hover-tip" id="scrubber-hover-tip">00:00</div>
               <div class="scrubber-track">
-                <div class="scrubber-buffered" id="scrubber-buffered" style="width:0%"></div>
-                <div class="scrubber-played" id="scrubber-played" style="width:0%"></div>
-                <div class="scrubber-thumb" id="scrubber-thumb" style="left:0%"></div>
+                <div class="scrubber-rail">
+                  <div class="scrubber-buffered" id="scrubber-buffered"></div>
+                  <div class="scrubber-played" id="scrubber-played"></div>
+                </div>
+                <div class="scrubber-thumb-pos" id="scrubber-thumb-pos">
+                  <div class="scrubber-thumb" id="scrubber-thumb"></div>
+                </div>
               </div>
             </div>
 
@@ -343,7 +359,7 @@ export async function renderPlayerView(container, app, params = {}) {
   const scrubberWrap = container.querySelector('#scrubber-wrap');
   const scrubberPlayed = container.querySelector('#scrubber-played');
   const scrubberBuffered = container.querySelector('#scrubber-buffered');
-  const scrubberThumb = container.querySelector('#scrubber-thumb');
+  const scrubberThumbPos = container.querySelector('#scrubber-thumb-pos');
   const scrubberTip = container.querySelector('#scrubber-hover-tip');
   const timeReadout = container.querySelector('#time-readout');
   const ctrlPlay = container.querySelector('#ctrl-play');
@@ -374,20 +390,40 @@ export async function renderPlayerView(container, app, params = {}) {
   }
 
   function showLoading(msg) {
+    clearTimeout(waitingOverlayTimer);
     loadingText.textContent = msg;
     loadingOverlay.classList.remove('hidden');
   }
 
+  function scheduleBufferingOverlay(msg = '正在缓冲视频流…') {
+    clearTimeout(waitingOverlayTimer);
+    waitingOverlayTimer = setTimeout(() => {
+      if (isDestroyed || video.paused || video.ended || video.readyState >= 3) return;
+      loadingText.textContent = msg;
+      loadingOverlay.classList.remove('hidden');
+    }, 350);
+  }
+
   function hideLoading() {
+    clearTimeout(waitingOverlayTimer);
     loadingOverlay.classList.add('hidden');
   }
 
   function resetControlsHideTimer() {
+    const wasHidden = stage.classList.contains('controls-hidden');
     stage.classList.remove('controls-hidden');
+    if (wasHidden) {
+      updateTimeUI({ force: true });
+    }
     clearTimeout(hideControlsTimer);
-    if (!video.paused) {
+    if (!video.paused && !isScrubbing) {
       hideControlsTimer = setTimeout(() => {
-        if (!video.paused && speedPopover.classList.contains('hidden') && dmkPopover.classList.contains('hidden')) {
+        if (
+          !video.paused &&
+          !isScrubbing &&
+          speedPopover.classList.contains('hidden') &&
+          dmkPopover.classList.contains('hidden')
+        ) {
           stage.classList.add('controls-hidden');
         }
       }, 2800);
@@ -434,17 +470,72 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
-  function updateTimeUI() {
-    const cur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  function scheduleDebouncedProgressPersist() {
+    clearTimeout(seekPersistTimer);
+    seekPersistTimer = setTimeout(() => {
+      if (!isDestroyed) persistProgress(true);
+    }, 800);
+  }
+
+  function getNextEpisodeObj() {
+    const eps = currentRoutes[currentRouteIndex]?.episodes || [];
+    const idx = eps.findIndex((e) => Number(e.number) === Number(currentEpisode?.number));
+    return idx >= 0 && idx + 1 < eps.length ? eps[idx + 1] : null;
+  }
+
+  function maybePrewarmNextEpisode(cur, dur) {
+    if (!currentSourceId || !dur || dur <= 15) return;
+    if (cur / dur < 0.7 && dur - cur > 150) return;
+    const nextEp = getNextEpisodeObj();
+    if (!nextEp?.url) return;
+    const key = `${currentSourceId}::${nextEp.url}`;
+    if (prefetchedNextKey === key) return;
+    prefetchedNextKey = key;
+    api.prefetchEpisodeStream(currentSourceId, nextEp.url, { prewarmHls: true });
+  }
+
+  function renderScrubberRatio(ratio, curSec, durSec) {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const pct = clamped * 100;
+    scrubberPlayed.style.transform = `scaleX(${clamped})`;
+    scrubberThumbPos.style.transform = `translate3d(${pct}%, 0, 0)`;
+    const label = `${formatTime(curSec)} / ${formatTime(durSec)}`;
+    if (label !== lastTimeLabel) {
+      lastTimeLabel = label;
+      timeReadout.textContent = label;
+    }
+  }
+
+  function updateTimeUI({ force = false } = {}) {
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-    timeReadout.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
-    const pct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
-    scrubberPlayed.style.width = `${pct}%`;
-    scrubberThumb.style.left = `${pct}%`;
+    const rawCur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+
+    if (!isScrubbing && dur > 0) {
+      maybePrewarmNextEpisode(rawCur, dur);
+    }
+
+    // Skip DOM updates while controls are hidden for zero main-thread/compositor overhead
+    if (!force && !isScrubbing && stage.classList.contains('controls-hidden')) {
+      return;
+    }
+
+    const cur = isScrubbing && dur > 0 ? scrubRatio * dur : pendingSeekTarget !== null ? pendingSeekTarget : rawCur;
+    const ratio = dur > 0 ? Math.min(1, Math.max(0, cur / dur)) : 0;
+    renderScrubberRatio(ratio, cur, dur);
 
     if (dur > 0 && video.buffered.length > 0) {
-      const bufEnd = video.buffered.end(video.buffered.length - 1);
-      scrubberBuffered.style.width = `${Math.min(100, (bufEnd / dur) * 100)}%`;
+      let bufEnd = video.buffered.end(video.buffered.length - 1);
+      for (let i = 0; i < video.buffered.length; i++) {
+        const s = video.buffered.start(i);
+        const e = video.buffered.end(i);
+        if (rawCur >= s - 0.5 && rawCur <= e + 0.5) {
+          bufEnd = e;
+          break;
+        }
+      }
+      scrubberBuffered.style.transform = `scaleX(${Math.min(1, Math.max(0, bufEnd / dur))})`;
+    } else if (dur === 0) {
+      scrubberBuffered.style.transform = 'scaleX(0)';
     }
   }
 
@@ -467,12 +558,43 @@ export async function renderPlayerView(container, app, params = {}) {
   }
 
   function seekBy(deltaSec) {
-    if (!Number.isFinite(video.duration)) return;
-    const target = Math.max(0, Math.min(video.duration - 0.1, (video.currentTime || 0) + deltaSec));
-    video.currentTime = target;
-    updateTimeUI();
-    showOsd(`${deltaSec > 0 ? '快进' : '快退'} ${Math.abs(deltaSec)} 秒 (${formatTime(target)})`);
-    persistProgress(true);
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+    const now = performance.now();
+    const isBurst = now - lastSeekTapTs < 240 && pendingSeekTarget !== null;
+    lastSeekTapTs = now;
+
+    const baseTime = isBurst ? pendingSeekTarget : Number(video.currentTime || 0);
+    const target = Math.max(0, Math.min(video.duration - 0.1, baseTime + deltaSec));
+    pendingSeekTarget = target;
+    pendingSeekDelta = isBurst ? pendingSeekDelta + deltaSec : deltaSec;
+
+    const totalDelta = pendingSeekDelta;
+    showOsd(`${totalDelta >= 0 ? '快进' : '快退'} ${Math.abs(totalDelta)} 秒 (${formatTime(target)})`);
+    updateTimeUI({ force: true });
+
+    const commitSeek = () => {
+      if (isDestroyed || pendingSeekTarget === null) return;
+      const finalTarget = pendingSeekTarget;
+      pendingSeekTarget = null;
+      pendingSeekDelta = 0;
+      video.currentTime = finalTarget;
+      updateTimeUI({ force: true });
+      scheduleDebouncedProgressPersist();
+    };
+
+    clearTimeout(seekCommitTimer);
+    if (!isBurst) {
+      // Apply first tap immediately for crisp single-tap feel, while keeping pendingSeekTarget briefly for bursts
+      video.currentTime = target;
+      scheduleDebouncedProgressPersist();
+      seekCommitTimer = setTimeout(() => {
+        pendingSeekTarget = null;
+        pendingSeekDelta = 0;
+      }, 240);
+    } else {
+      // Coalesce rapid follow-up taps into one clean decoder seek
+      seekCommitTimer = setTimeout(commitSeek, 110);
+    }
   }
 
   function toggleFullscreen() {
@@ -642,10 +764,15 @@ export async function renderPlayerView(container, app, params = {}) {
 
   async function loadEpisodeStream(epObj, { preserveTime = null } = {}) {
     if (!epObj) return;
+    const myLoadSeq = ++streamLoadSeq;
     await persistProgress(true);
+    if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
 
     currentEpisode = epObj;
     lastSavedSec = -1;
+    pendingSeekTarget = null;
+    pendingSeekDelta = 0;
+    lastTimeLabel = '';
 
     const epTitle = epObj.title || `第 ${epObj.number} 话`;
     app.setTopbarTitle(`${animeTitle} · ${epTitle}`);
@@ -659,14 +786,14 @@ export async function renderPlayerView(container, app, params = {}) {
 
     try {
       let resolved = await api.resolveStream(currentSourceId, epObj.url);
-      if (isDestroyed) return;
+      if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
 
       // For JS-rendered Kazumi play pages, leverage native macOS WKWebView sniffer when available
       if (resolved?.needsWebviewSniff && resolved.playPageUrl) {
         if (typeof window.__ANIMER_SNIFF_STREAM__ === 'function') {
           showLoading(`正在通过 macOS 原生 WebView 嗅探视频流…`);
           const sniffedUrl = await window.__ANIMER_SNIFF_STREAM__(resolved.playPageUrl, resolved.headers || {});
-          if (isDestroyed) return;
+          if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
           if (!sniffedUrl) {
             throw new Error('原生 WebView 嗅探超时，未能捕获 .m3u8 / .mp4 地址，建议切换线路或其他动漫源');
           }
@@ -675,9 +802,11 @@ export async function renderPlayerView(container, app, params = {}) {
             headers: resolved.headers || {},
             type: /\.m3u8/i.test(sniffedUrl) ? 'hls' : 'auto',
           });
+          if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
           resolved = {
             ...resolved,
             needsWebviewSniff: false,
+            token: reg.token,
             rawUrl: sniffedUrl,
             proxyPath: reg.proxyPath,
             proxyUrl: reg.proxyUrl,
@@ -694,7 +823,7 @@ export async function renderPlayerView(container, app, params = {}) {
       const routeName = currentRoutes[currentRouteIndex]?.name || '默认线路';
       const metaEl = container.querySelector('#player-stream-meta');
       metaEl.innerHTML = `
-        <span class="tag tag-ok">本地代理已接管</span>
+        <span class="tag tag-ok">本地代理 · 预读加速</span>
         <span class="tag tag-blue">${resolved.type === 'hls' ? 'HLS .m3u8' : 'MP4 直链'}</span>
         <span>${escapeHtml(currentSourceName)} · ${escapeHtml(routeName)}</span>
         ${resolved.quality ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
@@ -713,17 +842,32 @@ export async function renderPlayerView(container, app, params = {}) {
         if (!nearEnd) resumeAt = savedEntry.position_sec;
       }
 
-      streamController = await attachMediaStream(video, {
+      const attached = await attachMediaStream(video, {
         url: resolved.proxyPath,
         type: resolved.type,
         useCdnHlsFallback: settings.useCdnHlsFallback !== false,
+        startPosition: resumeAt,
+        onStatusChange: (kind, info) => {
+          if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
+          if (kind === 'recovering') {
+            showOsd(`网络波动，正在自动恢复播放 (${info.attempt}/${info.max})…`);
+            scheduleBufferingOverlay(`网络波动，正在自动重连并恢复播放 (${info.attempt}/${info.max})…`);
+          }
+        },
       });
+      if (isDestroyed || myLoadSeq !== streamLoadSeq) {
+        attached.destroy();
+        return;
+      }
+      streamController = attached;
 
       const onMetaLoaded = () => {
-        if (isDestroyed) return;
+        if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
         hideLoading();
         if (resumeAt > 0.5 && (!video.duration || resumeAt < video.duration - 1)) {
-          video.currentTime = resumeAt;
+          if (!attached.handledStartPosition) {
+            video.currentTime = resumeAt;
+          }
           if (preserveTime !== null) {
             showToast(`已切换线路，进度保留在 ${formatTime(resumeAt)}`);
           } else {
@@ -737,7 +881,7 @@ export async function renderPlayerView(container, app, params = {}) {
             });
           }
         }
-        updateTimeUI();
+        updateTimeUI({ force: true });
         video.play().catch(() => {
           // Autoplay might be blocked without user gesture; controls stay visible
           stage.classList.remove('controls-hidden');
@@ -750,8 +894,13 @@ export async function renderPlayerView(container, app, params = {}) {
       renderSidePanel();
       loadDanmakuForCurrentEpisode();
     } catch (err) {
+      if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
       hideLoading();
-      showToast(`流加载失败：${err.message}`, { duration: 4800 });
+      showToast(`流加载失败：${err.message}`, {
+        duration: 4800,
+        actionLabel: '重试',
+        onAction: () => loadEpisodeStream(epObj, { preserveTime }),
+      });
       container.querySelector('#player-stream-meta').innerHTML = `
         <span class="tag tag-err">解析失败</span>
         <span>${escapeHtml(err.message)}</span>
@@ -819,10 +968,22 @@ export async function renderPlayerView(container, app, params = {}) {
       });
 
       sideBody.querySelectorAll('[data-side-ep]').forEach((btn) => {
+        const ep = eps[Number(btn.getAttribute('data-side-ep'))];
         btn.addEventListener('click', () => {
-          const ep = eps[Number(btn.getAttribute('data-side-ep'))];
           if (ep) loadEpisodeStream(ep);
         });
+        if (ep && Number(ep.number) !== Number(currentEpisode?.number)) {
+          const scheduleSidePrefetch = () => {
+            clearTimeout(hoverPrefetchTimer);
+            hoverPrefetchTimer = setTimeout(() => {
+              if (!isDestroyed && currentSourceId && ep.url) {
+                api.prefetchEpisodeStream(currentSourceId, ep.url, { prewarmHls: true });
+              }
+            }, 180);
+          };
+          btn.addEventListener('mouseenter', scheduleSidePrefetch);
+          btn.addEventListener('mouseleave', () => clearTimeout(hoverPrefetchTimer));
+        }
       });
       if (tabChanged) {
         applyStagger(sideBody, '.episode-btn', { stepMs: 12, maxItems: 14, className: 'stagger-row' });
@@ -1434,13 +1595,15 @@ export async function renderPlayerView(container, app, params = {}) {
     resetControlsHideTimer();
   });
   video.addEventListener('pause', () => {
+    hideLoading();
     ctrlPlay.innerHTML = icon('play');
     stage.classList.remove('controls-hidden');
+    updateTimeUI({ force: true });
     persistProgress(true);
   });
-  video.addEventListener('timeupdate', updateTimeUI);
-  video.addEventListener('progress', updateTimeUI);
-  video.addEventListener('waiting', () => showLoading('正在缓冲视频流…'));
+  video.addEventListener('timeupdate', () => updateTimeUI());
+  video.addEventListener('progress', () => updateTimeUI());
+  video.addEventListener('waiting', () => scheduleBufferingOverlay('正在缓冲视频流…'));
   video.addEventListener('playing', hideLoading);
   video.addEventListener('canplay', hideLoading);
   video.addEventListener('ended', () => {
@@ -1454,41 +1617,96 @@ export async function renderPlayerView(container, app, params = {}) {
   });
   video.addEventListener('animer-hls-error', (e) => {
     hideLoading();
-    showToast(`HLS 播放提示：${e.detail}`, { duration: 5000 });
+    showToast(`播放异常：${e.detail}`, {
+      duration: 6000,
+      actionLabel: '重试',
+      onAction: () => {
+        if (currentEpisode) {
+          loadEpisodeStream(currentEpisode, { preserveTime: video.currentTime || 0 });
+        }
+      },
+    });
   });
   video.addEventListener('click', togglePlay);
   video.addEventListener('dblclick', toggleFullscreen);
 
   stage.addEventListener('mousemove', resetControlsHideTimer);
   stage.addEventListener('mouseleave', () => {
-    if (!video.paused) stage.classList.add('controls-hidden');
+    if (!video.paused && !isScrubbing) stage.classList.add('controls-hidden');
   });
 
   ctrlPlay.addEventListener('click', togglePlay);
-  container.querySelector('#ctrl-next').addEventListener('click', playNextEpisode);
+  const ctrlNextBtn = container.querySelector('#ctrl-next');
+  ctrlNextBtn.addEventListener('click', playNextEpisode);
+  ctrlNextBtn.addEventListener('mouseenter', () => {
+    clearTimeout(hoverPrefetchTimer);
+    hoverPrefetchTimer = setTimeout(() => {
+      const nextEp = getNextEpisodeObj();
+      if (!isDestroyed && currentSourceId && nextEp?.url) {
+        api.prefetchEpisodeStream(currentSourceId, nextEp.url, { prewarmHls: true });
+      }
+    }, 180);
+  });
+  ctrlNextBtn.addEventListener('mouseleave', () => clearTimeout(hoverPrefetchTimer));
   container.querySelector('#ctrl-skip-op').addEventListener('click', () => seekBy(skipOpSeconds));
   container.querySelector('#ctrl-theater').addEventListener('click', toggleTheater);
   container.querySelector('#ctrl-fullscreen').addEventListener('click', toggleFullscreen);
   ctrlDmkToggle.addEventListener('click', toggleDanmaku);
 
-  // Scrubber seeking
+  // GPU-composited scrubber with smooth pointer-capture dragging
   const calcScrubRatio = (clientX) => {
     const rect = scrubberWrap.getBoundingClientRect();
     return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
   };
-  scrubberWrap.addEventListener('mousemove', (e) => {
+  const updateHoverTip = (ratio) => {
     if (!Number.isFinite(video.duration) || !video.duration) return;
-    const ratio = calcScrubRatio(e.clientX);
     scrubberTip.style.left = `${ratio * 100}%`;
     scrubberTip.textContent = formatTime(ratio * video.duration);
-  });
-  scrubberWrap.addEventListener('click', (e) => {
+  };
+  scrubberWrap.addEventListener('pointermove', (e) => {
     if (!Number.isFinite(video.duration) || !video.duration) return;
     const ratio = calcScrubRatio(e.clientX);
-    video.currentTime = ratio * video.duration;
-    updateTimeUI();
-    persistProgress(true);
+    updateHoverTip(ratio);
+    if (isScrubbing) {
+      scrubRatio = ratio;
+      renderScrubberRatio(ratio, ratio * video.duration, video.duration);
+    }
   });
+  scrubberWrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !Number.isFinite(video.duration) || !video.duration) return;
+    e.preventDefault();
+    isScrubbing = true;
+    scrubRatio = calcScrubRatio(e.clientX);
+    scrubberWrap.classList.add('dragging');
+    try {
+      scrubberWrap.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
+    updateHoverTip(scrubRatio);
+    renderScrubberRatio(scrubRatio, scrubRatio * video.duration, video.duration);
+  });
+  const finishScrub = (e, commit = true) => {
+    if (!isScrubbing) return;
+    isScrubbing = false;
+    scrubberWrap.classList.remove('dragging');
+    try {
+      if (e && scrubberWrap.hasPointerCapture(e.pointerId)) {
+        scrubberWrap.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (commit && Number.isFinite(video.duration) && video.duration > 0) {
+      const target = scrubRatio * video.duration;
+      video.currentTime = target;
+      updateTimeUI({ force: true });
+      scheduleDebouncedProgressPersist();
+    }
+    resetControlsHideTimer();
+  };
+  scrubberWrap.addEventListener('pointerup', (e) => finishScrub(e, true));
+  scrubberWrap.addEventListener('pointercancel', (e) => finishScrub(e, false));
 
   // Volume
   ctrlMute.addEventListener('click', () => {
@@ -1819,6 +2037,10 @@ export async function renderPlayerView(container, app, params = {}) {
     clearInterval(saveTimer);
     clearTimeout(hideControlsTimer);
     clearTimeout(osdTimer);
+    clearTimeout(waitingOverlayTimer);
+    clearTimeout(seekCommitTimer);
+    clearTimeout(seekPersistTimer);
+    clearTimeout(hoverPrefetchTimer);
     persistProgressBeacon();
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('fullscreenchange', onFullscreenChange);

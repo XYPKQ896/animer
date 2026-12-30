@@ -23,6 +23,87 @@ export function createProxyService(config = {}) {
   const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
   const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
 
+  // Dedicated high-concurrency Keep-Alive agents for video streaming so cover images never contend with playback
+  const mediaHttpAgent = new http.Agent({
+    keepAlive: true,
+    maxSockets: 24,
+    maxFreeSockets: 12,
+    keepAliveMsecs: 15000,
+    scheduling: 'lifo',
+  });
+  const mediaHttpsAgent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 24,
+    maxFreeSockets: 12,
+    keepAliveMsecs: 15000,
+    scheduling: 'lifo',
+  });
+
+  // Bounded in-memory HLS segment LRU cache + progressive in-flight coalescing + lookahead prefetcher
+  const segmentCache = new Map(); // `${token}|${absUrl}` -> { buf, contentType, cachedAt }
+  const segmentInflight = new Map(); // `${token}|${absUrl}` -> inflightEntry
+  const activeAbortControllers = new Set();
+  const prefetchQueue = []; // [{ token, url, segIdx }]
+  let activePrefetches = 0;
+  let segmentCacheBytes = 0;
+  const MAX_SEGMENT_ITEMS = 40;
+  const MAX_SEGMENT_BYTES = 48 * 1024 * 1024; // 48 MB total RAM budget
+  const MAX_SINGLE_SEGMENT_BYTES = 12 * 1024 * 1024; // 12 MB max single segment
+  const SEGMENT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+  const PLAYLIST_VOD_TTL_MS = 5 * 60 * 1000; // 5 minutes
+  const MAX_CONCURRENT_PREFETCH = 2;
+  const LOOKAHEAD_SEGMENTS = 3;
+
+  function setCachedSegment(key, entry) {
+    if (!entry?.buf || entry.buf.length === 0 || entry.buf.length > MAX_SINGLE_SEGMENT_BYTES) return;
+    if (segmentCache.has(key)) {
+      segmentCacheBytes -= segmentCache.get(key).buf.length;
+      segmentCache.delete(key);
+    }
+    segmentCache.set(key, entry);
+    segmentCacheBytes += entry.buf.length;
+    while (segmentCache.size > MAX_SEGMENT_ITEMS || segmentCacheBytes > MAX_SEGMENT_BYTES) {
+      const oldestKey = segmentCache.keys().next().value;
+      if (!oldestKey || oldestKey === key) break;
+      const old = segmentCache.get(oldestKey);
+      if (old?.buf) segmentCacheBytes -= old.buf.length;
+      segmentCache.delete(oldestKey);
+    }
+  }
+
+  function getCachedSegment(key) {
+    const hit = segmentCache.get(key);
+    if (!hit) return null;
+    if (Date.now() - hit.cachedAt > SEGMENT_TTL_MS) {
+      segmentCacheBytes -= hit.buf.length;
+      segmentCache.delete(key);
+      return null;
+    }
+    // Touch LRU order
+    segmentCache.delete(key);
+    segmentCache.set(key, hit);
+    return hit;
+  }
+
+  function clearStreamCache() {
+    prefetchQueue.length = 0;
+    for (const ctrl of activeAbortControllers) {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore abort errors
+      }
+    }
+    activeAbortControllers.clear();
+    segmentInflight.clear();
+    segmentCache.clear();
+    segmentCacheBytes = 0;
+    for (const s of sessions.values()) {
+      s.mediaPlaylists?.clear();
+      s.prewarmStarted = false;
+    }
+  }
+
   // 2-tier cover image cache (L1 Memory LRU + L2 Persistent Disk) with in-flight deduplication
   const imageCache = new Map(); // key -> { buf, contentType, etag, cachedAt }
   const imageInflight = new Map(); // key -> Promise<{ status, buf, contentType, etag }>
@@ -123,8 +204,11 @@ export function createProxyService(config = {}) {
   }
 
   function close() {
+    clearStreamCache();
     httpAgent.destroy();
     httpsAgent.destroy();
+    mediaHttpAgent.destroy();
+    mediaHttpsAgent.destroy();
   }
 
   function pruneSessions() {
@@ -148,15 +232,29 @@ export function createProxyService(config = {}) {
     const cleanHeaders = sanitizeHeaderMap(headers);
     const keySeed = JSON.stringify({ url, cleanHeaders });
     const token = crypto.createHash('sha256').update(keySeed).digest('base64url').slice(0, 20);
-    sessions.set(token, {
-      token,
-      url,
-      headers: cleanHeaders,
-      type,
-      title,
-      createdAt: Date.now(),
-    });
     const isHls = type === 'hls' || /\.m3u8(?:$|\?)/i.test(url);
+    const existing = sessions.get(token);
+    if (existing && Date.now() - existing.createdAt <= SESSION_TTL_MS) {
+      existing.createdAt = Date.now();
+      existing.title = title || existing.title;
+      existing.isHls = existing.isHls || isHls;
+    } else {
+      sessions.set(token, {
+        token,
+        url,
+        headers: cleanHeaders,
+        type,
+        title,
+        isHls,
+        createdAt: Date.now(),
+        mediaPlaylists: new Map(), // finalUrl -> { buf, cachedAt }
+        segmentUrls: [],
+        segmentIndexMap: new Map(),
+        auxUrls: new Set(),
+        lastRequestedSegIdx: -1,
+        prewarmStarted: false,
+      });
+    }
     const suffix = isHls ? 'playlist.m3u8' : 'stream.mp4';
     return {
       token,
@@ -212,8 +310,119 @@ export function createProxyService(config = {}) {
     return out.join('\n');
   }
 
-  function requestUpstream(targetUrl, method, headers, redirectCount = 0) {
+  function inspectMediaPlaylist(rawText, baseUpstreamUrl) {
+    const resolveAbs = (rawUri) => {
+      const trimmed = String(rawUri || '').trim();
+      if (!trimmed) return '';
+      try {
+        return new URL(trimmed, baseUpstreamUrl).toString();
+      } catch {
+        return '';
+      }
+    };
+
+    const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const isMaster = /#EXT-X-(?:I-FRAME-)?STREAM-INF:/i.test(rawText);
+
+    if (isMaster) {
+      const variants = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.startsWith('#EXT-X-STREAM-INF:')) {
+          const bwMatch = /BANDWIDTH=(\d+)/i.exec(line);
+          const next = lines[i + 1];
+          if (next && !next.startsWith('#')) {
+            const abs = resolveAbs(next);
+            if (abs) {
+              variants.push({ url: abs, bandwidth: bwMatch ? Number(bwMatch[1]) : 0 });
+            }
+            i++;
+          }
+        }
+      }
+      variants.sort((a, b) => b.bandwidth - a.bandwidth);
+      return {
+        isMaster: true,
+        isVod: false,
+        bestVariantUrl: variants[0]?.url || '',
+        auxUrls: [],
+        segments: [],
+      };
+    }
+
+    const isVod =
+      /#EXT-X-ENDLIST/i.test(rawText) || /#EXT-X-PLAYLIST-TYPE\s*:\s*VOD/i.test(rawText);
+    const auxUrls = [];
+    const auxSeen = new Set();
+    const segments = [];
+
+    for (const line of lines) {
+      if (line.startsWith('#')) {
+        if (/^#EXT-X-(?:MAP|KEY):/i.test(line)) {
+          const m = /URI="([^"]+)"/i.exec(line);
+          if (m && m[1]) {
+            const abs = resolveAbs(m[1]);
+            if (abs && !auxSeen.has(abs)) {
+              auxSeen.add(abs);
+              auxUrls.push(abs);
+            }
+          }
+        }
+        continue;
+      }
+      const abs = resolveAbs(line);
+      if (abs) segments.push(abs);
+    }
+
+    return {
+      isMaster: false,
+      isVod,
+      bestVariantUrl: '',
+      auxUrls,
+      segments,
+    };
+  }
+
+  function isRetryableNetworkError(err) {
+    if (!err) return false;
+    if (err.name === 'AbortError' || err.code === 'ABORT_ERR') return false;
+    const code = String(err.code || '');
+    if (['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND'].includes(code)) {
+      return true;
+    }
+    return /socket hang up|timeout|ECONNRESET|ETIMEDOUT/i.test(String(err.message || ''));
+  }
+
+  function sleepAbortable(ms, signal) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function requestUpstreamOnce(
+    targetUrl,
+    method,
+    headers,
+    { isMedia = false, signal = null, timeoutMs = 15000 } = {},
+    redirectCount = 0
+  ) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
       if (redirectCount > 6) {
         reject(new Error('Too many redirects from upstream'));
         return;
@@ -222,33 +431,113 @@ export function createProxyService(config = {}) {
       const parsed = new URL(targetUrl);
       const isHttps = parsed.protocol === 'https:';
       const client = isHttps ? https : http;
+      const agent = isMedia
+        ? isHttps
+          ? mediaHttpsAgent
+          : mediaHttpAgent
+        : isHttps
+          ? httpsAgent
+          : httpAgent;
 
-      const req = client.request(
+      let settled = false;
+      let req = null;
+
+      const cleanupAbort = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanupAbort();
+        if (req) req.destroy(new DOMException('Aborted', 'AbortError'));
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      req = client.request(
         parsed,
         {
           method: method === 'HEAD' ? 'HEAD' : 'GET',
           headers,
-          agent: isHttps ? httpsAgent : httpAgent,
-          timeout: 15000,
+          agent,
+          timeout: timeoutMs,
         },
         (upRes) => {
+          if (settled) {
+            upRes.destroy();
+            return;
+          }
           const status = upRes.statusCode || 502;
           if ([301, 302, 303, 307, 308].includes(status) && upRes.headers.location) {
             upRes.resume();
+            cleanupAbort();
+            settled = true;
             const nextUrl = new URL(upRes.headers.location, targetUrl).toString();
-            requestUpstream(nextUrl, method, headers, redirectCount + 1).then(resolve, reject);
+            requestUpstreamOnce(nextUrl, method, headers, { isMedia, signal, timeoutMs }, redirectCount + 1).then(
+              resolve,
+              reject
+            );
             return;
           }
+          settled = true;
+          cleanupAbort();
           resolve({ upRes, finalUrl: targetUrl });
         }
       );
 
+      req.on('socket', (sock) => {
+        if (typeof sock.setNoDelay === 'function') sock.setNoDelay(true);
+      });
       req.on('timeout', () => {
         req.destroy(new Error('Upstream request timeout'));
       });
-      req.on('error', reject);
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupAbort();
+        reject(err);
+      });
       req.end();
     });
+  }
+
+  async function requestUpstreamWithRetry(
+    targetUrl,
+    method,
+    headers,
+    { isMedia = true, signal = null, maxRetries = 2, timeoutMs = 15000 } = {}
+  ) {
+    const canRetry = method === 'GET' || method === 'HEAD';
+    const attempts = canRetry ? Math.max(0, maxRetries) + 1 : 1;
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const result = await requestUpstreamOnce(targetUrl, method, headers, { isMedia, signal, timeoutMs });
+        const status = result.upRes.statusCode || 502;
+        if (attempt < attempts && [502, 503, 504, 429].includes(status)) {
+          result.upRes.resume();
+          const backoffMs = status === 429 ? 320 * attempt : 160 * attempt;
+          await sleepAbortable(backoffMs, signal);
+          continue;
+        }
+        return result;
+      } catch (err) {
+        if (attempt < attempts && isRetryableNetworkError(err) && !signal?.aborted) {
+          await sleepAbortable(160 * attempt, signal);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Upstream request failed after retries');
+  }
+
+  function requestUpstream(targetUrl, method, headers) {
+    return requestUpstreamOnce(targetUrl, method, headers, { isMedia: false });
   }
 
   function buildUpstreamHeaders(sessionHeaders, reqHeaders) {
@@ -260,7 +549,7 @@ export function createProxyService(config = {}) {
     };
 
     // Pass through Range header for accurate seeking
-    if (reqHeaders.range) {
+    if (reqHeaders && reqHeaders.range) {
       out.Range = reqHeaders.range;
     }
 
@@ -270,8 +559,435 @@ export function createProxyService(config = {}) {
     return out;
   }
 
+  function serveBufferWithRange(req, res, buf, contentType, cacheStatus = 'HIT') {
+    const totalLen = buf.length;
+    const baseHeaders = {
+      'Content-Type': contentType || 'application/octet-stream',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=600',
+      'X-Animer-Proxy-Cache': cacheStatus,
+    };
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+      if (!m) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${totalLen}` });
+        res.end();
+        return;
+      }
+      let start;
+      let end;
+      if (m[1] === '' && m[2] !== '') {
+        const suffix = Number(m[2]);
+        start = Math.max(0, totalLen - suffix);
+        end = totalLen - 1;
+      } else {
+        start = m[1] ? Number(m[1]) : 0;
+        end = m[2] ? Math.min(Number(m[2]), totalLen - 1) : totalLen - 1;
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalLen) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${totalLen}` });
+        res.end();
+        return;
+      }
+      const slice = buf.subarray(start, end + 1);
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${start}-${end}/${totalLen}`,
+        'Content-Length': slice.length,
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(slice);
+      return;
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': totalLen,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(buf);
+  }
+
+  function startSegmentFetch(session, segUrl, { isBackground = false } = {}) {
+    const key = `${session.token}|${segUrl}`;
+    const existing = segmentInflight.get(key);
+    if (existing) {
+      return { entry: existing, joined: true };
+    }
+
+    const controller = new AbortController();
+    activeAbortControllers.add(controller);
+
+    let resolveHeaders;
+    let rejectHeaders;
+    const headersPromise = new Promise((resFn, rejFn) => {
+      resolveHeaders = resFn;
+      rejectHeaders = rejFn;
+    });
+    // Prevent unhandled rejection when background prefetch fails/aborts with no foreground waiter
+    headersPromise.catch(() => {});
+
+    let resolveComplete;
+    const completePromise = new Promise((resFn) => {
+      resolveComplete = resFn;
+    });
+
+    const entry = {
+      key,
+      segUrl,
+      chunks: [],
+      totalBytes: 0,
+      overflow: false,
+      status: 0,
+      contentType: guessMediaMime(segUrl),
+      contentLength: '',
+      cachedBuf: null,
+      consumers: new Set(),
+      done: false,
+      error: null,
+      controller,
+      headersPromise,
+      completePromise,
+    };
+
+    segmentInflight.set(key, entry);
+
+    (async () => {
+      let headersSettled = false;
+      try {
+        const upstreamHeaders = buildUpstreamHeaders(session.headers, {});
+        const { upRes, finalUrl } = await requestUpstreamWithRetry(segUrl, 'GET', upstreamHeaders, {
+          isMedia: true,
+          signal: controller.signal,
+          maxRetries: isBackground ? 1 : 2,
+          timeoutMs: 15000,
+        });
+
+        entry.status = upRes.statusCode || 502;
+        entry.contentType = String(upRes.headers['content-type'] || '') || guessMediaMime(finalUrl);
+        entry.contentLength = upRes.headers['content-length'] ? String(upRes.headers['content-length']) : '';
+        const declaredLen = Number(entry.contentLength || 0);
+        if (declaredLen > MAX_SINGLE_SEGMENT_BYTES) {
+          entry.overflow = true;
+        }
+
+        headersSettled = true;
+        resolveHeaders(entry);
+
+        const onAbortStream = () => {
+          upRes.destroy();
+        };
+        controller.signal.addEventListener('abort', onAbortStream, { once: true });
+
+        await new Promise((resolveBody, rejectBody) => {
+          upRes.on('data', (chunk) => {
+            if (entry.status === 200 && !entry.overflow) {
+              if (entry.totalBytes + chunk.length <= MAX_SINGLE_SEGMENT_BYTES) {
+                entry.chunks.push(chunk);
+                entry.totalBytes += chunk.length;
+              } else {
+                entry.overflow = true;
+                entry.chunks = [];
+                if (isBackground && entry.consumers.size === 0) {
+                  upRes.destroy();
+                  return;
+                }
+              }
+            }
+            for (const consumer of entry.consumers) {
+              consumer.write(chunk);
+            }
+          });
+          upRes.on('end', resolveBody);
+          upRes.on('error', rejectBody);
+        }).finally(() => {
+          controller.signal.removeEventListener('abort', onAbortStream);
+        });
+
+        entry.done = true;
+        if (entry.status === 200 && !entry.overflow && entry.totalBytes > 0) {
+          const buf = Buffer.concat(entry.chunks, entry.totalBytes);
+          entry.cachedBuf = buf;
+          entry.chunks = [];
+          setCachedSegment(key, {
+            buf,
+            contentType: entry.contentType,
+            cachedAt: Date.now(),
+          });
+        }
+        for (const consumer of entry.consumers) {
+          consumer.end();
+        }
+        entry.consumers.clear();
+      } catch (err) {
+        entry.error = err;
+        entry.done = true;
+        if (!headersSettled) {
+          headersSettled = true;
+          rejectHeaders(err);
+        }
+        for (const consumer of entry.consumers) {
+          consumer.error(err);
+        }
+        entry.consumers.clear();
+      } finally {
+        segmentInflight.delete(key);
+        activeAbortControllers.delete(controller);
+        resolveComplete(entry);
+      }
+    })();
+
+    return { entry, joined: false };
+  }
+
+  function prunePrefetchQueueForSeek(token, currentSegIdx) {
+    for (let i = prefetchQueue.length - 1; i >= 0; i--) {
+      const job = prefetchQueue[i];
+      if (job.token !== token) continue;
+      if (typeof job.segIdx === 'number' && (job.segIdx < currentSegIdx - 1 || job.segIdx > currentSegIdx + 5)) {
+        prefetchQueue.splice(i, 1);
+      }
+    }
+  }
+
+  function enqueuePrefetch(session, segUrl, segIdx = null) {
+    if (!session || !segUrl || !isHttpUrl(segUrl)) return;
+    const key = `${session.token}|${segUrl}`;
+    if (getCachedSegment(key) || segmentInflight.has(key)) return;
+    if (prefetchQueue.some((j) => j.key === key)) return;
+    if (prefetchQueue.length >= 24) {
+      prefetchQueue.shift();
+    }
+    prefetchQueue.push({ key, token: session.token, url: segUrl, segIdx });
+    drainPrefetchQueue();
+  }
+
+  function drainPrefetchQueue() {
+    while (activePrefetches < MAX_CONCURRENT_PREFETCH && prefetchQueue.length > 0) {
+      const job = prefetchQueue.shift();
+      if (!job) break;
+      const session = getSession(job.token);
+      if (!session) continue;
+      if (getCachedSegment(job.key) || segmentInflight.has(job.key)) continue;
+
+      activePrefetches += 1;
+      const { entry } = startSegmentFetch(session, job.url, { isBackground: true });
+      entry.completePromise
+        .catch(() => {})
+        .finally(() => {
+          activePrefetches = Math.max(0, activePrefetches - 1);
+          drainPrefetchQueue();
+        });
+    }
+  }
+
+  function recordMediaPlaylistAndPrefetch(session, rawText, finalUrl, token, { prefetchCount = LOOKAHEAD_SEGMENTS } = {}) {
+    const proxyBasePath = `/api/proxy/stream/${token}/asset`;
+    const rewritten = rewriteM3u8(rawText, finalUrl, proxyBasePath);
+    const buf = Buffer.from(rewritten, 'utf8');
+    const info = inspectMediaPlaylist(rawText, finalUrl);
+
+    if (!info.isMaster) {
+      if (info.isVod) {
+        session.mediaPlaylists.set(finalUrl, { buf, cachedAt: Date.now() });
+      }
+      session.segmentUrls = info.segments;
+      session.segmentIndexMap = new Map(info.segments.map((u, idx) => [u, idx]));
+      for (const aux of info.auxUrls) {
+        session.auxUrls.add(aux);
+        enqueuePrefetch(session, aux, -1);
+      }
+      const initialCount = Math.min(prefetchCount, info.segments.length);
+      for (let i = 0; i < initialCount; i++) {
+        enqueuePrefetch(session, info.segments[i], i);
+      }
+    }
+
+    return { buf, info };
+  }
+
+  function prewarmSession(token) {
+    const session = getSession(token);
+    if (!session) return { ok: false, warming: false };
+    if (!session.isHls || session.prewarmStarted) {
+      return { ok: true, warming: false };
+    }
+    session.prewarmStarted = true;
+
+    const controller = new AbortController();
+    activeAbortControllers.add(controller);
+
+    (async () => {
+      try {
+        const upstreamHeaders = buildUpstreamHeaders(session.headers, {});
+        const fetchPlaylistText = async (plUrl) => {
+          const { upRes, finalUrl } = await requestUpstreamWithRetry(plUrl, 'GET', upstreamHeaders, {
+            isMedia: true,
+            signal: controller.signal,
+            maxRetries: 1,
+            timeoutMs: 12000,
+          });
+          if ((upRes.statusCode || 502) < 200 || (upRes.statusCode || 502) >= 300) {
+            upRes.resume();
+            return null;
+          }
+          const chunks = [];
+          let total = 0;
+          for await (const chunk of upRes) {
+            total += chunk.length;
+            if (total > 8 * 1024 * 1024) {
+              upRes.destroy();
+              return null;
+            }
+            chunks.push(chunk);
+          }
+          return { text: Buffer.concat(chunks).toString('utf8'), finalUrl };
+        };
+
+        const top = await fetchPlaylistText(session.url);
+        if (!top || !top.text.trimStart().startsWith('#EXTM3U')) return;
+
+        const topParsed = recordMediaPlaylistAndPrefetch(session, top.text, top.finalUrl, token, {
+          prefetchCount: 2,
+        });
+        if (topParsed.info.isMaster && topParsed.info.bestVariantUrl) {
+          const sub = await fetchPlaylistText(topParsed.info.bestVariantUrl);
+          if (sub && sub.text.trimStart().startsWith('#EXTM3U')) {
+            recordMediaPlaylistAndPrefetch(session, sub.text, sub.finalUrl, token, {
+              prefetchCount: 2,
+            });
+          }
+        }
+      } catch {
+        // Prewarm is strictly best-effort
+      } finally {
+        activeAbortControllers.delete(controller);
+      }
+    })();
+
+    return { ok: true, warming: true };
+  }
+
+  async function serveHlsSegment(req, res, session, segUrl) {
+    const segIdx = session.segmentIndexMap.get(segUrl);
+    if (typeof segIdx === 'number') {
+      session.lastRequestedSegIdx = segIdx;
+      prunePrefetchQueueForSeek(session.token, segIdx);
+      for (let offset = 1; offset <= LOOKAHEAD_SEGMENTS; offset++) {
+        const nextUrl = session.segmentUrls[segIdx + offset];
+        if (nextUrl) enqueuePrefetch(session, nextUrl, segIdx + offset);
+      }
+    }
+
+    const cacheKey = `${session.token}|${segUrl}`;
+    const cached = getCachedSegment(cacheKey);
+    if (cached) {
+      serveBufferWithRange(req, res, cached.buf, cached.contentType, 'HIT');
+      return true;
+    }
+
+    const hasRange = Boolean(req.headers.range);
+
+    // If Range requested on an already in-flight segment, wait for completion and serve exact 206 from RAM
+    if (hasRange) {
+      const inflight = segmentInflight.get(cacheKey);
+      if (inflight && !inflight.overflow) {
+        const finished = await inflight.completePromise;
+        if (finished?.cachedBuf) {
+          serveBufferWithRange(req, res, finished.cachedBuf, finished.contentType, 'COALESCE');
+          return true;
+        }
+      }
+      return false; // fall back to direct upstream Range streaming
+    }
+
+    if (req.method === 'HEAD') {
+      return false;
+    }
+
+    const { entry, joined } = startSegmentFetch(session, segUrl, { isBackground: false });
+    try {
+      await entry.headersPromise;
+    } catch {
+      return false;
+    }
+
+    if (entry.overflow && !entry.done) {
+      // Segment exceeds 12MB RAM cache cap and already dropped early chunks; stream directly
+      return false;
+    }
+
+    if (entry.done) {
+      if (entry.cachedBuf) {
+        serveBufferWithRange(req, res, entry.cachedBuf, entry.contentType, joined ? 'COALESCE' : 'MISS');
+        return true;
+      }
+      if (entry.error) {
+        throw entry.error;
+      }
+      return false;
+    }
+
+    const respHeaders = {
+      'Content-Type': entry.contentType || guessMediaMime(segUrl),
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=600',
+      'X-Animer-Proxy-Cache': joined ? 'COALESCE' : 'MISS',
+    };
+    if (entry.contentLength) {
+      respHeaders['Content-Length'] = entry.contentLength;
+    }
+
+    res.writeHead(entry.status || 200, respHeaders);
+    for (const chunk of entry.chunks) {
+      if (res.destroyed || res.writableEnded) return true;
+      res.write(chunk);
+    }
+
+    await new Promise((resolveDone) => {
+      const consumer = {
+        write: (chunk) => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(chunk);
+          }
+        },
+        end: () => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.end();
+          }
+          resolveDone();
+        },
+        error: () => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.destroy();
+          }
+          resolveDone();
+        },
+      };
+
+      entry.consumers.add(consumer);
+      res.on('close', () => {
+        entry.consumers.delete(consumer);
+        resolveDone();
+      });
+    });
+
+    return true;
+  }
+
   async function handleStreamProxy(req, res, urlObj) {
     setCorsHeaders(res);
+    if (req.socket && typeof req.socket.setNoDelay === 'function') {
+      req.socket.setNoDelay(true);
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -296,10 +1012,52 @@ export function createProxyService(config = {}) {
       return;
     }
 
-    const upstreamHeaders = buildUpstreamHeaders(session.headers, req.headers);
-
     try {
-      const { upRes, finalUrl } = await requestUpstream(targetUrl, req.method, upstreamHeaders);
+      // 1. Cached VOD rewritten media playlist fast-path
+      if (req.method === 'GET' && session.mediaPlaylists?.has(targetUrl)) {
+        const plHit = session.mediaPlaylists.get(targetUrl);
+        if (plHit && Date.now() - plHit.cachedAt <= PLAYLIST_VOD_TTL_MS) {
+          res.writeHead(200, {
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Content-Length': plHit.buf.length,
+            'Cache-Control': 'no-cache',
+            'X-Animer-Proxy-Cache': 'HIT',
+          });
+          res.end(plHit.buf);
+          return;
+        }
+        session.mediaPlaylists.delete(targetUrl);
+      }
+
+      // 2. Known HLS segment or init/key resource -> serve via RAM LRU cache / progressive coalesce + lookahead
+      const isKnownSegment =
+        Boolean(overrideUrl) && (session.segmentIndexMap.has(overrideUrl) || session.auxUrls.has(overrideUrl));
+      if (isKnownSegment) {
+        const handled = await serveHlsSegment(req, res, session, overrideUrl);
+        if (handled) return;
+      }
+
+      // 3. Standard upstream proxy with Keep-Alive media pool, automatic retry, and clean disconnect handling
+      const upstreamHeaders = buildUpstreamHeaders(session.headers, req.headers);
+      const reqController = new AbortController();
+      const onEarlyClose = () => {
+        if (!res.writableEnded) reqController.abort();
+      };
+      res.on('close', onEarlyClose);
+
+      let upRes;
+      let finalUrl;
+      try {
+        ({ upRes, finalUrl } = await requestUpstreamWithRetry(targetUrl, req.method, upstreamHeaders, {
+          isMedia: true,
+          signal: reqController.signal,
+          maxRetries: 2,
+          timeoutMs: 15000,
+        }));
+      } finally {
+        res.off('close', onEarlyClose);
+      }
+
       const status = upRes.statusCode || 502;
       const contentType = String(upRes.headers['content-type'] || '');
       const looksLikeM3u8 =
@@ -319,13 +1077,12 @@ export function createProxyService(config = {}) {
         }
         const rawText = Buffer.concat(chunks).toString('utf8');
         if (rawText.trimStart().startsWith('#EXTM3U')) {
-          const proxyBasePath = `/api/proxy/stream/${token}/asset`;
-          const rewritten = rewriteM3u8(rawText, finalUrl, proxyBasePath);
-          const buf = Buffer.from(rewritten, 'utf8');
+          const { buf } = recordMediaPlaylistAndPrefetch(session, rawText, finalUrl, token);
           res.writeHead(200, {
             'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
             'Content-Length': buf.length,
             'Cache-Control': 'no-cache',
+            'X-Animer-Proxy-Cache': 'MISS',
           });
           res.end(buf);
           return;
@@ -345,6 +1102,7 @@ export function createProxyService(config = {}) {
         'Content-Type': contentType || guessMediaMime(finalUrl),
         'Accept-Ranges': upRes.headers['accept-ranges'] || 'bytes',
         'Cache-Control': 'private, max-age=300',
+        'X-Animer-Proxy-Cache': 'BYPASS',
       };
       if (upRes.headers['content-length']) {
         responseHeaders['Content-Length'] = upRes.headers['content-length'];
@@ -360,11 +1118,15 @@ export function createProxyService(config = {}) {
         return;
       }
 
-      req.on('close', () => {
-        upRes.destroy();
+      res.on('close', () => {
+        if (!res.writableEnded) upRes.destroy();
+      });
+      upRes.on('error', () => {
+        if (!res.destroyed) res.destroy();
       });
       upRes.pipe(res);
     } catch (err) {
+      if (err?.name === 'AbortError' || res.destroyed) return;
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Upstream stream proxy failed', details: err.message }));
@@ -484,6 +1246,8 @@ export function createProxyService(config = {}) {
     rewriteM3u8,
     handleStreamProxy,
     handleImageProxy,
+    prewarmSession,
+    clearStreamCache,
     clearImageCache,
     close,
   };

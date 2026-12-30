@@ -112,7 +112,12 @@ export function createExternalPlayerService(store) {
       }
 
       if (info.cliPath) {
-        const args = [`--mpv-force-media-title=${cleanTitle}`];
+        const args = [
+          `--mpv-force-media-title=${cleanTitle}`,
+          '--mpv-cache=yes',
+          '--mpv-demuxer-max-bytes=128MiB',
+          '--mpv-demuxer-readahead-secs=30',
+        ];
         if (safeStart > 1) args.push(`--mpv-start=${safeStart}`);
         if (useMode === 'direct' && headerPairs.length > 0) {
           args.push(`--mpv-http-header-fields=${headerPairs.join(',')}`);
@@ -145,7 +150,13 @@ export function createExternalPlayerService(store) {
         };
       }
 
-      const args = [`--force-media-title=${cleanTitle}`, '--keep-open=yes'];
+      const args = [
+        `--force-media-title=${cleanTitle}`,
+        '--keep-open=yes',
+        '--cache=yes',
+        '--demuxer-max-bytes=128MiB',
+        '--demuxer-readahead-secs=30',
+      ];
       if (safeStart > 1) args.push(`--start=${safeStart}`);
       if (useMode === 'direct' && headerPairs.length > 0) {
         args.push(`--http-header-fields=${headerPairs.join(',')}`);

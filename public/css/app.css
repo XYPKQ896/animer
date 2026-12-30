@@ -1983,6 +1983,7 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: center;
+  contain: layout style;
 }
 
 .video-stage:fullscreen,
@@ -2006,6 +2007,7 @@ kbd {
   object-fit: contain;
   display: block;
   background: #000000;
+  transform: translateZ(0);
 }
 
 .danmaku-canvas {
@@ -2112,13 +2114,16 @@ kbd {
   font-weight: 500;
   z-index: 8;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 180ms var(--ease-out), transform 240ms var(--ease-spring-soft);
+  transition: opacity 180ms var(--ease-out), transform 240ms var(--ease-spring-soft), visibility 0s linear 180ms;
 }
 
 .video-osd.visible {
   opacity: 1;
+  visibility: visible;
   transform: translate3d(-50%, 0, 0) scale(1);
+  transition: opacity 180ms var(--ease-out), transform 240ms var(--ease-spring-soft), visibility 0s linear 0s;
 }
 
 /* IINA-Style Floating Frosted Glass Controls Dock */
@@ -2135,7 +2140,8 @@ kbd {
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.10);
   z-index: 7;
-  transition: opacity 240ms var(--ease-decel), transform 280ms var(--ease-decel);
+  visibility: visible;
+  transition: opacity 240ms var(--ease-decel), transform 280ms var(--ease-decel), visibility 0s linear 0s;
 }
 
 .video-stage:fullscreen .player-controls,
@@ -2147,8 +2153,10 @@ kbd {
 
 .video-stage.controls-hidden .player-controls {
   opacity: 0;
+  visibility: hidden;
   transform: translate3d(0, 14px, 0) scale(0.985);
   pointer-events: none;
+  transition: opacity 240ms var(--ease-decel), transform 280ms var(--ease-decel), visibility 0s linear 260ms;
 }
 
 .scrubber-wrap {
@@ -2158,6 +2166,9 @@ kbd {
   align-items: center;
   cursor: pointer;
   margin-bottom: 6px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .scrubber-track {
@@ -2169,8 +2180,17 @@ kbd {
   transition: height 130ms var(--ease-out);
 }
 
-.scrubber-wrap:hover .scrubber-track {
+.scrubber-wrap:hover .scrubber-track,
+.scrubber-wrap.dragging .scrubber-track {
   height: 6px;
+}
+
+.scrubber-rail {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .scrubber-buffered {
@@ -2178,8 +2198,11 @@ kbd {
   left: 0;
   top: 0;
   bottom: 0;
+  width: 100%;
   background: rgba(255, 255, 255, 0.34);
-  border-radius: 99px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 .scrubber-played {
@@ -2187,14 +2210,29 @@ kbd {
   left: 0;
   top: 0;
   bottom: 0;
+  width: 100%;
   background: linear-gradient(90deg, #0a84ff, #4da6ff);
   box-shadow: 0 0 10px rgba(10, 132, 255, 0.45);
-  border-radius: 99px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+}
+
+.scrubber-thumb-pos {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 100%;
+  height: 0;
+  pointer-events: none;
+  transform: translate3d(0%, 0, 0);
+  will-change: transform;
 }
 
 .scrubber-thumb {
   position: absolute;
-  top: 50%;
+  left: 0;
+  top: 0;
   width: 13px;
   height: 13px;
   border-radius: 50%;
@@ -2204,7 +2242,8 @@ kbd {
   transition: transform 200ms var(--ease-spring);
 }
 
-.scrubber-wrap:hover .scrubber-thumb {
+.scrubber-wrap:hover .scrubber-thumb,
+.scrubber-wrap.dragging .scrubber-thumb {
   transform: translate(-50%, -50%) scale(1);
 }
 
@@ -2224,7 +2263,8 @@ kbd {
   transition: opacity 140ms var(--ease-out), transform 180ms var(--ease-spring-soft);
 }
 
-.scrubber-wrap:hover .scrubber-hover-tip {
+.scrubber-wrap:hover .scrubber-hover-tip,
+.scrubber-wrap.dragging .scrubber-hover-tip {
   opacity: 1;
   transform: translate3d(-50%, 0, 0) scale(1);
 }
@@ -2650,6 +2690,7 @@ kbd {
   box-shadow: var(--specular-top), var(--shadow-sm);
   overflow: hidden;
   min-height: 0;
+  contain: layout style;
 }
 
 .side-tabs {

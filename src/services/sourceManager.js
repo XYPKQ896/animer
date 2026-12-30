@@ -777,16 +777,20 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   const loaded = new Map();
   const searchCache = new Map(); // key -> { data, expiresAt }
   const detailCache = new Map(); // key -> { data, expiresAt }
+  const streamCache = new Map(); // key -> { data, expiresAt }
   const inflightSearch = new Map();
   const inflightDetail = new Map();
+  const inflightResolve = new Map();
   const SEARCH_CACHE_TTL_MS = 3 * 60 * 1000;
   const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+  const STREAM_CACHE_TTL_MS = 5 * 60 * 1000;
   const MAX_CACHE_ENTRIES = 80;
+  const MAX_STREAM_CACHE = 40;
 
-  function setBoundedCache(map, key, data, ttlMs) {
+  function setBoundedCache(map, key, data, ttlMs, maxEntries = MAX_CACHE_ENTRIES) {
     if (map.has(key)) map.delete(key);
     map.set(key, { data, expiresAt: Date.now() + ttlMs });
-    while (map.size > MAX_CACHE_ENTRIES) {
+    while (map.size > maxEntries) {
       map.delete(map.keys().next().value);
     }
   }
@@ -804,6 +808,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   function clearRuntimeCache() {
     searchCache.clear();
     detailCache.clear();
+    streamCache.clear();
   }
 
   function buildContext(manifest) {
@@ -1079,52 +1084,71 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
   async function resolveStream(sourceId, episodeUrl) {
     const plugin = getPlugin(sourceId);
     if (!plugin) throw new Error(`未找到动漫源: ${sourceId}`);
-    const ctx = buildContext(plugin.manifest);
-    const resolved = plugin.resolveStream
-      ? await plugin.resolveStream(episodeUrl, ctx)
-      : { url: episodeUrl, type: detectStreamType(episodeUrl), headers: plugin.manifest.headers || {} };
+    const cacheKey = `${sourceId}::${String(episodeUrl || '').trim()}`;
+    const cached = getBoundedCache(streamCache, cacheKey);
+    if (cached && cached.token && proxyService.getSession(cached.token)) {
+      return cached;
+    }
+    if (inflightResolve.has(cacheKey)) {
+      return inflightResolve.get(cacheKey);
+    }
 
-    // Handle JS-rendered Kazumi play pages that require client-side WebView sniffing
-    if (resolved?.needsWebviewSniff && resolved?.playPageUrl) {
-      return {
+    const run = (async () => {
+      const ctx = buildContext(plugin.manifest);
+      const resolved = plugin.resolveStream
+        ? await plugin.resolveStream(episodeUrl, ctx)
+        : { url: episodeUrl, type: detectStreamType(episodeUrl), headers: plugin.manifest.headers || {} };
+
+      // Handle JS-rendered Kazumi play pages that require client-side WebView sniffing
+      if (resolved?.needsWebviewSniff && resolved?.playPageUrl) {
+        return {
+          sourceId: plugin.manifest.id,
+          sourceName: plugin.manifest.name,
+          needsWebviewSniff: true,
+          playPageUrl: resolved.playPageUrl,
+          headers: sanitizeHeaderMap({
+            ...(plugin.manifest.headers || {}),
+            ...(resolved.headers || {}),
+          }),
+          note: resolved.note || '该播放页需要 WebView 嗅探真实流地址',
+        };
+      }
+
+      if (!resolved?.url) {
+        throw new Error('源插件未返回有效的视频流地址');
+      }
+
+      const headers = sanitizeHeaderMap({
+        ...(plugin.manifest.headers || {}),
+        ...(resolved.headers || {}),
+      });
+      const streamType = resolved.type || detectStreamType(resolved.url);
+      const session = proxyService.registerSession({
+        url: resolved.url,
+        headers,
+        type: streamType,
+      });
+
+      const result = {
         sourceId: plugin.manifest.id,
         sourceName: plugin.manifest.name,
-        needsWebviewSniff: true,
-        playPageUrl: resolved.playPageUrl,
-        headers: sanitizeHeaderMap({
-          ...(plugin.manifest.headers || {}),
-          ...(resolved.headers || {}),
-        }),
-        note: resolved.note || '该播放页需要 WebView 嗅探真实流地址',
+        token: session.token,
+        rawUrl: resolved.url,
+        proxyPath: session.proxyPath,
+        proxyUrl: `${getServerOrigin()}${session.proxyPath}`,
+        type: session.isHls ? 'hls' : streamType,
+        headers,
+        quality: resolved.quality || '',
+        note: resolved.note || '',
       };
-    }
-
-    if (!resolved?.url) {
-      throw new Error('源插件未返回有效的视频流地址');
-    }
-
-    const headers = sanitizeHeaderMap({
-      ...(plugin.manifest.headers || {}),
-      ...(resolved.headers || {}),
-    });
-    const streamType = resolved.type || detectStreamType(resolved.url);
-    const session = proxyService.registerSession({
-      url: resolved.url,
-      headers,
-      type: streamType,
+      setBoundedCache(streamCache, cacheKey, result, STREAM_CACHE_TTL_MS, MAX_STREAM_CACHE);
+      return result;
+    })().finally(() => {
+      inflightResolve.delete(cacheKey);
     });
 
-    return {
-      sourceId: plugin.manifest.id,
-      sourceName: plugin.manifest.name,
-      rawUrl: resolved.url,
-      proxyPath: session.proxyPath,
-      proxyUrl: `${getServerOrigin()}${session.proxyPath}`,
-      type: session.isHls ? 'hls' : streamType,
-      headers,
-      quality: resolved.quality || '',
-      note: resolved.note || '',
-    };
+    inflightResolve.set(cacheKey, run);
+    return run;
   }
 
   async function checkHealth(sourceId) {

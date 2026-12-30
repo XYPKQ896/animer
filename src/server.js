@@ -130,6 +130,17 @@ export async function createAppServer(overrides = {}) {
       });
       return true;
     }
+    if (pathname === '/api/proxy/prewarm' && method === 'POST') {
+      const body = await readJsonBody(req);
+      let token = String(body.token || '').trim();
+      if (!token && body.proxyPath) {
+        const m = /\/api\/proxy\/stream\/([^/?#]+)/.exec(String(body.proxyPath));
+        if (m) token = m[1];
+      }
+      const result = token ? proxyService.prewarmSession(token) : { ok: false, warming: false };
+      sendJson(res, 200, result);
+      return true;
+    }
 
     // ---- Bangumi Metadata ----
     if (pathname === '/api/bangumi/calendar' && method === 'GET') {
@@ -490,6 +501,9 @@ export async function createAppServer(overrides = {}) {
       store.clearCache(prefix);
       if (!prefix || prefix === 'image:') {
         proxyService.clearImageCache();
+      }
+      if (!prefix || prefix === 'stream:') {
+        proxyService.clearStreamCache();
       }
       if (!prefix || prefix === 'source:') {
         sourceManager.clearRuntimeCache();

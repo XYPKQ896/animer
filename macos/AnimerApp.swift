@@ -9,6 +9,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var snifferWebView: WKWebView?
     private var snifferRequestId: String?
     private var snifferTimeout: DispatchWorkItem?
+    private var activityToken: NSObjectProtocol?
     private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var portRetryCount: Int = 0
@@ -24,6 +25,10 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Animer local streaming proxy and video playback"
+        )
         setupMenuBar()
         setupWindow()
         startBackendAndLoad()
@@ -42,6 +47,10 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
         teardownSniffer()
         terminateServerProcess()
     }
@@ -218,6 +227,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         }
 
         let sniffCfg = WKWebViewConfiguration()
+        sniffCfg.websiteDataStore = .nonPersistent()
         sniffCfg.mediaTypesRequiringUserActionForPlayback = []
         sniffCfg.userContentController.add(self, name: "animerSniffHit")
 

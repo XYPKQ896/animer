@@ -174,6 +174,11 @@ export class DanmakuEngine {
     this.stats = { rawCount: 0, shieldedCount: 0, sourceHiddenCount: 0, mergedRemovedCount: 0 };
     this.cursor = 0;
     this.active = [];
+    this.spritePool = [];
+    this.maxPoolSize = 96;
+    this.canvasDirty = false;
+    this.isBuffering = false;
+    this.lastVideoTime = 0;
     this.rafId = null;
     this.lastFrameTs = 0;
     this.width = 0;
@@ -186,26 +191,47 @@ export class DanmakuEngine {
     this.resize();
 
     this._onSeeked = () => {
+      this.isBuffering = false;
+      this.lastVideoTime = Number(this.video.currentTime || 0);
       this.resetForCurrentTime();
       if (!this.video.paused && this.config.enabled) this.startLoop();
     };
     this._onPlay = () => {
       if (!this.width || !this.height) this.resize();
-      if (this.config.enabled) this.startLoop();
+      if (this.config.enabled && !this.isBuffering) this.startLoop();
     };
     this._onPlaying = () => {
+      this.isBuffering = false;
+      this.lastVideoTime = Number(this.video.currentTime || 0);
       if (!this.width || !this.height) this.resize();
       if (this.config.enabled && (this.active.length > 0 || this.cursor < this.comments.length)) {
         this.startLoop();
       }
+    };
+    this._onCanPlay = () => {
+      this.isBuffering = false;
+      if (!this.video.paused && !this.video.ended && this.config.enabled && !this.rafId) {
+        if (this.active.length > 0 || this.cursor < this.comments.length) {
+          this.startLoop();
+        }
+      }
+    };
+    this._onWaiting = () => {
+      this.isBuffering = true;
+      this.stopLoop();
     };
     this._onLoadedData = () => {
       if (!this.width || !this.height) this.resize();
     };
     this._onTimeUpdate = () => {
       if (this.destroyed || !this.config.enabled) return;
+      const cur = Number(this.video.currentTime || 0);
+      if (Math.abs(cur - this.lastVideoTime) > 0.01) {
+        this.lastVideoTime = cur;
+        this.isBuffering = false;
+      }
       if (!this.width || !this.height) this.resize();
-      if (!this.video.paused && !this.video.ended && !this.rafId) {
+      if (!this.video.paused && !this.video.ended && !this.isBuffering && !this.rafId) {
         if (this.active.length > 0 || this.cursor < this.comments.length) {
           this.startLoop();
         }
@@ -216,6 +242,7 @@ export class DanmakuEngine {
       this.renderOnce();
     };
     this._onEnded = () => {
+      this.isBuffering = false;
       this.stopLoop();
       this.renderOnce();
     };
@@ -226,6 +253,8 @@ export class DanmakuEngine {
     video.addEventListener('seeked', this._onSeeked);
     video.addEventListener('play', this._onPlay);
     video.addEventListener('playing', this._onPlaying);
+    video.addEventListener('canplay', this._onCanPlay);
+    video.addEventListener('waiting', this._onWaiting);
     video.addEventListener('loadeddata', this._onLoadedData);
     video.addEventListener('timeupdate', this._onTimeUpdate);
     video.addEventListener('pause', this._onPause);
@@ -369,8 +398,39 @@ export class DanmakuEngine {
     if (!this.video.paused && this.config.enabled) this.startLoop();
   }
 
+  acquireSpriteCanvas(pxW, pxH) {
+    const w = Math.max(1, pxW);
+    const h = Math.max(1, pxH);
+    const canvas = this.spritePool.pop() || document.createElement('canvas');
+    const octx = canvas.getContext('2d');
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    } else {
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+      octx.clearRect(0, 0, w, h);
+    }
+    return { canvas, octx };
+  }
+
+  releaseSpriteCanvas(canvas) {
+    if (!canvas) return;
+    if (this.spritePool.length < this.maxPoolSize) {
+      this.spritePool.push(canvas);
+    } else {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+
   resetForCurrentTime() {
-    this.active = [];
+    for (const item of this.active) {
+      if (item.sprite) {
+        this.releaseSpriteCanvas(item.sprite);
+        item.sprite = null;
+      }
+    }
+    this.active.length = 0;
     const now = (this.video.currentTime || 0) - this.config.offsetSec;
     let lo = 0;
     let hi = this.comments.length;
@@ -384,8 +444,9 @@ export class DanmakuEngine {
   }
 
   clearCanvas() {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.canvasDirty) return;
     this.ctx.clearRect(0, 0, this.width, this.height);
+    this.canvasDirty = false;
   }
 
   startLoop() {
@@ -416,15 +477,14 @@ export class DanmakuEngine {
   }
 
   /**
-   * Pre-renders one danmaku item into a DPR-scaled offscreen sprite canvas.
-   * Replicates Predidit/canvas_danmaku's cached Paragraph rendering model.
+   * Lightweight text measurement pass performed BEFORE track collision picking,
+   * so rejected dense comments never allocate or rasterize an offscreen canvas.
    */
-  buildSprite(item) {
+  measureItem(item) {
     const fontSize = this.getEffectiveFontSize();
     const strokeWidth = Math.max(0, Math.min(5, Number(this.config.strokeWidth ?? 1.5)));
     const count = Number(item.count || 1);
     const badgeText = count > 1 ? `×${count}` : '';
-    const fillColor = this.config.disableColor ? '#ffffff' : item.color || '#ffffff';
 
     const measureCtx = this.ctx;
     measureCtx.font = this.getFontString(fontSize);
@@ -444,10 +504,49 @@ export class DanmakuEngine {
     const spriteW = Math.max(8, Math.ceil(maxW + padX * 2));
     const spriteH = Math.ceil(fontSize * 1.28 + padY * 2);
 
-    const off = document.createElement('canvas');
-    off.width = Math.max(1, Math.round(spriteW * this.dpr));
-    off.height = Math.max(1, Math.round(spriteH * this.dpr));
-    const octx = off.getContext('2d');
+    return {
+      fontSize,
+      strokeWidth,
+      badgeText,
+      badgeWidth,
+      badgeFontSize,
+      mainWidth,
+      padX,
+      padY,
+      maxW,
+      spriteW,
+      spriteH,
+    };
+  }
+
+  /**
+   * Pre-renders one danmaku item into a DPR-scaled pooled offscreen sprite canvas.
+   * Replicates Predidit/canvas_danmaku's cached Paragraph rendering model.
+   */
+  renderSprite(item, metrics) {
+    const {
+      fontSize,
+      strokeWidth,
+      badgeText,
+      badgeWidth,
+      badgeFontSize,
+      mainWidth,
+      padX,
+      padY,
+      maxW,
+      spriteW,
+      spriteH,
+    } = metrics;
+    const fillColor = this.config.disableColor ? '#ffffff' : item.color || '#ffffff';
+
+    if (item.sprite) {
+      this.releaseSpriteCanvas(item.sprite);
+      item.sprite = null;
+    }
+
+    const pxW = Math.max(1, Math.round(spriteW * this.dpr));
+    const pxH = Math.max(1, Math.round(spriteH * this.dpr));
+    const { canvas: off, octx } = this.acquireSpriteCanvas(pxW, pxH);
     octx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     // Safe rounded-rect helper for WebKit compatibility
@@ -482,6 +581,8 @@ export class DanmakuEngine {
     octx.font = this.getFontString(fontSize);
     octx.textBaseline = 'alphabetic';
     octx.lineJoin = 'round';
+    octx.shadowBlur = 0;
+    octx.shadowOffsetY = 0;
 
     const textMaxW = item.mode === 'scroll' ? undefined : Math.max(80, maxW - (badgeWidth ? badgeWidth + 5 : 0));
 
@@ -500,6 +601,7 @@ export class DanmakuEngine {
     // Kazumi / pakku duplicate counter badge (×N)
     if (badgeText) {
       octx.shadowBlur = 0;
+      octx.shadowOffsetY = 0;
       const bx = padX + Math.min(mainWidth, textMaxW || mainWidth) + 5;
       const bh = badgeFontSize + 5;
       const by = Math.max(2, baselineY - bh + 2);
@@ -515,6 +617,10 @@ export class DanmakuEngine {
     item.spriteW = spriteW;
     item.spriteH = spriteH;
     item.width = spriteW;
+  }
+
+  buildSprite(item) {
+    this.renderSprite(item, this.measureItem(item));
   }
 
   rebuildActiveSprites() {
@@ -629,16 +735,22 @@ export class DanmakuEngine {
       ttl: Math.max(1, Math.min(12, Number(this.config.staticDuration || 4))),
     };
 
-    this.buildSprite(item);
+    const metrics = this.measureItem(item);
+    item.spriteW = metrics.spriteW;
+    item.spriteH = metrics.spriteH;
+    item.width = metrics.spriteW;
+
     const speedPx = mode === 'scroll' ? this.calcScrollSpeed(item.spriteW) : 0;
     const slot = this.pickTrack(mode, item.spriteW, speedPx);
-    if (!slot) return;
+    if (!slot) return false;
 
+    this.renderSprite(item, metrics);
     item.track = slot.track;
     item.y = slot.y;
     item.x = mode === 'scroll' ? this.width + 8 : Math.max(8, (this.width - item.spriteW) / 2);
     item.speed = speedPx;
     this.active.push(item);
+    return true;
   }
 
   step(dt) {
@@ -653,32 +765,55 @@ export class DanmakuEngine {
       return false;
     }
 
-    const videoTime = (this.video.currentTime || 0) - this.config.offsetSec;
+    const rawVideoTime = Number(this.video.currentTime || 0);
+    if (this.isBuffering || (this.video.readyState < 3 && rawVideoTime === this.lastVideoTime)) {
+      this.renderOnce();
+      return false;
+    }
+    this.lastVideoTime = rawVideoTime;
+
+    const videoTime = rawVideoTime - this.config.offsetSec;
 
     // Catch up cursor if user jumped slightly backwards
     if (this.cursor > 0 && this.comments[this.cursor - 1]?.time > videoTime + 0.5) {
       this.resetForCurrentTime();
     }
 
-    while (this.cursor < this.comments.length && this.comments[this.cursor].time <= videoTime) {
+    // Per-frame spawn budget prevents dense comment bursts from causing frame spikes
+    const MAX_SPAWNS_PER_FRAME = 8;
+    let spawnedThisFrame = 0;
+    while (
+      this.cursor < this.comments.length &&
+      this.comments[this.cursor].time <= videoTime &&
+      spawnedThisFrame < MAX_SPAWNS_PER_FRAME
+    ) {
       const c = this.comments[this.cursor];
       if (videoTime - c.time <= 2.5) {
-        this.spawn(c);
+        if (this.spawn(c)) spawnedThisFrame += 1;
       }
       this.cursor++;
     }
 
-    const nextActive = [];
-    for (const item of this.active) {
+    // In-place compaction avoids per-frame array allocations and recycles finished sprite canvases
+    let writeIdx = 0;
+    for (let i = 0; i < this.active.length; i++) {
+      const item = this.active[i];
+      let alive = false;
       if (item.mode === 'scroll') {
         item.x -= item.speed * dt;
-        if (item.x + item.spriteW > -12) nextActive.push(item);
+        alive = item.x + item.spriteW > -12;
       } else {
         item.ttl -= dt;
-        if (item.ttl > 0) nextActive.push(item);
+        alive = item.ttl > 0;
+      }
+      if (alive) {
+        this.active[writeIdx++] = item;
+      } else if (item.sprite) {
+        this.releaseSpriteCanvas(item.sprite);
+        item.sprite = null;
       }
     }
-    this.active = nextActive;
+    this.active.length = writeIdx;
 
     this.renderOnce();
 
@@ -698,6 +833,8 @@ export class DanmakuEngine {
       rawCount: this.rawComments.length,
       totalComments: this.comments.length,
       activeCount: this.active.length,
+      poolSize: this.spritePool.length,
+      isBuffering: Boolean(this.isBuffering),
       cursor: this.cursor,
       loopRunning: Boolean(this.rafId),
       videoPaused: Boolean(this.video?.paused),
@@ -706,18 +843,26 @@ export class DanmakuEngine {
   }
 
   renderOnce() {
-    this.clearCanvas();
-    if (!this.config.enabled || this.active.length === 0) return;
+    if (!this.config.enabled || this.active.length === 0) {
+      this.clearCanvas();
+      return;
+    }
 
     const ctx = this.ctx;
+    ctx.clearRect(0, 0, this.width, this.height);
+    const dpr = this.dpr || 1;
     ctx.save();
     ctx.globalAlpha = Math.max(0.15, Math.min(1, Number(this.config.opacity ?? 0.85)));
-    for (const item of this.active) {
+    for (let i = 0; i < this.active.length; i++) {
+      const item = this.active[i];
       if (item.sprite) {
-        ctx.drawImage(item.sprite, Math.round(item.x), Math.round(item.y), item.spriteW, item.spriteH);
+        const drawX = Math.round(item.x * dpr) / dpr;
+        const drawY = Math.round(item.y * dpr) / dpr;
+        ctx.drawImage(item.sprite, drawX, drawY, item.spriteW, item.spriteH);
       }
     }
     ctx.restore();
+    this.canvasDirty = true;
   }
 
   destroy() {
@@ -727,12 +872,27 @@ export class DanmakuEngine {
     this.video.removeEventListener('seeked', this._onSeeked);
     this.video.removeEventListener('play', this._onPlay);
     this.video.removeEventListener('playing', this._onPlaying);
+    this.video.removeEventListener('canplay', this._onCanPlay);
+    this.video.removeEventListener('waiting', this._onWaiting);
     this.video.removeEventListener('loadeddata', this._onLoadedData);
     this.video.removeEventListener('timeupdate', this._onTimeUpdate);
     this.video.removeEventListener('pause', this._onPause);
     this.video.removeEventListener('ended', this._onEnded);
     this.video.removeEventListener('ratechange', this._onRateChange);
-    this.active = [];
+    for (const item of this.active) {
+      if (item.sprite) {
+        item.sprite.width = 0;
+        item.sprite.height = 0;
+        item.sprite = null;
+      }
+    }
+    this.active.length = 0;
+    for (const c of this.spritePool) {
+      c.width = 0;
+      c.height = 0;
+    }
+    this.spritePool.length = 0;
+    this.canvasDirty = true;
     this.clearCanvas();
   }
 }

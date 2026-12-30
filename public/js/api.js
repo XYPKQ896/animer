@@ -147,7 +147,12 @@ export const api = {
   // Plugin Sources
   listSources: () => cachedRequest('sources:list', '/api/sources', 60 * 1000),
   reloadSources: () =>
-    invalidateAfter(request('/api/sources/reload', { method: 'POST' }), ['sources:', 'sourceSearch:', 'sourceDetail:']),
+    invalidateAfter(request('/api/sources/reload', { method: 'POST' }), [
+      'sources:',
+      'sourceSearch:',
+      'sourceDetail:',
+      'stream:',
+    ]),
   checkAllSourcesHealth: () =>
     invalidateAfter(request('/api/sources/health', { method: 'POST' }), ['sources:']),
   checkSourceHealth: (id) =>
@@ -155,13 +160,13 @@ export const api = {
   updateSource: (id, patch) =>
     invalidateAfter(
       request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:']
+      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
     ),
   getSourceCode: (id) => request(`/api/sources/${encodeURIComponent(id)}/code`),
   saveCustomSource: (fileName, content) =>
     invalidateAfter(
       request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:']
+      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
     ),
   previewRuleImport: ({ rawText = '', subscriptionUrl = '' }) =>
     request('/api/sources/import/preview', {
@@ -174,18 +179,28 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ items, disableBuiltinDemo }),
       }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:']
+      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
     ),
   registerProxyStream: ({ url, headers = {}, type = 'auto' }) =>
     request('/api/proxy/register', {
       method: 'POST',
       body: JSON.stringify({ url, headers, type }),
     }),
+  prewarmStream: (tokenOrProxyPath) => {
+    const val = String(tokenOrProxyPath || '').trim();
+    if (!val) return Promise.resolve({ ok: false, warming: false });
+    const body = val.startsWith('/') ? { proxyPath: val } : { token: val };
+    return request('/api/proxy/prewarm', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }).catch(() => ({ ok: false, warming: false }));
+  },
   deleteSource: (id) =>
     invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }), [
       'sources:',
       'sourceSearch:',
       'sourceDetail:',
+      'stream:',
     ]),
   openSourcesDir: (scope = 'user') =>
     request('/api/sources/open-dir', { method: 'POST', body: JSON.stringify({ scope }) }),
@@ -208,11 +223,44 @@ export const api = {
       `/api/sources/${encodeURIComponent(sourceId)}/detail?id=${encodeURIComponent(itemId)}`,
       5 * 60 * 1000
     ),
-  resolveStream: (sourceId, episodeUrl) =>
-    request(`/api/sources/${encodeURIComponent(sourceId)}/resolve`, {
+  resolveStream: (sourceId, episodeUrl) => {
+    const cleanSourceId = String(sourceId || '').trim();
+    const cleanUrl = String(episodeUrl || '').trim();
+    const key = `stream:${cleanSourceId}:${cleanUrl}`;
+    const hit = peekCache(key);
+    if (hit !== null) return Promise.resolve(hit);
+    if (inflightRequests.has(key)) return inflightRequests.get(key);
+
+    const promise = request(`/api/sources/${encodeURIComponent(cleanSourceId)}/resolve`, {
       method: 'POST',
-      body: JSON.stringify({ episodeUrl }),
-    }),
+      body: JSON.stringify({ episodeUrl: cleanUrl }),
+    })
+      .then((data) => {
+        if (data && !data.needsWebviewSniff && data.proxyPath) {
+          responseCache.set(key, { data, expiresAt: Date.now() + 4 * 60 * 1000 });
+        }
+        return data;
+      })
+      .finally(() => {
+        if (inflightRequests.get(key) === promise) {
+          inflightRequests.delete(key);
+        }
+      });
+
+    inflightRequests.set(key, promise);
+    return promise;
+  },
+  prefetchEpisodeStream: (sourceId, episodeUrl, { prewarmHls = false } = {}) => {
+    if (!sourceId || !episodeUrl) return;
+    api
+      .resolveStream(sourceId, episodeUrl)
+      .then((resolved) => {
+        if (prewarmHls && resolved && !resolved.needsWebviewSniff && resolved.type === 'hls') {
+          api.prewarmStream(resolved.token || resolved.proxyPath);
+        }
+      })
+      .catch(() => {});
+  },
 
   // Danmaku
   matchDanmaku: ({ animeId, title, titleCn, episode, demo = false }) => {
