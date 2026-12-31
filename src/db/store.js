@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   skipOpSeconds: 85,
   autoPlayNext: true,
   autoSourceFailover: true,
+  autoTrackFavorites: true,
   danmakuEnabled: true,
   danmakuOpacity: 0.85,
   danmakuFontSize: 22,

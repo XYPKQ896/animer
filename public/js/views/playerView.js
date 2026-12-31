@@ -50,11 +50,12 @@ export async function renderPlayerView(container, app, params = {}) {
     </div>
   `;
 
-  // Fire settings, external players, and history immediately in parallel with session hydration
+  // Fire settings, external players, favorites, and history immediately in parallel with session hydration
   const bootstrapMetaPromise = Promise.all([
     api.getSettings(),
     api.getExternalPlayers().catch(() => ({ players: { iina: { installed: false }, mpv: { installed: false } } })),
     api.getAnimeHistory(animeId).catch(() => ({ items: [] })),
+    api.listFavorites('all').catch(() => ({ items: [] })),
   ]);
 
   // Resolve full context (either carried from DetailView or hydrated cleanly on resume/deep-link)
@@ -150,7 +151,9 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
-  const [{ settings }, extPlayersInfo, animeHistoryRes] = await bootstrapMetaPromise;
+  const [{ settings }, extPlayersInfo, animeHistoryRes, allFavsRes] = await bootstrapMetaPromise;
+  let playerFavRecord = (allFavsRes?.items || []).find((f) => String(f.anime_id) === animeId) || null;
+  const FAV_STATUS_LABEL = { watching: '在看', plan: '想看', completed: '看过', dropped: '搁置' };
 
   const progressMap = new Map();
   for (const h of animeHistoryRes.items || []) {
@@ -180,6 +183,9 @@ export async function renderPlayerView(container, app, params = {}) {
   let theaterMode = false;
   let autoPlayNext = settings.autoPlayNext !== false;
   let autoFailoverEnabled = settings.autoSourceFailover !== false;
+  const autoTrackFavorites = settings.autoTrackFavorites !== false;
+  let hasAutoPromotedWatching = false;
+  let hasAutoMarkedCompleted = false;
   const MAX_AUTO_FAILOVER_HOPS = 4;
   const STARTUP_TIMEOUT_MS = 12000;
   let skipOpSeconds = Number(settings.skipOpSeconds || 85);
@@ -452,6 +458,9 @@ export async function renderPlayerView(container, app, params = {}) {
               mpv 播放
             </button>
             <button class="btn btn-sm" id="copy-proxy-url-btn" title="复制本地代理流地址">复制流地址</button>
+            <button class="btn btn-sm ${playerFavRecord ? 'is-fav-active' : ''}" id="player-fav-btn" title="一键加入或移出追番列表">
+              ${playerFavRecord ? `★ ${FAV_STATUS_LABEL[playerFavRecord.status] || '已追番'}` : '+ 追番'}
+            </button>
             <button class="btn btn-ghost btn-sm" id="player-back-detail-btn">返回详情</button>
           </div>
         </div>
@@ -670,6 +679,77 @@ export async function renderPlayerView(container, app, params = {}) {
     };
   }
 
+  function syncPlayerFavButton() {
+    const btn = container.querySelector('#player-fav-btn');
+    if (!btn) return;
+    btn.classList.toggle('is-fav-active', Boolean(playerFavRecord));
+    btn.textContent = playerFavRecord
+      ? `★ ${FAV_STATUS_LABEL[playerFavRecord.status] || '已追番'}`
+      : '+ 追番';
+  }
+
+  function buildFavoritePayload(status) {
+    return {
+      anime_id: animeId,
+      title: anime.title || playerFavRecord?.title || '',
+      title_cn: anime.titleCn || playerFavRecord?.title_cn || '',
+      cover: anime.cover || playerFavRecord?.cover || '',
+      score: Number(anime.score || playerFavRecord?.score || 0),
+      total_eps: Number(anime.totalEpisodes || playerFavRecord?.total_eps || 0),
+      air_date: anime.airDate || playerFavRecord?.air_date || '',
+      status,
+    };
+  }
+
+  function isCurrentEpisodeFinale() {
+    if (!currentEpisode) return false;
+    const epNum = Number(currentEpisode.number || 0);
+    const totalEps = Number(anime.totalEpisodes || playerFavRecord?.total_eps || 0);
+    if (totalEps > 0 && epNum >= totalEps) return true;
+    const routeEps = currentRoutes[currentRouteIndex]?.episodes || [];
+    const maxRouteEp = routeEps.reduce((m, e) => Math.max(m, Number(e.number || 0)), 0);
+    return totalEps === 0 && maxRouteEp >= 2 && epNum >= maxRouteEp && !getNextEpisodeObj();
+  }
+
+  async function maybeAutoTrackFavoriteStatus(payload, { isEnded = false } = {}) {
+    if (!autoTrackFavorites || !playerFavRecord || isDestroyed) return;
+    const curStatus = playerFavRecord.status;
+
+    // 1. Promote 'plan' or 'dropped' -> 'watching' after watching >= 15s
+    if (!hasAutoPromotedWatching && (curStatus === 'plan' || curStatus === 'dropped') && (payload?.position_sec >= 15 || isEnded)) {
+      hasAutoPromotedWatching = true;
+      try {
+        const res = await api.upsertFavorite(buildFavoritePayload('watching'));
+        if (!isDestroyed && res.item) {
+          playerFavRecord = res.item;
+          syncPlayerFavButton();
+          showToast(`已自动将「${animeTitle}」更新为「在看」`);
+        }
+      } catch {
+        // ignore non-critical status sync error
+      }
+      return;
+    }
+
+    // 2. Promote 'watching' -> 'completed' upon finishing the last episode (>=94% or ended)
+    const nearEnd =
+      isEnded ||
+      (payload && payload.duration_sec > 30 && payload.position_sec / payload.duration_sec >= 0.94);
+    if (!hasAutoMarkedCompleted && nearEnd && curStatus === 'watching' && isCurrentEpisodeFinale()) {
+      hasAutoMarkedCompleted = true;
+      try {
+        const res = await api.upsertFavorite(buildFavoritePayload('completed'));
+        if (!isDestroyed && res.item) {
+          playerFavRecord = res.item;
+          syncPlayerFavButton();
+          showToast(`本季已看完，「${animeTitle}」已自动标记为「看过」`, { duration: 4200 });
+        }
+      } catch {
+        // ignore non-critical status sync error
+      }
+    }
+  }
+
   async function persistProgress(force = false) {
     const payload = getProgressPayload();
     if (!payload) return;
@@ -681,6 +761,7 @@ export async function renderPlayerView(container, app, params = {}) {
     } catch {
       // ignore transient save error
     }
+    maybeAutoTrackFavoriteStatus(payload, { isEnded: false });
   }
 
   function persistProgressBeacon() {
@@ -2169,11 +2250,15 @@ export async function renderPlayerView(container, app, params = {}) {
   });
   video.addEventListener('ended', () => {
     persistProgress(true);
+    maybeAutoTrackFavoriteStatus(getProgressPayload(), { isEnded: true });
     if (autoPlayNext) {
-      showToast('本集播放完毕，即将自动播放下一集…', { duration: 2200 });
-      setTimeout(() => {
-        if (!isDestroyed) playNextEpisode();
-      }, 1500);
+      const hasNext = Boolean(getNextEpisodeObj());
+      if (hasNext) {
+        showToast('本集播放完毕，即将自动播放下一集…', { duration: 2200 });
+        setTimeout(() => {
+          if (!isDestroyed) playNextEpisode();
+        }, 1500);
+      }
     }
   });
   video.addEventListener('animer-hls-error', (e) => {
@@ -2544,6 +2629,38 @@ export async function renderPlayerView(container, app, params = {}) {
       () => showToast('已复制本地流媒体代理地址，可直接粘贴到 IINA / mpv'),
       () => showToast(currentStream.proxyUrl, { duration: 5000 })
     );
+  });
+  container.querySelector('#player-fav-btn')?.addEventListener('click', async () => {
+    try {
+      if (playerFavRecord) {
+        const prev = playerFavRecord;
+        await api.deleteFavorite(animeId);
+        playerFavRecord = null;
+        syncPlayerFavButton();
+        showToast(`已将「${animeTitle}」移出追番列表`, {
+          duration: 4200,
+          actionLabel: '撤销',
+          onAction: async () => {
+            try {
+              const res = await api.upsertFavorite(buildFavoritePayload(prev.status || 'watching'));
+              if (!isDestroyed && res.item) {
+                playerFavRecord = res.item;
+                syncPlayerFavButton();
+              }
+            } catch {
+              // ignore
+            }
+          },
+        });
+      } else {
+        const res = await api.upsertFavorite(buildFavoritePayload('watching'));
+        playerFavRecord = res.item || buildFavoritePayload('watching');
+        syncPlayerFavButton();
+        showToast(`已将「${animeTitle}」加入「在看」`);
+      }
+    } catch (err) {
+      showToast(`追番操作失败：${err.message}`);
+    }
   });
   container.querySelector('#player-back-detail-btn').addEventListener('click', () => {
     app.navigate('detail', { id: animeId });

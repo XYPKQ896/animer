@@ -24,6 +24,8 @@ const OFFLINE_CATALOG = [
       '打倒魔王的勇者一行人凯旋后，身为长命种精灵的魔法使芙莉莲见证了伙伴的衰老与离世。为了更了解人类，她踏上了重走昔日冒险之路的新旅程。',
     score: 8.9,
     rank: 12,
+    doing_count: 18500,
+    rating_total: 26400,
     total_episodes: 28,
     date: '2023-09-29',
     platform: 'TV',
@@ -53,6 +55,8 @@ const OFFLINE_CATALOG = [
       '曾在花街担任药师的少女猫猫被卖入后宫成为侍女，凭借对毒药与药草的敏锐直觉，接连破解深宫中暗流涌动的谜团与权谋事件。',
     score: 8.4,
     rank: 85,
+    doing_count: 14200,
+    rating_total: 19300,
     total_episodes: 24,
     date: '2023-10-22',
     platform: 'TV',
@@ -79,6 +83,8 @@ const OFFLINE_CATALOG = [
       '相信幽灵却不信外星人的辣妹绫濑桃，与相信外星人却不信幽灵的宅男高仓健，因一场赌约各自撞上了真正的怪异，卷入超高速的超自然青春大冒险。',
     score: 8.2,
     rank: 140,
+    doing_count: 13800,
+    rating_total: 16200,
     total_episodes: 12,
     date: '2024-10-03',
     platform: 'TV',
@@ -105,6 +111,8 @@ const OFFLINE_CATALOG = [
       '极度社恐的高中生后藤一里怀揣组建乐队的梦想独自苦练吉他，直到偶然被伊地知虹夏拉入“纽带乐队”，在 Livehouse 的舞台上奏响属于自己的声音。',
     score: 8.6,
     rank: 28,
+    doing_count: 12600,
+    rating_total: 31800,
     total_episodes: 12,
     date: '2022-10-08',
     platform: 'TV',
@@ -131,6 +139,8 @@ const OFFLINE_CATALOG = [
       '为了营救在迷宫深处被红龙吞食的妹妹，囊中羞涩的冒险者莱欧斯决定就地取材——将迷宫中的魔物烹制成美味料理，展开一场别开生面的美食探索之旅。',
     score: 8.5,
     rank: 45,
+    doing_count: 10900,
+    rating_total: 15800,
     total_episodes: 24,
     date: '2024-01-04',
     platform: 'TV',
@@ -157,6 +167,8 @@ const OFFLINE_CATALOG = [
       '高中辍学独自前往东京的井芹仁菜，与在街头演奏的吉他手河原木桃香相遇。五名心怀不甘与执念的少女集结成无刺有刺乐队，向世界呐喊。',
     score: 8.3,
     rank: 96,
+    doing_count: 9800,
+    rating_total: 17400,
     total_episodes: 13,
     date: '2024-04-05',
     platform: 'TV',
@@ -183,6 +195,8 @@ const OFFLINE_CATALOG = [
       '在经历惨痛的离别后，鲁迪乌斯怀揣寻找失踪母亲与疗愈内心的信念踏入北方大地与魔法大学，在新的邂逅中重拾前行勇气。',
     score: 7.9,
     rank: 290,
+    doing_count: 9400,
+    rating_total: 14100,
     total_episodes: 24,
     date: '2023-07-02',
     platform: 'TV',
@@ -207,6 +221,8 @@ const OFFLINE_CATALOG = [
       '王牌间谍“黄昏”、杀手约尔与拥有读心能力的少女阿尼亚组成的临时家庭，在日常欢笑与秘密任务之间继续守护世界和平。',
     score: 7.8,
     rank: 340,
+    doing_count: 8900,
+    rating_total: 13200,
     total_episodes: 12,
     date: '2023-10-07',
     platform: 'TV',
@@ -248,6 +264,17 @@ function normalizeCoverUrl(images = {}) {
 
 function normalizeSubjectCard(raw) {
   const coverUrl = raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images);
+  const col = raw.collection && typeof raw.collection === 'object' ? raw.collection : null;
+  const doingCount = Number(col?.doing ?? raw.doing_count ?? 0);
+  const collectionTotal = col
+    ? Number(col.wish || 0) +
+      Number(col.collect || 0) +
+      Number(col.doing || 0) +
+      Number(col.on_hold || 0) +
+      Number(col.dropped || 0)
+    : Number(raw.collection_total ?? doingCount);
+  const ratingTotal = Number(raw.rating?.total ?? raw.rating_total ?? 0);
+
   return {
     id: String(raw.id),
     title: raw.name || '',
@@ -257,7 +284,9 @@ function normalizeSubjectCard(raw) {
     rawCover: upgradeBangumiCoverUrl(raw.images?.large || raw.images?.medium || raw.images?.common || ''),
     score: Number(raw.rating?.score ?? raw.score ?? 0),
     rank: raw.rating?.rank ?? raw.rank ?? null,
-    ratingTotal: raw.rating?.total ?? 0,
+    ratingTotal,
+    doingCount,
+    collectionTotal,
     airDate: raw.air_date || raw.date || '',
     totalEpisodes: Number(raw.total_episodes || raw.eps || raw.eps_count || 0),
     summary: raw.summary || '',
@@ -265,6 +294,134 @@ function normalizeSubjectCard(raw) {
     tags: Array.isArray(raw.tags)
       ? raw.tags.slice(0, 8).map((t) => (typeof t === 'string' ? t : t.name)).filter(Boolean)
       : [],
+  };
+}
+
+export function computeCurrentAnimeSeason(now = new Date()) {
+  const d = now instanceof Date ? now : new Date(now);
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1; // 1..12
+  if (month <= 3) {
+    return {
+      year,
+      season: 'winter',
+      label: `${year} 年 1 月冬番`,
+      airDate: [`>=${year - 1}-12-20`, `<${year}-04-01`],
+    };
+  }
+  if (month <= 6) {
+    return {
+      year,
+      season: 'spring',
+      label: `${year} 年 4 月春番`,
+      airDate: [`>=${year}-03-20`, `<${year}-07-01`],
+    };
+  }
+  if (month <= 9) {
+    return {
+      year,
+      season: 'summer',
+      label: `${year} 年 7 月夏番`,
+      airDate: [`>=${year}-06-20`, `<${year}-10-01`],
+    };
+  }
+  return {
+    year,
+    season: 'fall',
+    label: `${year} 年 10 月秋番`,
+    airDate: [`>=${year}-09-20`, `<${year + 1}-01-01`],
+  };
+}
+
+export function buildDiscoverRequest({
+  preset = 'season',
+  sort = '',
+  year = '',
+  season = '',
+  tag = '',
+  now = new Date(),
+} = {}) {
+  const validPresets = new Set(['season', 'top', 'hot', 'movie', 'custom']);
+  const effectivePreset = validPresets.has(String(preset || '').toLowerCase())
+    ? String(preset).toLowerCase()
+    : 'season';
+
+  const validSorts = new Set(['heat', 'rank', 'score']);
+  const defaultSort = effectivePreset === 'top' || effectivePreset === 'movie' ? 'rank' : 'heat';
+  const effectiveSort = validSorts.has(String(sort || '').toLowerCase())
+    ? String(sort).toLowerCase()
+    : defaultSort;
+
+  const cleanYear = String(year || '').trim();
+  const cleanSeason = String(season || '').trim().toLowerCase();
+  const cleanTag = String(tag || '').trim();
+  const currentSeason = computeCurrentAnimeSeason(now);
+
+  const filter = { type: [2] };
+  let airDate = [];
+  let seasonLabel = currentSeason.label;
+
+  if (/^\d{4}$/.test(cleanYear)) {
+    const y = Number(cleanYear);
+    if (cleanSeason === 'winter') {
+      airDate = [`>=${y}-01-01`, `<${y}-04-01`];
+      seasonLabel = `${y} 年 1 月冬番`;
+    } else if (cleanSeason === 'spring') {
+      airDate = [`>=${y}-04-01`, `<${y}-07-01`];
+      seasonLabel = `${y} 年 4 月春番`;
+    } else if (cleanSeason === 'summer') {
+      airDate = [`>=${y}-07-01`, `<${y}-10-01`];
+      seasonLabel = `${y} 年 7 月夏番`;
+    } else if (cleanSeason === 'fall') {
+      airDate = [`>=${y}-10-01`, `<${y + 1}-01-01`];
+      seasonLabel = `${y} 年 10 月秋番`;
+    } else {
+      airDate = [`>=${y}-01-01`, `<${y + 1}-01-01`];
+      seasonLabel = `${y} 年番剧`;
+    }
+  } else if (cleanYear === '2010s') {
+    airDate = ['>=2010-01-01', '<2020-01-01'];
+    seasonLabel = '2010 年代番剧';
+  } else if (cleanYear === 'classic') {
+    airDate = ['<2010-01-01'];
+    seasonLabel = '2010 以前经典';
+  } else if (effectivePreset === 'season') {
+    airDate = currentSeason.airDate;
+    seasonLabel = currentSeason.label;
+  } else if (effectivePreset === 'top') {
+    seasonLabel = '历代高分榜';
+  } else if (effectivePreset === 'hot') {
+    seasonLabel = '全站人气榜';
+  } else if (effectivePreset === 'movie') {
+    seasonLabel = '剧场版精选';
+  } else {
+    seasonLabel = '番剧发现';
+  }
+
+  if (airDate.length > 0) {
+    filter.air_date = airDate;
+  }
+
+  const tags = [];
+  if (effectivePreset === 'movie') tags.push('剧场版');
+  if (cleanTag && !tags.includes(cleanTag)) tags.push(cleanTag);
+  if (tags.length > 0) {
+    filter.tag = tags;
+  }
+
+  if (effectiveSort === 'rank' && effectivePreset !== 'season') {
+    filter.rank = ['>=1'];
+  }
+
+  return {
+    preset: effectivePreset,
+    sort: effectiveSort,
+    seasonLabel,
+    body: {
+      keyword: '',
+      sort: effectiveSort,
+      filter,
+    },
   };
 }
 
@@ -342,7 +499,7 @@ export function createBangumiService(config, store) {
   }
 
   async function getCalendar(forceRefresh = false) {
-    const cacheKey = 'bgm:calendar:v2';
+    const cacheKey = 'bgm:calendar:v3';
     if (!forceRefresh) {
       const entry = typeof store.getCacheEntry === 'function'
         ? store.getCacheEntry(cacheKey, { allowExpired: true })
@@ -541,9 +698,112 @@ export function createBangumiService(config, store) {
     }
   }
 
+  async function fetchFreshDiscover(reqSpec, limit, offset, cacheKey) {
+    const resp = await fetchWithTimeout(
+      `${config.bangumiBaseUrl}/v0/search/subjects?limit=${limit}&offset=${offset}`,
+      {
+        method: 'POST',
+        headers: {
+          ...getHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(reqSpec.body),
+      },
+      10000
+    );
+    if (!resp.ok) throw new Error(`Bangumi discover HTTP ${resp.status}`);
+    const data = await resp.json();
+    const items = (data.data || []).map(normalizeSubjectCard);
+    const result = {
+      source: 'bangumi',
+      offline: false,
+      preset: reqSpec.preset,
+      sort: reqSpec.sort,
+      seasonLabel: reqSpec.seasonLabel,
+      total: Number(data.total || items.length),
+      offset,
+      limit,
+      items,
+    };
+    store.setCache(cacheKey, result, 30 * 60 * 1000);
+    return result;
+  }
+
+  async function discoverSubjects({
+    preset = 'season',
+    sort = '',
+    year = '',
+    season = '',
+    tag = '',
+    limit = 24,
+    offset = 0,
+  } = {}) {
+    const reqSpec = buildDiscoverRequest({ preset, sort, year, season, tag });
+    const safeLimit = Math.min(50, Math.max(1, Number(limit || 24)));
+    const safeOffset = Math.max(0, Number(offset || 0));
+    const cacheKey = `bgm:discover:v1:${reqSpec.preset}:${reqSpec.sort}:${String(year || '')}:${String(season || '')}:${String(tag || '')}:${safeLimit}:${safeOffset}`;
+
+    const entry = typeof store.getCacheEntry === 'function'
+      ? store.getCacheEntry(cacheKey, { allowExpired: true })
+      : (() => {
+          const p = store.getCache(cacheKey);
+          return p ? { payload: p, expired: false, updatedAt: Date.now() } : null;
+        })();
+    if (entry && !entry.expired) return entry.payload;
+    if (entry && entry.expired && Date.now() - Number(entry.updatedAt || 0) <= STALE_GRACE_MS) {
+      dedupe(cacheKey, () => fetchFreshDiscover(reqSpec, safeLimit, safeOffset, cacheKey)).catch(() => {});
+      return entry.payload;
+    }
+
+    try {
+      return await dedupe(cacheKey, () => fetchFreshDiscover(reqSpec, safeLimit, safeOffset, cacheKey));
+    } catch (err) {
+      const cleanYear = String(year || '').trim();
+      const cleanTag = String(tag || '').trim();
+      let pool = [...OFFLINE_CATALOG];
+      if (/^\d{4}$/.test(cleanYear)) {
+        pool = pool.filter((x) => String(x.date || '').startsWith(cleanYear));
+      } else if (cleanYear === '2010s') {
+        pool = pool.filter((x) => {
+          const y = Number(String(x.date || '').slice(0, 4));
+          return y >= 2010 && y < 2020;
+        });
+      } else if (cleanYear === 'classic') {
+        pool = pool.filter((x) => Number(String(x.date || '').slice(0, 4)) < 2010);
+      }
+      if (cleanTag) {
+        pool = pool.filter((x) => (x.tags || []).some((t) => t.includes(cleanTag)));
+      }
+      if (pool.length === 0 && reqSpec.preset === 'season') {
+        pool = [...OFFLINE_CATALOG];
+      }
+      if (reqSpec.sort === 'rank') {
+        pool.sort((a, b) => (a.rank || 99999) - (b.rank || 99999));
+      } else if (reqSpec.sort === 'score') {
+        pool.sort((a, b) => (b.score || 0) - (a.score || 0));
+      } else {
+        pool.sort((a, b) => (b.doing_count || 0) - (a.doing_count || 0));
+      }
+      const sliced = pool.slice(safeOffset, safeOffset + safeLimit).map(normalizeSubjectCard);
+      return {
+        source: 'offline-demo',
+        offline: true,
+        error: err.message,
+        preset: reqSpec.preset,
+        sort: reqSpec.sort,
+        seasonLabel: reqSpec.seasonLabel,
+        total: pool.length,
+        offset: safeOffset,
+        limit: safeLimit,
+        items: sliced,
+      };
+    }
+  }
+
   return {
     getCalendar,
     searchSubjects,
+    discoverSubjects,
     getSubjectDetail,
     testConnection,
   };

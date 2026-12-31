@@ -15,7 +15,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.6',
+      currentVersion: '1.8.7',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -43,7 +43,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.6')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.7')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -340,6 +340,19 @@ export async function renderSettingsView(container) {
             <div class="settings-control">
               <label class="switch">
                 <input type="checkbox" id="set-auto-failover" ${settings.autoSourceFailover !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">追番状态自动流转（想看 → 在看 → 看过）</div>
+              <div class="settings-hint">播放已收藏的「想看」番剧满 15 秒自动改为「在看」，看完最后一集自动标记为「看过」</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-auto-track-fav" ${settings.autoTrackFavorites !== false ? 'checked' : ''} />
                 <span class="switch-slider"></span>
               </label>
             </div>
@@ -659,6 +672,7 @@ export async function renderSettingsView(container) {
         superResDenoise: Number(container.querySelector('#set-sr-denoise').value ?? 0.35),
         superResExternalSync: container.querySelector('#set-sr-ext-sync').checked,
         autoSourceFailover: container.querySelector('#set-auto-failover').checked,
+        autoTrackFavorites: container.querySelector('#set-auto-track-fav').checked,
         skipOpSeconds: Math.max(10, Math.min(300, Number(container.querySelector('#set-skip-op').value || 85))),
         useCdnHlsFallback: container.querySelector('#set-cdn-hls').checked,
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),

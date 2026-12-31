@@ -1109,12 +1109,119 @@ kbd {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 24px;
+  margin-bottom: 16px;
   padding: 12px 14px;
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--specular-top), var(--shadow-sm);
+}
+
+.search-input-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.search-input-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+/* Sticky Schedule Weekday & Sort Toolbar */
+.schedule-sticky-bar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 -30px 22px;
+  padding: 10px 30px;
+  background: rgba(11, 13, 17, 0.84);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.schedule-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.segmented-compact .segmented-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* Discover Plaza Controls & Tag Strip */
+.discover-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--specular-top), var(--shadow-sm);
+}
+
+.discover-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.discover-select-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.discover-tag-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.discover-tag-pills .pill-tab {
+  padding: 4.5px 11px;
+  font-size: 12px;
+}
+
+.discover-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 26px 0 6px;
+}
+
+.btn.is-fav-active {
+  background: var(--accent-soft);
+  border-color: rgba(10, 132, 255, 0.38);
+  color: var(--accent-text);
 }
 
 .search-quick-tags {
@@ -1493,6 +1600,87 @@ kbd {
   transform: translate(-50%, -50%) scale(1);
 }
 
+.poster-hover-play.is-action {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.poster-hover-play.is-action:hover {
+  background: rgba(10, 132, 255, 0.88);
+  border-color: rgba(255, 255, 255, 0.42);
+  transform: translate(-50%, -50%) scale(1.09);
+  box-shadow: 0 10px 26px rgba(10, 132, 255, 0.44);
+}
+
+.poster-status-pill,
+.poster-today-pill,
+.poster-rank-pill {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px 7.5px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.poster-status-pill.status-watching {
+  background: rgba(10, 132, 255, 0.78);
+  color: #ffffff;
+}
+
+.poster-status-pill.status-completed {
+  background: rgba(48, 209, 88, 0.78);
+  color: #ffffff;
+}
+
+.poster-status-pill.status-plan {
+  background: rgba(18, 22, 30, 0.76);
+  color: #e4e9f2;
+}
+
+.poster-status-pill.status-dropped {
+  background: rgba(18, 22, 30, 0.72);
+  color: var(--text-tertiary);
+}
+
+.poster-today-pill {
+  background: linear-gradient(135deg, rgba(255, 107, 53, 0.90), rgba(245, 166, 35, 0.90));
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 4px 14px rgba(245, 166, 35, 0.36);
+}
+
+.poster-rank-pill {
+  background: rgba(11, 13, 17, 0.78);
+  color: #e4e9f2;
+  font-weight: 700;
+}
+
+.poster-rank-pill.rank-top-1 {
+  background: linear-gradient(135deg, #f5b935, #d4890b);
+  color: #101216;
+  border-color: rgba(255, 240, 180, 0.5);
+}
+
+.poster-rank-pill.rank-top-2 {
+  background: linear-gradient(135deg, #d7dde8, #9aa4b5);
+  color: #101216;
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.poster-rank-pill.rank-top-3 {
+  background: linear-gradient(135deg, #d98c57, #9e5a2b);
+  color: #ffffff;
+  border-color: rgba(255, 210, 180, 0.35);
+}
+
 .poster-score {
   position: absolute;
   top: 8px;
@@ -1527,6 +1715,31 @@ kbd {
   color: #e4e9f2;
   font-size: 11px;
   font-weight: 500;
+}
+
+.poster-badge.has-progress {
+  bottom: 10px;
+  background: rgba(10, 26, 48, 0.84);
+  border-color: rgba(10, 132, 255, 0.42);
+  color: #8cc8ff;
+  font-weight: 600;
+}
+
+.poster-progress-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.5px;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.poster-progress-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #0a84ff, #5eb2ff);
+  box-shadow: 0 0 8px rgba(10, 132, 255, 0.55);
 }
 
 .anime-card-title {

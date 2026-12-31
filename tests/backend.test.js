@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAppServer } from '../src/server.js';
-import { upgradeBangumiCoverUrl } from '../src/services/bangumi.js';
+import { buildDiscoverRequest, computeCurrentAnimeSeason, upgradeBangumiCoverUrl } from '../src/services/bangumi.js';
 import { generateDandanSignature, parseBilibiliXml } from '../src/services/danmaku.js';
 import { buildSearchKeywords, extractAliasesFromInfobox, extractSeasonNumber, scoreCandidateMatch } from '../src/utils/text.js';
 
@@ -1007,5 +1007,164 @@ test('Animer end-to-end backend verification', async (t) => {
     await fetch(`${origin}/api/sources/binding/400602`, { method: 'DELETE' });
     await fetch(`${origin}/api/sources/tie-1`, { method: 'DELETE' });
     await fetch(`${origin}/api/sources/tie-2`, { method: 'DELETE' });
+  });
+
+  await t.test('17. Bangumi season calculator and discover request builder generate valid v0 filter payloads', () => {
+    const winter = computeCurrentAnimeSeason(new Date('2026-02-15T00:00:00Z'));
+    assert.equal(winter.season, 'winter');
+    assert.equal(winter.label, '2026 年 1 月冬番');
+    assert.deepEqual(winter.airDate, ['>=2025-12-20', '<2026-04-01']);
+
+    const fall = computeCurrentAnimeSeason(new Date('2026-11-10T00:00:00Z'));
+    assert.equal(fall.season, 'fall');
+    assert.equal(fall.label, '2026 年 10 月秋番');
+    assert.deepEqual(fall.airDate, ['>=2026-09-20', '<2027-01-01']);
+
+    const topReq = buildDiscoverRequest({ preset: 'top' });
+    assert.equal(topReq.sort, 'rank');
+    assert.deepEqual(topReq.body, {
+      keyword: '',
+      sort: 'rank',
+      filter: { type: [2], rank: ['>=1'] },
+    });
+
+    const seasonTagReq = buildDiscoverRequest({
+      preset: 'season',
+      tag: '奇幻',
+      now: new Date('2026-10-15T00:00:00Z'),
+    });
+    assert.equal(seasonTagReq.sort, 'heat');
+    assert.deepEqual(seasonTagReq.body, {
+      keyword: '',
+      sort: 'heat',
+      filter: {
+        type: [2],
+        air_date: ['>=2026-09-20', '<2027-01-01'],
+        tag: ['奇幻'],
+      },
+    });
+
+    const movieYearReq = buildDiscoverRequest({ preset: 'movie', year: '2024', season: 'spring', tag: '科幻' });
+    assert.equal(movieYearReq.sort, 'rank');
+    assert.deepEqual(movieYearReq.body.filter.air_date, ['>=2024-04-01', '<2024-07-01']);
+    assert.deepEqual(movieYearReq.body.filter.tag, ['剧场版', '科幻']);
+    assert.deepEqual(movieYearReq.body.filter.rank, ['>=1']);
+
+    const classicReq = buildDiscoverRequest({ preset: 'custom', year: 'classic', sort: 'score' });
+    assert.deepEqual(classicReq.body.filter.air_date, ['<2010-01-01']);
+  });
+
+  await t.test('18. GET /api/bangumi/discover, calendar doingCount normalization, and autoTrackFavorites setting', async () => {
+    const seenDiscoverBodies = [];
+    const mockBgm = await startMockServer(async (req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (u.pathname === '/calendar') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify([
+            {
+              weekday: { id: 4, en: 'Thu', cn: '星期四', ja: '木曜日' },
+              items: [
+                {
+                  id: 555001,
+                  name: 'テストアニメ',
+                  name_cn: '测试人气新番',
+                  images: { common: 'http://lain.bgm.tv/pic/cover/c/aa/bb/555001.jpg' },
+                  rating: { score: 8.1, total: 1200 },
+                  collection: { doing: 4850 },
+                },
+              ],
+            },
+          ])
+        );
+        return;
+      }
+      if (u.pathname === '/v0/search/subjects' && req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk.toString('utf8');
+        const body = JSON.parse(raw || '{}');
+        seenDiscoverBodies.push({ query: u.search, body });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            total: 250,
+            data: [
+              {
+                id: 400602,
+                name: '葬送のフリーレン',
+                name_cn: '葬送的芙莉莲',
+                date: '2023-09-29',
+                eps: 28,
+                images: { large: 'https://lain.bgm.tv/r/400/pic/cover/l/13/c5/400602.jpg' },
+                rating: { score: 8.9, rank: 12, total: 26400 },
+                collection: { doing: 18500, collect: 42000 },
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+    t.after(() => mockBgm.close());
+
+    const subTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-bgm-discover-'));
+    const subApp = await createAppServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir: path.join(subTmp, 'data'),
+      userSourcesDir: path.join(subTmp, 'sources'),
+      bangumiBaseUrl: mockBgm.origin,
+    });
+    const { origin: subOrigin } = await subApp.start();
+    t.after(async () => {
+      await subApp.stop();
+      fs.rmSync(subTmp, { recursive: true, force: true });
+    });
+
+    // 1. Calendar exposes doingCount and upgraded 800px cover
+    const cal = await (await fetch(`${subOrigin}/api/bangumi/calendar`)).json();
+    assert.equal(cal.offline, false);
+    const thuItem = cal.days[0].items[0];
+    assert.equal(thuItem.doingCount, 4850);
+    assert.equal(thuItem.ratingTotal, 1200);
+    assert.ok(thuItem.cover.includes(encodeURIComponent('https://lain.bgm.tv/r/800/pic/cover/l/aa/bb/555001.jpg')));
+
+    // 2. Discover Top rankings sends exact Bangumi v0 filter + caches subsequent call
+    const top1 = await (await fetch(`${subOrigin}/api/bangumi/discover?preset=top&limit=10&offset=0`)).json();
+    assert.equal(top1.offline, false);
+    assert.equal(top1.total, 250);
+    assert.equal(top1.items.length, 1);
+    assert.equal(top1.items[0].doingCount, 18500);
+    assert.equal(seenDiscoverBodies.length, 1);
+    assert.deepEqual(seenDiscoverBodies[0].body, {
+      keyword: '',
+      sort: 'rank',
+      filter: { type: [2], rank: ['>=1'] },
+    });
+
+    const top2 = await (await fetch(`${subOrigin}/api/bangumi/discover?preset=top&limit=10&offset=0`)).json();
+    assert.equal(top2.total, 250);
+    assert.equal(seenDiscoverBodies.length, 1, 'Second identical discover request should hit SQLite cache');
+
+    // 3. Discover season + tag sends air_date + tag + heat sort
+    const seas = await (await fetch(`${subOrigin}/api/bangumi/discover?preset=season&tag=${encodeURIComponent('奇幻')}`)).json();
+    assert.equal(seas.sort, 'heat');
+    assert.equal(seenDiscoverBodies.length, 2);
+    assert.deepEqual(seenDiscoverBodies[1].body.filter.tag, ['奇幻']);
+    assert.ok(Array.isArray(seenDiscoverBodies[1].body.filter.air_date));
+
+    // 4. autoTrackFavorites setting defaults true and persists toggle
+    const initSet = await (await fetch(`${subOrigin}/api/settings`)).json();
+    assert.equal(initSet.settings.autoTrackFavorites, true);
+    const patchedSet = await (
+      await fetch(`${subOrigin}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoTrackFavorites: false }),
+      })
+    ).json();
+    assert.equal(patchedSet.settings.autoTrackFavorites, false);
   });
 });

@@ -158,6 +158,18 @@ export async function createAppServer(overrides = {}) {
       sendJson(res, 200, data);
       return true;
     }
+    if (pathname === '/api/bangumi/discover' && method === 'GET') {
+      const preset = searchParams.get('preset') || 'season';
+      const sort = searchParams.get('sort') || '';
+      const year = searchParams.get('year') || '';
+      const season = searchParams.get('season') || '';
+      const tag = searchParams.get('tag') || '';
+      const limit = Math.min(50, Math.max(1, Number(searchParams.get('limit') || 24)));
+      const offset = Math.max(0, Number(searchParams.get('offset') || 0));
+      const data = await bangumiService.discoverSubjects({ preset, sort, year, season, tag, limit, offset });
+      sendJson(res, 200, data);
+      return true;
+    }
     if (pathname === '/api/bangumi/test' && method === 'POST') {
       const data = await bangumiService.testConnection();
       sendJson(res, 200, data);

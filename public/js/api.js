@@ -138,6 +138,21 @@ export const api = {
       5 * 60 * 1000
     );
   },
+  discoverBangumi: (
+    { preset = 'season', sort = '', year = '', season = '', tag = '', limit = 24, offset = 0 } = {},
+    { force = false } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (preset) qs.set('preset', String(preset));
+    if (sort) qs.set('sort', String(sort));
+    if (year) qs.set('year', String(year));
+    if (season) qs.set('season', String(season));
+    if (tag) qs.set('tag', String(tag));
+    qs.set('limit', String(limit));
+    qs.set('offset', String(offset));
+    const key = `bgmDiscover:${preset}:${sort}:${year}:${season}:${tag}:${limit}:${offset}`;
+    return cachedRequest(key, `/api/bangumi/discover?${qs.toString()}`, 5 * 60 * 1000, { force });
+  },
   getSubject: (id) => {
     const cleanId = String(id || '').trim();
     return cachedRequest(`subject:${cleanId}`, `/api/bangumi/subject/${encodeURIComponent(cleanId)}`, 10 * 60 * 1000);

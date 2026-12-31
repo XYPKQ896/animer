@@ -2,24 +2,34 @@ import { api, escapeHtml, formatRelativeTime, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
 import { applyStagger, enhanceImageFade, initSlidingIndicator } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
+import { renderAnimeCard } from './scheduleView.js';
 
-const STATUS_LABELS = {
-  watching: '在看',
-  plan: '想看',
-  completed: '看过',
-  dropped: '搁置',
+const WEEKDAY_SHORT = {
+  1: '周一放送',
+  2: '周二放送',
+  3: '周三放送',
+  4: '周四放送',
+  5: '周五放送',
+  6: '周六放送',
+  7: '周日放送',
 };
+
+function getTodayWeekdayId() {
+  const day = new Date().getDay();
+  return day === 0 ? 7 : day;
+}
 
 export async function renderLibraryView(container, app, params = {}) {
   let activeTab = params.tab || 'favorites';
   let statusFilter = params.status || 'all';
+  let favSort = app.state.libraryFavSort || 'recent_watch';
 
   container.innerHTML = `
     <div class="page-container">
       <div class="page-header">
         <div>
           <h1 class="page-title">我的追番</h1>
-          <p class="page-subtitle">所有收藏清单与精确到秒的观看进度均安全存储在本地 SQLite 数据库</p>
+          <p class="page-subtitle">自动同步观看进度与当日更新提醒，点击海报播放键即可一键续播</p>
         </div>
         <div class="segmented" id="library-main-tabs">
           <button class="segmented-btn ${activeTab === 'favorites' ? 'active' : ''}" data-tab="favorites">追番收藏</button>
@@ -43,50 +53,131 @@ export async function renderLibraryView(container, app, params = {}) {
   }
 
   async function renderFavorites() {
-    const { items } = await api.listFavorites(statusFilter);
+    const [allFavRes, histRes, calRes] = await Promise.all([
+      api.listFavorites('all'),
+      api.listHistory(120, true).catch(() => ({ items: [] })),
+      api.getCalendar(false).catch(() => null),
+    ]);
     if (!isCurrent()) return;
+
+    const allFavs = allFavRes.items || [];
+    const progressByAnimeId = new Map();
+    for (const h of histRes.items || []) {
+      progressByAnimeId.set(String(h.anime_id), h);
+    }
+
+    const todayId = getTodayWeekdayId();
+    const todayAiringSet = new Set();
+    const weekdayByAnimeId = new Map();
+    for (const day of calRes?.days || []) {
+      const wid = Number(day.weekday?.id || 0);
+      for (const it of day.items || []) {
+        const aid = String(it.id);
+        if (wid === todayId) todayAiringSet.add(aid);
+        if (WEEKDAY_SHORT[wid]) weekdayByAnimeId.set(aid, WEEKDAY_SHORT[wid]);
+      }
+    }
+
+    const todayCount = allFavs.filter(
+      (f) => todayAiringSet.has(String(f.anime_id)) && (f.status === 'watching' || f.status === 'plan')
+    ).length;
+
+    let items =
+      statusFilter === 'today'
+        ? allFavs.filter((f) => todayAiringSet.has(String(f.anime_id)) && (f.status === 'watching' || f.status === 'plan'))
+        : statusFilter === 'all'
+          ? [...allFavs]
+          : allFavs.filter((f) => f.status === statusFilter);
+
+    if (favSort === 'recent_watch') {
+      items.sort((a, b) => {
+        const pa = progressByAnimeId.get(String(a.anime_id));
+        const pb = progressByAnimeId.get(String(b.anime_id));
+        const ta = Math.max(Number(pa?.updated_at || 0), Number(a.updated_at || 0));
+        const tb = Math.max(Number(pb?.updated_at || 0), Number(b.updated_at || 0));
+        return tb - ta;
+      });
+    } else if (favSort === 'score') {
+      items.sort((a, b) => Number(b.score || 0) - Number(a.score || 0) || Number(b.updated_at || 0) - Number(a.updated_at || 0));
+    } else {
+      items.sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0));
+    }
+
     api.rememberSubjectPreviews(items);
+
+    const statusTabs = [
+      ['all', '全部'],
+      ...(todayCount > 0 ? [['today', `今日更新 (${todayCount})`]] : []),
+      ['watching', '在看'],
+      ['plan', '想看'],
+      ['completed', '看过'],
+      ['dropped', '搁置'],
+    ];
+
     slot.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:18px">
         <div class="source-tabs" style="margin:0" id="fav-status-pills">
-          ${[
-            ['all', '全部'],
-            ['watching', '在看'],
-            ['plan', '想看'],
-            ['completed', '看过'],
-            ['dropped', '搁置'],
-          ]
+          ${statusTabs
             .map(
               ([k, label]) =>
-                `<button class="pill-tab ${statusFilter === k ? 'active' : ''}" data-status="${k}">${label}</button>`
+                `<button class="pill-tab ${statusFilter === k ? 'active' : ''}" data-status="${k}">${escapeHtml(label)}</button>`
             )
             .join('')}
         </div>
-        <span style="font-size:12.5px;color:var(--text-tertiary)">共 ${items.length} 部</span>
+        <div style="display:flex;align-items:center;gap:10px">
+          <select id="fav-sort-select" class="select" style="height:30px;font-size:12.5px" aria-label="追番排序">
+            <option value="recent_watch" ${favSort === 'recent_watch' ? 'selected' : ''}>按最近观看</option>
+            <option value="recent_fav" ${favSort === 'recent_fav' ? 'selected' : ''}>按最近收藏</option>
+            <option value="score" ${favSort === 'score' ? 'selected' : ''}>按评分优先</option>
+          </select>
+          <span style="font-size:12.5px;color:var(--text-tertiary)" class="tabular">共 ${items.length} 部</span>
+        </div>
       </div>
 
       ${
         items.length === 0
           ? `<div class="empty-state">
-               <div class="empty-state-title">追番列表为空</div>
-               <div>前往「今日放送」或「搜索发现」，在番剧详情页点击「追番收藏」即可加入</div>
+               <div class="empty-state-title">${statusFilter === 'today' ? '今日暂无更新中的追番' : '追番列表为空'}</div>
+               <div>前往「今日放送」或「搜索发现」，点击「+ 追番」或在详情页加入追番列表</div>
              </div>`
           : `<div class="anime-grid">
                ${items
                  .map((f) => {
-                   const title = f.title_cn || f.title;
-                   return `
-                     <article class="anime-card" data-anime-id="${escapeHtml(f.anime_id)}">
-                       <div class="anime-poster-wrap">
-                         <img class="anime-poster" src="${escapeHtml(f.cover || '/demo-upstream/posters/frieren.svg')}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
-                         <span class="poster-hover-play" aria-hidden="true">${icon('play')}</span>
-                         ${f.score > 0 ? `<span class="poster-score">${icon('star')}${Number(f.score).toFixed(1)}</span>` : ''}
-                         <span class="poster-badge">${STATUS_LABELS[f.status] || f.status}</span>
-                       </div>
-                       <div class="anime-card-title">${escapeHtml(title)}</div>
-                       <div class="anime-card-sub">${f.total_eps ? `${f.total_eps} 话 · ` : ''}${formatRelativeTime(f.updated_at)}</div>
-                     </article>
-                   `;
+                   const aid = String(f.anime_id);
+                   const prog = progressByAnimeId.get(aid) || null;
+                   const isToday = todayAiringSet.has(aid);
+                   const wdText = weekdayByAnimeId.get(aid) || '';
+                   let subText = '';
+                   if (prog) {
+                     const pct =
+                       prog.duration_sec > 0
+                         ? Math.min(100, Math.round((prog.position_sec / prog.duration_sec) * 100))
+                         : 0;
+                     const epPart = f.total_eps ? `第 ${prog.episode_number}/${f.total_eps} 话` : `第 ${prog.episode_number} 话`;
+                     subText = pct > 0 ? `${epPart} · ${pct}% · ${formatRelativeTime(prog.updated_at)}` : `${epPart} · ${formatRelativeTime(prog.updated_at)}`;
+                   } else if (wdText) {
+                     subText = f.total_eps ? `${wdText} · 共 ${f.total_eps} 话` : wdText;
+                   } else {
+                     subText = `${f.total_eps ? `${f.total_eps} 话 · ` : ''}${formatRelativeTime(f.updated_at)}`;
+                   }
+                   return renderAnimeCard(
+                     {
+                       id: aid,
+                       title: f.title,
+                       titleCn: f.title_cn || f.title,
+                       cover: f.cover,
+                       score: f.score,
+                       totalEpisodes: f.total_eps,
+                       airDate: f.air_date,
+                     },
+                     {
+                       fav: f,
+                       progress: prog,
+                       isAiringToday: isToday,
+                       showQuickResume: true,
+                       customSub: subText,
+                     }
+                   );
                  })
                  .join('')}
              </div>`
@@ -100,13 +191,31 @@ export async function renderLibraryView(container, app, params = {}) {
       });
     });
 
+    slot.querySelector('#fav-sort-select')?.addEventListener('change', (e) => {
+      favSort = e.target.value || 'recent_watch';
+      app.state.libraryFavSort = favSort;
+      renderFavorites();
+    });
+
+    slot.querySelectorAll('[data-quick-resume-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        app.navigate('player', {
+          id: btn.getAttribute('data-quick-resume-id'),
+          ep: Number(btn.getAttribute('data-quick-resume-ep') || 1),
+          sourceId: btn.getAttribute('data-quick-resume-src') || '',
+          routeName: btn.getAttribute('data-quick-resume-route') || '',
+        });
+      });
+    });
+
     slot.querySelectorAll('.anime-card').forEach((card) => {
       const id = card.getAttribute('data-anime-id');
       card.addEventListener('click', () => app.navigate('detail', { id }));
       card.addEventListener('pointerenter', () => schedulePrefetch(id));
       card.addEventListener('focusin', () => schedulePrefetch(id));
     });
-    applyStagger(slot, '.anime-card', { stepMs: 26, maxItems: 12 });
+    applyStagger(slot, '.anime-card', { stepMs: 24, maxItems: 12 });
     enhanceImageFade(slot, '.anime-poster');
   }
 
