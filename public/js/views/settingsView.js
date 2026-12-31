@@ -15,7 +15,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.7',
+      currentVersion: '1.8.8',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -43,7 +43,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.7')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.8')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -360,11 +360,51 @@ export async function renderSettingsView(container) {
 
           <div class="settings-row">
             <div>
+              <div class="settings-label">默认播放倍速</div>
+              <div class="settings-hint">播放器内切换倍速会自动记忆，下次打开番剧自动沿用该速度</div>
+            </div>
+            <div class="settings-control">
+              <select id="set-default-speed" class="select" style="width:110px">
+                ${[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+                  .map(
+                    (sp) =>
+                      `<option value="${sp}" ${Math.abs(Number(settings.playerPlaybackRate ?? 1) - sp) < 0.01 ? 'selected' : ''}>${sp.toFixed(sp % 1 === 0 ? 1 : 2)}×</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
               <div class="settings-label">跳过片头秒数（快捷键 S）</div>
-              <div class="settings-hint">在播放器中按 S 键快速跳过 OP 的秒数</div>
+              <div class="settings-hint">在播放器中按 S 键或点击浮现胶囊快速跳过 OP 的秒数</div>
             </div>
             <div class="settings-control">
               <input type="number" id="set-skip-op" class="input tabular" style="width:110px" min="10" max="300" value="${Number(settings.skipOpSeconds || 85)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">片头时段浮现「跳过片头」按钮</div>
+              <div class="settings-hint">剧集开场时段在画面右下角浮现一键跳过胶囊，跳过后自动隐藏</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-show-skip-op-pill" ${settings.showSkipOpPill !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">自动跳过片尾秒数（0 为关闭）</div>
+              <div class="settings-hint">距离本集结束剩余该秒数时提示并自动跳转下一集（如设为 85），0 表示不自动跳过</div>
+            </div>
+            <div class="settings-control">
+              <input type="number" id="set-auto-skip-ed" class="input tabular" style="width:110px" min="0" max="240" value="${Number(settings.autoSkipEdSeconds || 0)}" />
             </div>
           </div>
 
@@ -673,7 +713,10 @@ export async function renderSettingsView(container) {
         superResExternalSync: container.querySelector('#set-sr-ext-sync').checked,
         autoSourceFailover: container.querySelector('#set-auto-failover').checked,
         autoTrackFavorites: container.querySelector('#set-auto-track-fav').checked,
+        playerPlaybackRate: Number(container.querySelector('#set-default-speed').value || 1.0),
         skipOpSeconds: Math.max(10, Math.min(300, Number(container.querySelector('#set-skip-op').value || 85))),
+        showSkipOpPill: container.querySelector('#set-show-skip-op-pill').checked,
+        autoSkipEdSeconds: Math.max(0, Math.min(240, Number(container.querySelector('#set-auto-skip-ed').value || 0))),
         useCdnHlsFallback: container.querySelector('#set-cdn-hls').checked,
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),
       });

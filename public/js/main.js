@@ -192,6 +192,21 @@ async function bootstrap() {
   );
   document.getElementById('shortcuts-help-btn')?.addEventListener('click', () => openShortcutsModal());
 
+  // Native macOS Always-on-Top window pin button
+  const pinBtn = document.getElementById('topbar-pin-btn');
+  if (pinBtn && typeof window.__ANIMER_SET_ALWAYS_ON_TOP__ === 'function') {
+    pinBtn.classList.remove('hidden');
+    window.__ANIMER_ON_PIN_CHANGE__ = (pinned) => {
+      const active = Boolean(pinned);
+      pinBtn.classList.toggle('is-pinned', active);
+      pinBtn.title = active ? '取消窗口置顶 (⌘⌥T)' : '窗口置顶 (⌘⌥T)';
+      showToast(active ? '窗口已置顶（悬浮于其他应用上方）' : '已取消窗口置顶');
+    };
+    pinBtn.addEventListener('click', () => {
+      window.__ANIMER_SET_ALWAYS_ON_TOP__(!window.__ANIMER_ALWAYS_ON_TOP__);
+    });
+  }
+
   // Global macOS shortcuts: Cmd+K / Ctrl+K for quick search, Esc to close modal
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

@@ -189,6 +189,16 @@ export async function renderPlayerView(container, app, params = {}) {
   const MAX_AUTO_FAILOVER_HOPS = 4;
   const STARTUP_TIMEOUT_MS = 12000;
   let skipOpSeconds = Number(settings.skipOpSeconds || 85);
+  const showSkipOpPill = settings.showSkipOpPill !== false;
+  const autoSkipEdSeconds = Math.max(0, Math.min(240, Number(settings.autoSkipEdSeconds || 0)));
+  let currentPlaybackRate = Math.max(0.5, Math.min(2.0, Number(settings.playerPlaybackRate ?? 1.0) || 1.0));
+  const initialVolume = Math.max(0, Math.min(1, Number(settings.playerVolume ?? 0.9)));
+  const initialMuted = Boolean(settings.playerMuted);
+  let opSkippedThisEp = false;
+  let edAutoSkippedThisEp = false;
+  let edSkipCountdownTimer = null;
+  let volumePersistTimer = null;
+  let lastMediaSessionPosTs = 0;
   let hideControlsTimer = null;
   let osdTimer = null;
   let waitingOverlayTimer = null;
@@ -277,6 +287,11 @@ export async function renderPlayerView(container, app, params = {}) {
 
           <div class="video-osd" id="video-osd"></div>
 
+          <button type="button" class="skip-op-pill hidden" id="skip-op-floating-btn" title="跳过片头 (S)">
+            <span>跳过片头</span>
+            <span class="tabular">+${skipOpSeconds}s</span>
+          </button>
+
           <!-- Custom macOS Frosted Controls -->
           <div class="player-controls" id="player-controls">
             <div class="scrubber-wrap" id="scrubber-wrap">
@@ -299,8 +314,8 @@ export async function renderPlayerView(container, app, params = {}) {
                 <span class="time-readout" id="time-readout">00:00 / 00:00</span>
 
                 <div class="volume-group">
-                  <button class="ctrl-btn" id="ctrl-mute" title="静音 (M)">${icon('volume')}</button>
-                  <input type="range" id="ctrl-volume" class="range-slider volume-slider" min="0" max="1" step="0.02" value="0.9" aria-label="音量" />
+                  <button class="ctrl-btn" id="ctrl-mute" title="静音 (M)">${initialMuted || initialVolume === 0 ? icon('mute') : icon('volume')}</button>
+                  <input type="range" id="ctrl-volume" class="range-slider volume-slider" min="0" max="1" step="0.02" value="${initialVolume}" aria-label="音量" />
                 </div>
               </div>
 
@@ -421,16 +436,17 @@ export async function renderPlayerView(container, app, params = {}) {
                 </div>
 
                 <div class="popover-anchor">
-                  <button class="ctrl-btn tabular" id="ctrl-speed-btn" title="播放倍速 ([ / ])">1.0×</button>
+                  <button class="ctrl-btn tabular" id="ctrl-speed-btn" title="播放倍速 ([ / ])">${currentPlaybackRate.toFixed(currentPlaybackRate % 1 === 0 ? 1 : 2)}×</button>
                   <div class="player-popover speed-popover hidden" id="speed-popover">
                     ${SPEED_OPTIONS.map(
                       (sp) =>
-                        `<button class="speed-option ${sp === 1 ? 'active' : ''}" data-speed="${sp}">${sp.toFixed(sp % 1 === 0 ? 1 : 2)}×</button>`
+                        `<button class="speed-option ${Math.abs(sp - currentPlaybackRate) < 0.01 ? 'active' : ''}" data-speed="${sp}">${sp.toFixed(sp % 1 === 0 ? 1 : 2)}×</button>`
                     ).join('')}
                   </div>
                 </div>
 
                 <button class="ctrl-btn" id="ctrl-skip-op" title="跳过片头 +${skipOpSeconds}s (S)">+OP</button>
+                <button class="ctrl-btn" id="ctrl-pip" title="画中画 (I)">${icon('pip')}</button>
                 <button class="ctrl-btn" id="ctrl-theater" title="宽屏模式 (W)">${icon('theater')}</button>
                 <button class="ctrl-btn" id="ctrl-fullscreen" title="全屏 (F)">${icon('fullscreen')}</button>
               </div>
@@ -487,6 +503,8 @@ export async function renderPlayerView(container, app, params = {}) {
   const loadingOverlay = container.querySelector('#video-loading-overlay');
   const loadingText = container.querySelector('#video-loading-text');
   const osdEl = container.querySelector('#video-osd');
+  const skipOpFloatingBtn = container.querySelector('#skip-op-floating-btn');
+  const ctrlPip = container.querySelector('#ctrl-pip');
   const scrubberWrap = container.querySelector('#scrubber-wrap');
   const scrubberPlayed = container.querySelector('#scrubber-played');
   const scrubberBuffered = container.querySelector('#scrubber-buffered');
@@ -807,12 +825,112 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
+  function updateSkipOpAndEd(cur, dur) {
+    if (skipOpFloatingBtn) {
+      const shouldShow =
+        showSkipOpPill &&
+        !opSkippedThisEp &&
+        dur > skipOpSeconds + 20 &&
+        cur >= 1 &&
+        cur <= skipOpSeconds + 45;
+      skipOpFloatingBtn.classList.toggle('hidden', !shouldShow);
+    }
+
+    if (
+      autoSkipEdSeconds > 0 &&
+      autoPlayNext &&
+      !edAutoSkippedThisEp &&
+      !video.paused &&
+      dur > autoSkipEdSeconds + 120 &&
+      dur - cur <= autoSkipEdSeconds &&
+      dur - cur > 3
+    ) {
+      const nextEp = getNextEpisodeObj();
+      if (nextEp) {
+        edAutoSkippedThisEp = true;
+        clearTimeout(edSkipCountdownTimer);
+        showToast('已进入片尾，即将自动跳转下一集…', {
+          duration: 3800,
+          actionLabel: '取消本次',
+          onAction: () => {
+            clearTimeout(edSkipCountdownTimer);
+            edSkipCountdownTimer = null;
+          },
+        });
+        edSkipCountdownTimer = setTimeout(() => {
+          edSkipCountdownTimer = null;
+          if (!isDestroyed) playNextEpisode();
+        }, 3500);
+      }
+    }
+  }
+
+  function updateMediaSessionMetadata() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || typeof window.MediaMetadata !== 'function') {
+      return;
+    }
+    try {
+      const epLabel = currentEpisode?.title || `第 ${currentEpisode?.number || 1} 话`;
+      const rawCover = anime.coverLarge || anime.cover || '/img/app-icon.png';
+      let absCover = rawCover;
+      try {
+        absCover = new URL(rawCover, window.location.origin).href;
+      } catch {
+        // keep raw
+      }
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: `${animeTitle} · ${epLabel}`,
+        artist: currentSourceName || 'Animer',
+        album: animeTitle,
+        artwork: [{ src: absCover, sizes: '512x512', type: 'image/jpeg' }],
+      });
+    } catch {
+      // ignore unsupported MediaMetadata errors
+    }
+  }
+
+  function updateMediaSessionPosition(force = false) {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') {
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - lastMediaSessionPosTs < 3000) return;
+    const dur = Number(video.duration);
+    const pos = Number(video.currentTime);
+    const rate = Number(video.playbackRate) || 1;
+    if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(pos) || pos < 0 || pos > dur) return;
+    lastMediaSessionPosTs = now;
+    try {
+      navigator.mediaSession.setPositionState({ duration: dur, playbackRate: rate, position: pos });
+    } catch {
+      // ignore out-of-range position errors during stream switch
+    }
+  }
+
+  function persistVolumeState(immediate = false) {
+    const save = () => {
+      volumePersistTimer = null;
+      if (isDestroyed) return;
+      api
+        .updateSettings({
+          playerVolume: Number(Math.max(0, Math.min(1, video.volume)).toFixed(2)),
+          playerMuted: Boolean(video.muted),
+        })
+        .catch(() => {});
+    };
+    clearTimeout(volumePersistTimer);
+    if (immediate) save();
+    else volumePersistTimer = setTimeout(save, 400);
+  }
+
   function updateTimeUI({ force = false } = {}) {
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
     const rawCur = Number.isFinite(video.currentTime) ? video.currentTime : 0;
 
     if (!isScrubbing && dur > 0) {
       maybePrewarmNextEpisode(rawCur, dur);
+      updateSkipOpAndEd(rawCur, dur);
+      updateMediaSessionPosition(false);
     }
 
     // Skip DOM updates while controls are hidden for zero main-thread/compositor overhead
@@ -840,14 +958,57 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
-  function setSpeed(rate) {
-    const clamped = Math.max(0.5, Math.min(2.0, Number(rate)));
+  function setSpeed(rate, { persist = true, showOsdMsg = true } = {}) {
+    const clamped = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+    currentPlaybackRate = clamped;
     video.playbackRate = clamped;
     ctrlSpeedBtn.textContent = `${clamped.toFixed(clamped % 1 === 0 ? 1 : 2)}×`;
     speedPopover.querySelectorAll('.speed-option').forEach((btn) => {
-      btn.classList.toggle('active', Number(btn.getAttribute('data-speed')) === clamped);
+      btn.classList.toggle('active', Math.abs(Number(btn.getAttribute('data-speed')) - clamped) < 0.01);
     });
-    showOsd(`倍速 ${clamped}×`);
+    updateMediaSessionPosition(true);
+    if (persist) {
+      api.updateSettings({ playerPlaybackRate: clamped }).catch(() => {});
+    }
+    if (showOsdMsg) {
+      showOsd(`倍速 ${clamped}×`);
+    }
+  }
+
+  async function togglePictureInPicture() {
+    if (video.readyState < 1) {
+      showToast('请等待视频加载完成后再开启画中画');
+      return;
+    }
+    try {
+      if (document.pictureInPictureElement === video) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (video.webkitPresentationMode === 'picture-in-picture' && typeof video.webkitSetPresentationMode === 'function') {
+        video.webkitSetPresentationMode('inline');
+        return;
+      }
+      if (
+        typeof video.webkitSetPresentationMode === 'function' &&
+        typeof video.webkitSupportsPresentationMode === 'function' &&
+        video.webkitSupportsPresentationMode('picture-in-picture')
+      ) {
+        video.webkitSetPresentationMode('picture-in-picture');
+        return;
+      }
+      if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+        await video.requestPictureInPicture();
+        return;
+      }
+      showToast(
+        window.__ANIMER_NATIVE_MACOS__
+          ? '当前视频暂不支持画中画，可使用顶栏「窗口置顶」(⌘⌥T) 悬浮播放'
+          : '当前浏览器暂不支持画中画模式'
+      );
+    } catch (err) {
+      showToast(`画中画切换失败：${err?.message || '不受支持'}`);
+    }
   }
 
   function togglePlay() {
@@ -1295,6 +1456,11 @@ export async function renderPlayerView(container, app, params = {}) {
 
     if (!isAutoFailover) {
       resetFailoverState(epObj.number);
+      opSkippedThisEp = false;
+      edAutoSkippedThisEp = false;
+      clearTimeout(edSkipCountdownTimer);
+      edSkipCountdownTimer = null;
+      skipOpFloatingBtn?.classList.add('hidden');
     }
 
     await persistProgress(true);
@@ -1425,6 +1591,9 @@ export async function renderPlayerView(container, app, params = {}) {
         clearTimeout(startupTimeoutTimer);
         startupTimeoutTimer = null;
         hideLoading();
+        video.playbackRate = currentPlaybackRate;
+        updateMediaSessionMetadata();
+        updateMediaSessionPosition(true);
         if (resumeAt > 0.5 && (!video.duration || resumeAt < video.duration - 1)) {
           if (!attached.handledStartPosition) {
             video.currentTime = resumeAt;
@@ -2222,18 +2391,73 @@ export async function renderPlayerView(container, app, params = {}) {
   }
 
   // ---- Wire Controls & Video Events ----
-  video.volume = 0.9;
+  video.volume = initialVolume;
+  video.muted = initialMuted;
+  video.playbackRate = currentPlaybackRate;
+  updateMediaSessionMetadata();
+
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    const bindMsAction = (name, fn) => {
+      try {
+        navigator.mediaSession.setActionHandler(name, fn);
+      } catch {
+        // unsupported action in this WebKit/Chromium version
+      }
+    };
+    bindMsAction('play', () => video.play().catch(() => {}));
+    bindMsAction('pause', () => video.pause());
+    bindMsAction('previoustrack', () => playPrevEpisode());
+    bindMsAction('nexttrack', () => playNextEpisode());
+    bindMsAction('seekbackward', (d) => seekBy(-(d?.seekOffset || 10)));
+    bindMsAction('seekforward', (d) => seekBy(d?.seekOffset || 10));
+    bindMsAction('seekto', (d) => {
+      if (Number.isFinite(d?.seekTime) && Number.isFinite(video.duration) && video.duration > 0) {
+        video.currentTime = Math.max(0, Math.min(video.duration - 0.1, d.seekTime));
+        updateTimeUI({ force: true });
+        updateMediaSessionPosition(true);
+        scheduleDebouncedProgressPersist();
+      }
+    });
+  }
 
   video.addEventListener('play', () => {
     ctrlPlay.innerHTML = icon('pause');
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'playing';
+      } catch {
+        // ignore
+      }
+    }
+    updateMediaSessionPosition(true);
     resetControlsHideTimer();
   });
   video.addEventListener('pause', () => {
     hideLoading();
     ctrlPlay.innerHTML = icon('play');
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'paused';
+      } catch {
+        // ignore
+      }
+    }
     stage.classList.remove('controls-hidden');
     updateTimeUI({ force: true });
     persistProgress(true);
+  });
+  video.addEventListener('enterpictureinpicture', () => {
+    ctrlPip?.classList.add('active');
+    showOsd('已进入画中画');
+  });
+  video.addEventListener('leavepictureinpicture', () => {
+    ctrlPip?.classList.remove('active');
+    showOsd('已退出画中画');
+  });
+  video.addEventListener('webkitpresentationmodechanged', () => {
+    const inPip = video.webkitPresentationMode === 'picture-in-picture';
+    ctrlPip?.classList.toggle('active', inPip);
+    showOsd(inPip ? '已进入画中画' : '已退出画中画');
   });
   video.addEventListener('timeupdate', () => updateTimeUI());
   video.addEventListener('progress', () => updateTimeUI());
@@ -2289,7 +2513,14 @@ export async function renderPlayerView(container, app, params = {}) {
     }, 180);
   });
   ctrlNextBtn.addEventListener('mouseleave', () => clearTimeout(hoverPrefetchTimer));
-  container.querySelector('#ctrl-skip-op').addEventListener('click', () => seekBy(skipOpSeconds));
+  const triggerSkipOp = () => {
+    opSkippedThisEp = true;
+    skipOpFloatingBtn?.classList.add('hidden');
+    seekBy(skipOpSeconds);
+  };
+  container.querySelector('#ctrl-skip-op').addEventListener('click', triggerSkipOp);
+  skipOpFloatingBtn?.addEventListener('click', triggerSkipOp);
+  ctrlPip?.addEventListener('click', togglePictureInPicture);
   container.querySelector('#ctrl-theater').addEventListener('click', toggleTheater);
   container.querySelector('#ctrl-fullscreen').addEventListener('click', toggleFullscreen);
   ctrlDmkToggle.addEventListener('click', toggleDanmaku);
@@ -2349,16 +2580,21 @@ export async function renderPlayerView(container, app, params = {}) {
   scrubberWrap.addEventListener('pointerup', (e) => finishScrub(e, true));
   scrubberWrap.addEventListener('pointercancel', (e) => finishScrub(e, false));
 
-  // Volume
+  // Volume (persisted across sessions)
   ctrlMute.addEventListener('click', () => {
     video.muted = !video.muted;
     ctrlMute.innerHTML = video.muted || video.volume === 0 ? icon('mute') : icon('volume');
     showOsd(video.muted ? '已静音' : `音量 ${Math.round(video.volume * 100)}%`);
+    persistVolumeState(true);
   });
   ctrlVolume.addEventListener('input', () => {
     video.muted = false;
     video.volume = Number(ctrlVolume.value);
     ctrlMute.innerHTML = video.volume === 0 ? icon('mute') : icon('volume');
+    persistVolumeState(false);
+  });
+  ctrlVolume.addEventListener('change', () => {
+    persistVolumeState(true);
   });
 
   // Popovers (Super-Resolution, Speed & Danmaku Settings)
@@ -2701,7 +2937,7 @@ export async function renderPlayerView(container, app, params = {}) {
       case 's':
       case 'S':
         e.preventDefault();
-        seekBy(skipOpSeconds);
+        triggerSkipOp();
         break;
       case 'ArrowUp':
         e.preventDefault();
@@ -2710,6 +2946,7 @@ export async function renderPlayerView(container, app, params = {}) {
         ctrlVolume.value = String(video.volume);
         ctrlMute.innerHTML = icon('volume');
         showOsd(`音量 ${Math.round(video.volume * 100)}%`);
+        persistVolumeState(false);
         break;
       case 'ArrowDown':
         e.preventDefault();
@@ -2717,6 +2954,7 @@ export async function renderPlayerView(container, app, params = {}) {
         ctrlVolume.value = String(video.volume);
         ctrlMute.innerHTML = video.volume === 0 ? icon('mute') : icon('volume');
         showOsd(`音量 ${Math.round(video.volume * 100)}%`);
+        persistVolumeState(false);
         break;
       case 'm':
       case 'M':
@@ -2727,6 +2965,11 @@ export async function renderPlayerView(container, app, params = {}) {
       case 'F':
         e.preventDefault();
         toggleFullscreen();
+        break;
+      case 'i':
+      case 'I':
+        e.preventDefault();
+        togglePictureInPicture();
         break;
       case 'w':
       case 'W':
@@ -2829,7 +3072,23 @@ export async function renderPlayerView(container, app, params = {}) {
     clearTimeout(seekCommitTimer);
     clearTimeout(seekPersistTimer);
     clearTimeout(hoverPrefetchTimer);
+    clearTimeout(edSkipCountdownTimer);
+    clearTimeout(volumePersistTimer);
     persistProgressBeacon();
+    if (document.pictureInPictureElement === video) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = 'none';
+        for (const act of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward', 'seekto']) {
+          navigator.mediaSession.setActionHandler(act, null);
+        }
+      } catch {
+        // ignore
+      }
+    }
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);

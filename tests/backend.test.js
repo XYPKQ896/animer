@@ -1167,4 +1167,37 @@ test('Animer end-to-end backend verification', async (t) => {
     ).json();
     assert.equal(patchedSet.settings.autoTrackFavorites, false);
   });
+
+  await t.test('19. Player volume, mute, playback rate, skip-OP pill, and auto-skip-ED settings persist cleanly', async () => {
+    const init = await (await fetch(`${origin}/api/settings`)).json();
+    assert.equal(init.settings.playerVolume, 0.9);
+    assert.equal(init.settings.playerMuted, false);
+    assert.equal(init.settings.playerPlaybackRate, 1.0);
+    assert.equal(init.settings.showSkipOpPill, true);
+    assert.equal(init.settings.autoSkipEdSeconds, 0);
+
+    const updated = await (
+      await fetch(`${origin}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playerVolume: 0.55,
+          playerMuted: true,
+          playerPlaybackRate: 1.25,
+          showSkipOpPill: false,
+          autoSkipEdSeconds: 85,
+        }),
+      })
+    ).json();
+    assert.equal(updated.settings.playerVolume, 0.55);
+    assert.equal(updated.settings.playerMuted, true);
+    assert.equal(updated.settings.playerPlaybackRate, 1.25);
+    assert.equal(updated.settings.showSkipOpPill, false);
+    assert.equal(updated.settings.autoSkipEdSeconds, 85);
+
+    const reloaded = await (await fetch(`${origin}/api/settings`)).json();
+    assert.equal(reloaded.settings.playerVolume, 0.55);
+    assert.equal(reloaded.settings.playerPlaybackRate, 1.25);
+    assert.equal(reloaded.settings.autoSkipEdSeconds, 85);
+  });
 });

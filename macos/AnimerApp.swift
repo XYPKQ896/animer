@@ -10,6 +10,8 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var snifferRequestId: String?
     private var snifferTimeout: DispatchWorkItem?
     private var activityToken: NSObjectProtocol?
+    private var isAlwaysOnTop: Bool = false
+    private var pinMenuItem: NSMenuItem?
     private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var portRetryCount: Int = 0
@@ -108,6 +110,12 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         // Window menu
         let winItem = NSMenuItem()
         let winMenu = NSMenu(title: "窗口")
+        let pinItem = NSMenuItem(title: "窗口置顶", action: #selector(toggleAlwaysOnTopMenu), keyEquivalent: "t")
+        pinItem.keyEquivalentModifierMask = [.command, .option]
+        pinItem.target = self
+        pinMenuItem = pinItem
+        winMenu.addItem(pinItem)
+        winMenu.addItem(.separator())
         winMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         winMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = winMenu
@@ -138,9 +146,22 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         config.preferences.isElementFullscreenEnabled = true
         config.applicationNameForUserAgent = "AnimerMacApp/1.0"
         config.userContentController.add(self, name: "animerSniff")
+        config.userContentController.add(self, name: "animerWindow")
 
         let bridgeSource = #"""
         window.__ANIMER_NATIVE_MACOS__ = true;
+        window.__ANIMER_ALWAYS_ON_TOP__ = false;
+        window.__ANIMER_SET_ALWAYS_ON_TOP__ = function(enabled) {
+          try {
+            window.webkit.messageHandlers.animerWindow.postMessage({
+              action: 'setAlwaysOnTop',
+              value: typeof enabled === 'boolean' ? enabled : !window.__ANIMER_ALWAYS_ON_TOP__
+            });
+            return true;
+          } catch (e) {
+            return false;
+          }
+        };
         window.__ANIMER_SNIFF_PENDING__ = {};
         window.__ANIMER_SNIFF_RESOLVE__ = function(id, url) {
           var cb = window.__ANIMER_SNIFF_PENDING__[id];
@@ -188,6 +209,17 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     // MARK: - Native Offscreen WKWebView Stream Sniffer (for Kazumi useWebview play pages)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "animerWindow",
+           let dict = message.body as? [String: Any],
+           let action = dict["action"] as? String,
+           action == "setAlwaysOnTop" {
+            let nextVal = (dict["value"] as? Bool) ?? !isAlwaysOnTop
+            DispatchQueue.main.async { [weak self] in
+                self?.setAlwaysOnTop(nextVal)
+            }
+            return
+        }
+
         if message.name == "animerSniff",
            let dict = message.body as? [String: Any],
            let reqId = dict["id"] as? String,
@@ -560,6 +592,19 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     @objc private func reloadWebView() {
         webView.reloadFromOrigin()
+    }
+
+    @objc private func toggleAlwaysOnTopMenu() {
+        setAlwaysOnTop(!isAlwaysOnTop)
+    }
+
+    private func setAlwaysOnTop(_ enabled: Bool) {
+        isAlwaysOnTop = enabled
+        window?.level = enabled ? .floating : .normal
+        pinMenuItem?.state = enabled ? .on : .off
+        let flag = enabled ? "true" : "false"
+        let js = "window.__ANIMER_ALWAYS_ON_TOP__ = \(flag); if (typeof window.__ANIMER_ON_PIN_CHANGE__ === 'function') window.__ANIMER_ON_PIN_CHANGE__(\(flag));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
