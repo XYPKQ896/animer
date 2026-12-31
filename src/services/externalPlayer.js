@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isHttpUrl } from '../utils/http.js';
 
 const SHADERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets/shaders');
 
@@ -92,9 +93,26 @@ function whichBinary(name) {
   }
 }
 
-function firstExisting(candidates = []) {
+function isExecutableFile(p) {
+  if (typeof p !== 'string' || !p || !path.isAbsolute(p) || /[\0\r\n]/.test(p)) return false;
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function firstExisting(candidates = [], { requireExecutable = false } = {}) {
   for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+    if (!p || typeof p !== 'string' || !path.isAbsolute(p) || /[\0\r\n]/.test(p)) continue;
+    if (requireExecutable) {
+      if (isExecutableFile(p)) return p;
+    } else if (fs.existsSync(p)) {
+      return p;
+    }
   }
   return null;
 }
@@ -114,26 +132,32 @@ export function createExternalPlayerService(store) {
     const isMac = process.platform === 'darwin';
 
     const iinaCli =
-      firstExisting([
-        settings.iinaPath,
-        '/Applications/IINA.app/Contents/MacOS/iina-cli',
-        path.join(home, 'Applications/IINA.app/Contents/MacOS/iina-cli'),
-        '/opt/homebrew/bin/iina-cli',
-        '/usr/local/bin/iina-cli',
-      ]) || whichBinary('iina-cli');
+      firstExisting(
+        [
+          settings.iinaPath,
+          '/Applications/IINA.app/Contents/MacOS/iina-cli',
+          path.join(home, 'Applications/IINA.app/Contents/MacOS/iina-cli'),
+          '/opt/homebrew/bin/iina-cli',
+          '/usr/local/bin/iina-cli',
+        ],
+        { requireExecutable: true }
+      ) || whichBinary('iina-cli');
 
     const iinaApp = isMac
       ? firstExisting(['/Applications/IINA.app', path.join(home, 'Applications/IINA.app')])
       : null;
 
     const mpvBin =
-      firstExisting([
-        settings.mpvPath,
-        '/opt/homebrew/bin/mpv',
-        '/usr/local/bin/mpv',
-        '/Applications/mpv.app/Contents/MacOS/mpv',
-        path.join(home, 'Applications/mpv.app/Contents/MacOS/mpv'),
-      ]) || whichBinary('mpv');
+      firstExisting(
+        [
+          settings.mpvPath,
+          '/opt/homebrew/bin/mpv',
+          '/usr/local/bin/mpv',
+          '/Applications/mpv.app/Contents/MacOS/mpv',
+          path.join(home, 'Applications/mpv.app/Contents/MacOS/mpv'),
+        ],
+        { requireExecutable: true }
+      ) || whichBinary('mpv');
 
     const result = {
       platform: process.platform,
@@ -188,6 +212,11 @@ export function createExternalPlayerService(store) {
     const playUrl = useMode === 'direct' && rawUrl ? rawUrl : proxyUrl || rawUrl;
     if (!playUrl) {
       throw new Error('缺少可播放的视频流地址');
+    }
+    if (!isHttpUrl(playUrl)) {
+      const err = new Error('视频流地址必须为合法的 http/https URL');
+      err.statusCode = 400;
+      throw err;
     }
 
     const activeSrMode =

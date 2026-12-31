@@ -9,6 +9,7 @@ import { createAppServer } from '../src/server.js';
 import { buildDiscoverRequest, computeCurrentAnimeSeason, upgradeBangumiCoverUrl } from '../src/services/bangumi.js';
 import { generateDandanSignature, parseBilibiliXml } from '../src/services/danmaku.js';
 import { buildSearchKeywords, extractAliasesFromInfobox, extractSeasonNumber, scoreCandidateMatch } from '../src/utils/text.js';
+import { attachTestAuth } from './_testAuth.js';
 
 async function startMockServer(handler) {
   const srv = http.createServer(handler);
@@ -27,8 +28,10 @@ test('Animer end-to-end backend verification', async (t) => {
     host: '127.0.0.1',
     dataDir: path.join(tmpDir, 'data'),
     userSourcesDir: path.join(tmpDir, 'user-sources'),
+    allowPrivateUpstream: true,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   t.after(async () => {
     await app.stop();
@@ -1118,6 +1121,7 @@ test('Animer end-to-end backend verification', async (t) => {
       bangumiBaseUrl: mockBgm.origin,
     });
     const { origin: subOrigin } = await subApp.start();
+    attachTestAuth(t, subApp, subOrigin);
     t.after(async () => {
       await subApp.stop();
       fs.rmSync(subTmp, { recursive: true, force: true });

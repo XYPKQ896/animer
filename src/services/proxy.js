@@ -5,6 +5,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { DEFAULT_USER_AGENT, isHttpUrl, sanitizeHeaderMap, setCorsHeaders } from '../utils/http.js';
+import { assertSafeUpstreamUrl, assertSafeUrlSync } from '../utils/ssrf.js';
 
 /**
  * Local Streaming Proxy & Image Proxy.
@@ -14,7 +15,13 @@ import { DEFAULT_USER_AGENT, isHttpUrl, sanitizeHeaderMap, setCorsHeaders } from
  * master playlists, media playlists, init maps (#EXT-X-MAP), encryption keys (#EXT-X-KEY),
  * alternate media renditions (#EXT-X-MEDIA), and media segments (.ts / .m4s / .mp4 / disguised).
  */
-export function createProxyService(config = {}) {
+export function createProxyService(config = {}, opts = {}) {
+  const getDemoAllowedPrefixes =
+    typeof opts.getDemoAllowedPrefixes === 'function' ? opts.getDemoAllowedPrefixes : () => [];
+  const getSsrfOpts = () => ({
+    allowPrivate: Boolean(config?.allowPrivateUpstream),
+    allowedLocalPrefixes: getDemoAllowedPrefixes(),
+  });
   const sessions = new Map();
   const MAX_SESSIONS = 300;
   const SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -228,6 +235,7 @@ export function createProxyService(config = {}) {
     if (!isHttpUrl(url)) {
       throw new Error('Invalid stream URL: must be http:// or https://');
     }
+    assertSafeUrlSync(url, getSsrfOpts());
     pruneSessions();
     const cleanHeaders = sanitizeHeaderMap(headers);
     const keySeed = JSON.stringify({ url, cleanHeaders });
@@ -411,24 +419,28 @@ export function createProxyService(config = {}) {
     });
   }
 
-  function requestUpstreamOnce(
+  async function requestUpstreamOnce(
     targetUrl,
     method,
     headers,
     { isMedia = false, signal = null, timeoutMs = 15000 } = {},
     redirectCount = 0
   ) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (redirectCount > 6) {
+      throw new Error('Too many redirects from upstream');
+    }
+
+    const parsed = await assertSafeUpstreamUrl(targetUrl, getSsrfOpts());
+
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(new DOMException('Aborted', 'AbortError'));
         return;
       }
-      if (redirectCount > 6) {
-        reject(new Error('Too many redirects from upstream'));
-        return;
-      }
 
-      const parsed = new URL(targetUrl);
       const isHttps = parsed.protocol === 'https:';
       const client = isHttps ? https : http;
       const agent = isMedia
@@ -984,7 +996,7 @@ export function createProxyService(config = {}) {
   }
 
   async function handleStreamProxy(req, res, urlObj) {
-    setCorsHeaders(res);
+    setCorsHeaders(res, { allowAny: true });
     if (req.socket && typeof req.socket.setNoDelay === 'function') {
       req.socket.setNoDelay(true);
     }
@@ -1009,6 +1021,13 @@ export function createProxyService(config = {}) {
     if (!isHttpUrl(targetUrl)) {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'Invalid target stream URL' }));
+      return;
+    }
+    try {
+      await assertSafeUpstreamUrl(targetUrl, getSsrfOpts());
+    } catch (err) {
+      res.writeHead(Number(err?.statusCode) || 403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: err.message }));
       return;
     }
 
@@ -1128,8 +1147,9 @@ export function createProxyService(config = {}) {
     } catch (err) {
       if (err?.name === 'AbortError' || res.destroyed) return;
       if (!res.headersSent) {
-        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'Upstream stream proxy failed', details: err.message }));
+        const status = Number(err?.statusCode) || 502;
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: status === 403 ? err.message : 'Upstream stream proxy failed', details: err.message }));
       } else {
         res.end();
       }
@@ -1195,15 +1215,25 @@ export function createProxyService(config = {}) {
   }
 
   async function handleImageProxy(req, res, urlObj) {
-    setCorsHeaders(res);
+    setCorsHeaders(res, { origin: res._animerCorsOrigin || '', allowAny: false });
     const targetUrl = urlObj.searchParams.get('url');
     if (!targetUrl || !isHttpUrl(targetUrl)) {
-      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Invalid image URL');
       return;
     }
 
     const effectiveUrl = resolveUpgradedImageUrl(targetUrl);
+    try {
+      await assertSafeUpstreamUrl(effectiveUrl, getSsrfOpts());
+      if (effectiveUrl !== targetUrl) {
+        await assertSafeUpstreamUrl(targetUrl, getSsrfOpts());
+      }
+    } catch (err) {
+      res.writeHead(Number(err?.statusCode) || 403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(err.message);
+      return;
+    }
     const referer = urlObj.searchParams.get('referer') || new URL(effectiveUrl).origin + '/';
     const cacheKey = crypto.createHash('sha256').update(`${effectiveUrl}|${referer}`).digest('hex');
 
@@ -1266,8 +1296,9 @@ export function createProxyService(config = {}) {
       res.end(result.buf);
     } catch (err) {
       if (!res.headersSent) {
-        res.writeHead(502, { 'Content-Type': 'text/plain' });
-        res.end(`Image proxy error: ${err.message}`);
+        const status = Number(err?.statusCode) || 502;
+        res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(status === 403 ? err.message : `Image proxy error: ${err.message}`);
       }
     }
   }

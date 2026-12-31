@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { createAppServer } from '../src/server.js';
+import { attachTestAuth } from './_testAuth.js';
 import {
   argbIntToHex,
   computeIqiyiEntityId,
@@ -292,6 +293,7 @@ test('Danmaku engine: zero-config Bilibili raw-deflate XML, direct links, Bangum
     bahamutWebBase: mockBili.origin,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   t.after(async () => {
     await app.stop();
@@ -905,6 +907,7 @@ test('Danmaku v1.6: Bilibili WBI signing, cookie jar, -352 retry, Protobuf seg.s
     bahamutWebBase: mockBahamut.origin,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   t.after(async () => {
     await app.stop();
@@ -1534,6 +1537,7 @@ test('Danmaku v1.7: Mainland-first zero-config engines (Animeko, Tencent, iQIYI)
     bahamutWebBase: mockMainland.origin,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   t.after(async () => {
     await app.stop();

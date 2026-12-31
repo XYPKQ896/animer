@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fetchWithTimeout, isHttpUrl, sanitizeHeaderMap } from '../utils/http.js';
+import { assertSafeUpstreamUrl } from '../utils/ssrf.js';
 
 function slugifyId(name, fallbackPrefix = 'src') {
   const ascii = String(name || '')
@@ -210,7 +211,7 @@ function convertAnimerRule(raw) {
   };
 }
 
-async function fetchKazumiIndexRules(indexEntries, subscriptionUrl) {
+async function fetchKazumiIndexRules(indexEntries, subscriptionUrl, ssrfOpts = {}) {
   const baseUrl = subscriptionUrl.slice(0, subscriptionUrl.lastIndexOf('/') + 1);
   const fetched = [];
   const skipped = [];
@@ -223,6 +224,7 @@ async function fetchKazumiIndexRules(indexEntries, subscriptionUrl) {
       const fileSlug = entry.file || `${entry.name}.json`;
       const targetUrl = new URL(encodeURIComponent(fileSlug).replace(/%2F/g, '/'), baseUrl).toString();
       try {
+        await assertSafeUpstreamUrl(targetUrl, ssrfOpts);
         const resp = await fetchWithTimeout(targetUrl, {}, 8000);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const obj = await resp.json();
@@ -245,11 +247,14 @@ export function createRuleImporter(config, sourceManager) {
     let sourceText = String(rawText || '').trim();
     let fetchedFromUrl = '';
 
+    const ssrfOpts = { allowPrivate: Boolean(config?.allowPrivateUpstream) };
+
     if (!sourceText && subscriptionUrl) {
       const cleanUrl = String(subscriptionUrl).trim();
       if (!isHttpUrl(cleanUrl)) {
         throw new Error('订阅地址必须以 http:// 或 https:// 开头');
       }
+      await assertSafeUpstreamUrl(cleanUrl, ssrfOpts);
       const resp = await fetchWithTimeout(cleanUrl, {}, 12000);
       if (!resp.ok) throw new Error(`获取订阅链接失败 (HTTP ${resp.status})`);
       sourceText = await resp.text();
@@ -317,7 +322,7 @@ export function createRuleImporter(config, sourceManager) {
       const kazumiIndexEntries = parsed.filter(isKazumiIndexEntry);
       if (kazumiIndexEntries.length > 0 && fetchedFromUrl) {
         detectedFormat = 'Kazumi 规则仓库索引 (index.json)';
-        const { fetched, skipped: idxSkipped } = await fetchKazumiIndexRules(kazumiIndexEntries, fetchedFromUrl);
+        const { fetched, skipped: idxSkipped } = await fetchKazumiIndexRules(kazumiIndexEntries, fetchedFromUrl, ssrfOpts);
         items.push(...fetched);
         skipped.push(...idxSkipped);
       } else {

@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createAppServer } from '../src/server.js';
 import { compareSemver } from '../src/services/updater.js';
+import { attachTestAuth } from './_testAuth.js';
 
 async function startMockServer(handler) {
   const srv = http.createServer(handler);
@@ -61,8 +62,10 @@ test('In-app self-updater verification', async (t) => {
     userSourcesDir: path.join(tmpDir, 'user-sources'),
     appBundlePath: fakeBundle,
     parentPid: 999999,
+    allowPrivateUpstream: true,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   const mockReleaseServer = await startMockServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
@@ -156,12 +159,13 @@ test('In-app self-updater verification', async (t) => {
     assert.equal(applyRes.mode, 'macos-app');
     assert.equal(applyRes.target, fakeBundle);
     const scriptText = fs.readFileSync(applyRes.helperPath, 'utf8');
-    assert.ok(scriptText.includes('mv "$TARGET" "$BACKUP"'));
-    assert.ok(scriptText.includes('mv "$STAGED" "$TARGET"'));
+    const elevatedText = fs.readFileSync(applyRes.elevatedHelperPath, 'utf8');
+    assert.ok(elevatedText.includes('mv "$TARGET" "$BACKUP"'));
+    assert.ok(elevatedText.includes('mv "$STAGED" "$TARGET"'));
     assert.ok(scriptText.includes('open -n "$TARGET"'));
 
     // Verify staged Animer.app updated version & preserved bundled Node + Icon
-    const stagedMatch = /STAGED='([^']+)'/.exec(scriptText);
+    const stagedMatch = /STAGED='([^']+)'/.exec(elevatedText);
     assert.ok(stagedMatch);
     const stagedAppDir = stagedMatch[1];
     assert.equal(fs.readFileSync(path.join(stagedAppDir, 'Contents', 'Resources', 'bin', 'node'), 'utf8'), 'fake-node-bin');

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAppServer } from '../src/server.js';
+import { attachTestAuth } from './_testAuth.js';
 
 async function startMockServer(handler) {
   const srv = http.createServer(handler);
@@ -23,8 +24,10 @@ test('Community rule engines & batch importer verification', async (t) => {
     host: '127.0.0.1',
     dataDir: path.join(tmpDir, 'data'),
     userSourcesDir: path.join(tmpDir, 'user-sources'),
+    allowPrivateUpstream: true,
   });
   const { origin } = await app.start();
+  attachTestAuth(t, app, origin);
 
   t.after(async () => {
     await app.stop();

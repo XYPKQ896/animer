@@ -1,31 +1,84 @@
+import crypto from 'node:crypto';
 import { URL } from 'node:url';
 
 export const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
 
-export function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+export function isAllowedLocalOrigin(originHeader, boundPort) {
+  if (!originHeader || typeof originHeader !== 'string') return false;
+  let parsed;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:') return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return false;
+  const effectivePort = parsed.port ? Number(parsed.port) : 80;
+  return Number(effectivePort) === Number(boundPort);
+}
+
+export function isAllowedLocalHost(hostHeader, boundHost = '127.0.0.1') {
+  if (!hostHeader || typeof hostHeader !== 'string') return true;
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (!trimmed) return false;
+  let hostname = '';
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']');
+    if (end < 0) return false;
+    hostname = trimmed.slice(1, end);
+  } else {
+    hostname = trimmed.split(':')[0];
+  }
+  const normalizedBound = String(boundHost || '127.0.0.1').replace(/^\[|\]$/g, '').toLowerCase();
+  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === normalizedBound;
+}
+
+export function timingSafeTokenEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function setCorsHeaders(res, { origin = '', allowAny = false } = {}) {
+  if (allowAny) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Requested-With');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range, X-Requested-With, X-Animer-Token, X-Filename');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
 }
 
-export function sendJson(res, statusCode, payload) {
-  setCorsHeaders(res);
+export function sendJson(res, statusCode, payload, { corsOrigin = '' } = {}) {
+  const effectiveOrigin = corsOrigin || res._animerCorsOrigin || '';
+  setCorsHeaders(res, { origin: effectiveOrigin, allowAny: false });
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
   });
   res.end(body);
 }
 
-export function sendError(res, statusCode, message, details = null) {
-  sendJson(res, statusCode, {
-    error: message,
-    ...(details ? { details } : {}),
-  });
+export function sendError(res, statusCode, message, details = null, opts = {}) {
+  sendJson(
+    res,
+    statusCode,
+    {
+      error: message,
+      ...(details ? { details } : {}),
+    },
+    opts
+  );
 }
 
 export async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {

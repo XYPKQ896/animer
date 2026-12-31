@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fetchWithTimeout, isHttpUrl } from '../utils/http.js';
+import { assertSafeUpstreamUrl } from '../utils/ssrf.js';
 
 /**
  * Compares two semantic version strings (e.g. "v1.3.0" vs "1.2.10").
@@ -340,6 +341,7 @@ export function createUpdaterService(config, store) {
       stagedReady: Boolean(state.stagedUpdate),
       stagedVersion: state.stagedUpdate?.version || '',
       stagedSource: state.stagedUpdate?.sourceLabel || '',
+      stagedSha256Verified: Boolean(state.stagedUpdate?.sha256Verified),
     };
   }
 
@@ -363,13 +365,17 @@ export function createUpdaterService(config, store) {
     try {
       let latestInfo = null;
 
+      const ssrfOpts = { allowPrivate: Boolean(config?.allowPrivateUpstream) };
+
       if (manifestUrl) {
         if (!isHttpUrl(manifestUrl)) throw new Error('自定义更新清单地址必须以 http:// 或 https:// 开头');
+        await assertSafeUpstreamUrl(manifestUrl, ssrfOpts);
         const resp = await fetchWithTimeout(manifestUrl, { headers: { Accept: 'application/json' } }, 10000);
         if (!resp.ok) throw new Error(`拉取更新清单失败 (HTTP ${resp.status})`);
         const data = await resp.json();
         const rawDownloadUrl = data.appZipUrl || data.dmgUrl || data.hotPatchUrl || data.url || '';
         const finalUrl = applyMirrorPrefix(rawDownloadUrl, mirrorPrefix);
+        const rawSha = String(data.sha256 || '').trim().toLowerCase();
         latestInfo = {
           version: String(data.version || '').replace(/^v/i, ''),
           notes: String(data.notes || data.body || ''),
@@ -378,14 +384,16 @@ export function createUpdaterService(config, store) {
           downloadUrl: finalUrl,
           assetName: data.assetName || (finalUrl ? path.basename(new URL(finalUrl).pathname) : ''),
           assetSize: Number(data.size || 0),
-          sha256: String(data.sha256 || '').trim().toLowerCase(),
+          sha256: /^[a-f0-9]{64}$/.test(rawSha) ? rawSha : '',
           source: 'manifest',
         };
       } else {
         if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
           throw new Error('GitHub 仓库格式应为 owner/repo（例如 XYPKQ896/animer）');
         }
-        const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+        const ghApiBase = String(config.githubApiBase || 'https://api.github.com').replace(/\/+$/, '');
+        const apiUrl = `${ghApiBase}/repos/${repo}/releases/latest`;
+        await assertSafeUpstreamUrl(apiUrl, ssrfOpts);
         const resp = await fetchWithTimeout(
           apiUrl,
           {
@@ -403,12 +411,48 @@ export function createUpdaterService(config, store) {
           throw new Error(`GitHub Release 接口返回 HTTP ${resp.status}`);
         }
         const release = await resp.json();
-        const asset = pickBestReleaseAsset(release.assets || []);
+        const releaseAssets = Array.isArray(release.assets) ? release.assets : [];
+        const asset = pickBestReleaseAsset(releaseAssets);
         const downloadUrl = asset
           ? applyMirrorPrefix(asset.url, mirrorPrefix)
           : release.zipball_url
             ? applyMirrorPrefix(release.zipball_url, mirrorPrefix)
             : '';
+
+        // Resolve SHA-256 checksum automatically from GitHub API asset digest or sibling latest.json asset
+        let resolvedSha256 = '';
+        if (asset) {
+          const matchedRawAsset = releaseAssets.find((a) => a?.name === asset.name);
+          const digestMatch = /^sha256:([a-f0-9]{64})$/i.exec(String(matchedRawAsset?.digest || '').trim());
+          if (digestMatch) {
+            resolvedSha256 = digestMatch[1].toLowerCase();
+          }
+        }
+        if (!resolvedSha256) {
+          const latestJsonAsset = releaseAssets.find((a) => /^latest\.json$/i.test(String(a?.name || '').trim()));
+          const latestJsonUrl = latestJsonAsset?.browser_download_url || latestJsonAsset?.url || '';
+          if (latestJsonUrl && isHttpUrl(latestJsonUrl)) {
+            try {
+              const mirroredJsonUrl = applyMirrorPrefix(latestJsonUrl, mirrorPrefix);
+              await assertSafeUpstreamUrl(mirroredJsonUrl, ssrfOpts);
+              const metaResp = await fetchWithTimeout(
+                mirroredJsonUrl,
+                { headers: { Accept: 'application/json', 'User-Agent': config.bangumiUserAgent } },
+                8000
+              );
+              if (metaResp.ok) {
+                const meta = await metaResp.json();
+                const candSha = String(meta?.sha256 || '').trim().toLowerCase();
+                const nameMatches = !meta?.assetName || !asset?.name || meta.assetName === asset.name;
+                if (/^[a-f0-9]{64}$/.test(candSha) && nameMatches) {
+                  resolvedSha256 = candSha;
+                }
+              }
+            } catch {
+              // best-effort manifest lookup; proceed without failing update check
+            }
+          }
+        }
 
         latestInfo = {
           version: String(release.tag_name || release.name || '').replace(/^v/i, ''),
@@ -418,7 +462,7 @@ export function createUpdaterService(config, store) {
           downloadUrl,
           assetName: asset ? asset.name : `Animer-${release.tag_name || 'latest'}.zip`,
           assetSize: asset ? asset.size : 0,
-          sha256: '',
+          sha256: resolvedSha256,
           source: 'github-releases',
         };
       }
@@ -474,6 +518,7 @@ export function createUpdaterService(config, store) {
       stagedPath,
       version: payload.version || state.latest?.version || '',
       sourceLabel: sourceLabel || path.basename(archivePath),
+      sha256Verified: Boolean(expectedSha256),
     };
     state.status = 'ready';
     state.progress = 100;
@@ -486,6 +531,7 @@ export function createUpdaterService(config, store) {
     if (!isHttpUrl(targetUrl)) {
       throw new Error('缺少有效的更新包下载地址');
     }
+    await assertSafeUpstreamUrl(targetUrl, { allowPrivate: Boolean(config?.allowPrivateUpstream) });
 
     cleanupStaged();
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-update-'));
@@ -574,6 +620,25 @@ export function createUpdaterService(config, store) {
     if (installInfo.mode === 'macos-app' && kind === 'macos-app') {
       const targetApp = installInfo.bundlePath;
       const backupApp = `${targetApp}.bak-${Date.now()}`;
+      const elevatedHelperPath = path.join(workDir, 'elevated-swap.sh');
+      const elevatedScript = `#!/bin/sh
+set -e
+TARGET=${shellQuote(targetApp)}
+STAGED=${shellQuote(stagedPath)}
+BACKUP=${shellQuote(backupApp)}
+rm -rf "$BACKUP"
+mv "$TARGET" "$BACKUP"
+if mv "$STAGED" "$TARGET"; then
+  xattr -cr "$TARGET" 2>/dev/null || true
+  touch "$TARGET" 2>/dev/null || true
+  rm -rf "$BACKUP"
+else
+  mv "$BACKUP" "$TARGET" 2>/dev/null || true
+  exit 1
+fi
+`;
+      fs.writeFileSync(elevatedHelperPath, elevatedScript, { mode: 0o755 });
+
       const script = `#!/bin/sh
 set -e
 sleep 0.5
@@ -591,28 +656,14 @@ ${parentPid > 0 ? `kill -KILL ${parentPid} 2>/dev/null || true` : ''}
 sleep 0.2
 
 TARGET=${shellQuote(targetApp)}
-STAGED=${shellQuote(stagedPath)}
-BACKUP=${shellQuote(backupApp)}
+ELEVATED_SCRIPT=${shellQuote(elevatedHelperPath)}
 WORKDIR=${shellQuote(workDir)}
 
-swap_app() {
-  rm -rf "$BACKUP"
-  mv "$TARGET" "$BACKUP"
-  if mv "$STAGED" "$TARGET"; then
-    xattr -cr "$TARGET" 2>/dev/null || true
-    touch "$TARGET" 2>/dev/null || true
-    rm -rf "$BACKUP"
-  else
-    mv "$BACKUP" "$TARGET" 2>/dev/null || true
-    exit 1
-  fi
-}
-
 if [ -w "$(dirname "$TARGET")" ] && [ -w "$TARGET" ]; then
-  swap_app
+  /bin/sh "$ELEVATED_SCRIPT"
 else
-  # Request native macOS admin authentication dialog if /Applications requires elevation
-  osascript -e "do shell script \\"rm -rf '$BACKUP' && mv '$TARGET' '$BACKUP' && (mv '$STAGED' '$TARGET' && xattr -cr '$TARGET' && touch '$TARGET' && rm -rf '$BACKUP' || (mv '$BACKUP' '$TARGET'; exit 1))\\" with administrator privileges"
+  # Request native macOS admin authentication dialog without interpolating paths into AppleScript strings
+  osascript -e 'on run argv' -e 'do shell script "/bin/sh " & quoted form of item 1 of argv with administrator privileges' -e 'end run' "$ELEVATED_SCRIPT"
 fi
 
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET" >/dev/null 2>&1 || true
@@ -621,7 +672,7 @@ rm -rf "$WORKDIR"
 open -n "$TARGET"
 `;
       fs.writeFileSync(helperPath, script, { mode: 0o755 });
-      return { helperPath, mode: 'macos-app', target: targetApp };
+      return { helperPath, elevatedHelperPath, mode: 'macos-app', target: targetApp };
     }
 
     // Portable directory mode: replace core directories in-place while preserving ./data and user files

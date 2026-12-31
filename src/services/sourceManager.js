@@ -1469,14 +1469,26 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     if (safeName.startsWith('_')) {
       throw new Error('文件名不能以下划线开头');
     }
+    const contentStr = String(content ?? '');
+    if (Buffer.byteLength(contentStr, 'utf8') > 512 * 1024) {
+      const err = new Error('规则文件内容不能超过 512 KB');
+      err.statusCode = 413;
+      throw err;
+    }
     if (safeName.endsWith('.source.json')) {
-      const parsed = JSON.parse(content);
+      const parsed = JSON.parse(contentStr);
       if (!looksLikeRawKazumiRule(parsed) && (!parsed.id || !parsed.name || !parsed.type)) {
         throw new Error('JSON 规则必须包含 id、name 和 type 字段（或标准 Kazumi 规则结构）');
       }
     }
-    const targetPath = path.join(config.userSourcesDir, safeName);
-    fs.writeFileSync(targetPath, String(content), 'utf8');
+    const baseDir = path.resolve(config.userSourcesDir);
+    const targetPath = path.resolve(baseDir, safeName);
+    if (!targetPath.startsWith(`${baseDir}${path.sep}`)) {
+      const err = new Error('非法文件路径');
+      err.statusCode = 400;
+      throw err;
+    }
+    fs.writeFileSync(targetPath, contentStr, 'utf8');
     const reloadResult = await reload();
     return { savedPath: targetPath, fileName: safeName, reloadResult };
   }

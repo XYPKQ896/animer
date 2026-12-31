@@ -12,7 +12,18 @@ import { createProxyService } from './services/proxy.js';
 import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
 import { createUpdaterService } from './services/updater.js';
-import { parseRequestUrl, readBinaryBody, readJsonBody, readTextBody, sendError, sendJson, setCorsHeaders } from './utils/http.js';
+import {
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  parseRequestUrl,
+  readBinaryBody,
+  readJsonBody,
+  readTextBody,
+  sendError,
+  sendJson,
+  setCorsHeaders,
+  timingSafeTokenEqual,
+} from './utils/http.js';
 
 const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -28,6 +39,43 @@ const STATIC_MIME = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
+
+const HTML_CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://cdn.jsdelivr.net",
+  "worker-src 'self' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: data:",
+  "connect-src 'self' blob: https://cdn.jsdelivr.net",
+  "font-src 'self' data:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+function serveHtmlWithToken(req, res, filePath, apiToken) {
+  let html;
+  try {
+    html = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return false;
+  }
+  const metaTag = `  <meta name="animer-token" content="${apiToken}" />\n`;
+  const injected = html.includes('</head>') ? html.replace('</head>', `${metaTag}</head>`) : `${metaTag}${html}`;
+  const buf = Buffer.from(injected, 'utf8');
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': buf.length,
+    'Cache-Control': 'no-store',
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': HTML_CSP,
+  });
+  res.end(buf);
+  return true;
+}
 
 function serveStaticFile(req, res, filePath) {
   let stat;
@@ -48,6 +96,7 @@ function serveStaticFile(req, res, filePath) {
     res.writeHead(304, {
       ETag: etag,
       'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
     });
     res.end();
     return true;
@@ -59,6 +108,8 @@ function serveStaticFile(req, res, filePath) {
     'Content-Length': content.length,
     ETag: etag,
     'Cache-Control': cacheControl,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
   });
   res.end(content);
   return true;
@@ -67,10 +118,14 @@ function serveStaticFile(req, res, filePath) {
 export async function createAppServer(overrides = {}) {
   const config = createConfig(overrides);
   const store = createStore(config);
-  const proxyService = createProxyService(config);
 
   let actualOrigin = `http://${config.host}:${config.port}`;
+  let boundPort = config.port;
   const getServerOrigin = () => actualOrigin;
+
+  const proxyService = createProxyService(config, {
+    getDemoAllowedPrefixes: () => [`${getServerOrigin()}/demo-upstream/`],
+  });
 
   const bangumiService = createBangumiService(config, store);
   const sourceManager = createSourceManager(config, store, proxyService, getServerOrigin);
@@ -85,11 +140,54 @@ export async function createAppServer(overrides = {}) {
     const { pathname, searchParams } = urlObj;
     const method = req.method || 'GET';
 
+    // Capability-token media stream proxy (used by <video crossorigin="anonymous">, hls.js, IINA/mpv)
+    if (pathname.startsWith('/api/proxy/stream/')) {
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        sendError(res, 405, 'Method Not Allowed');
+        return true;
+      }
+      await proxyService.handleStreamProxy(req, res, urlObj);
+      return true;
+    }
+
+    // Strict Same-Origin CORS & Cross-Site Request Guard for all other /api/* routes
+    const reqOrigin = String(req.headers.origin || '').trim();
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (reqOrigin && !isAllowedLocalOrigin(reqOrigin, boundPort)) {
+      sendError(res, 403, '跨站请求已被安全策略拦截');
+      return true;
+    }
+    if (secFetchSite === 'cross-site') {
+      sendError(res, 403, '跨站请求已被安全策略拦截');
+      return true;
+    }
+    if (reqOrigin) {
+      res._animerCorsOrigin = reqOrigin;
+      setCorsHeaders(res, { origin: reqOrigin, allowAny: false });
+    }
+
     if (method === 'OPTIONS') {
-      setCorsHeaders(res);
       res.writeHead(204);
       res.end();
       return true;
+    }
+
+    // Public read-only endpoints (protected by Host guard + Same-Origin guard above):
+    // - GET /api/health (native Swift startup probe & CI health check)
+    // - GET /api/proxy/image (<img src="..."> cannot attach custom headers; SSRF-protected internally)
+    const isPublicRead =
+      (pathname === '/api/health' && method === 'GET') ||
+      (pathname === '/api/proxy/image' && method === 'GET');
+
+    if (!isPublicRead) {
+      const headerToken = String(req.headers['x-animer-token'] || '');
+      const beaconQueryToken =
+        pathname === '/api/history/progress' && method === 'POST' ? String(searchParams.get('token') || '') : '';
+      const suppliedToken = headerToken || beaconQueryToken;
+      if (!timingSafeTokenEqual(suppliedToken, config.apiToken)) {
+        sendError(res, 401, '未授权的本地 API 请求（缺少或无效的 X-Animer-Token）');
+        return true;
+      }
     }
 
     // ---- Health & System Info ----
@@ -109,10 +207,6 @@ export async function createAppServer(overrides = {}) {
     }
 
     // ---- Local Streaming & Image Proxy ----
-    if (pathname.startsWith('/api/proxy/stream/')) {
-      await proxyService.handleStreamProxy(req, res, urlObj);
-      return true;
-    }
     if (pathname === '/api/proxy/image' && method === 'GET') {
       await proxyService.handleImageProxy(req, res, urlObj);
       return true;
@@ -640,7 +734,15 @@ export async function createAppServer(overrides = {}) {
     return false;
   }
 
+  const indexHtmlPath = path.join(config.publicDir, 'index.html');
+
   const server = http.createServer(async (req, res) => {
+    // Reject DNS rebinding / non-local Host headers before doing any work
+    if (req.headers.host && !isAllowedLocalHost(req.headers.host, config.host)) {
+      sendError(res, 403, 'Forbidden: invalid Host header');
+      return;
+    }
+
     const urlObj = parseRequestUrl(req);
     const { pathname } = urlObj;
 
@@ -659,25 +761,28 @@ export async function createAppServer(overrides = {}) {
         return;
       }
 
-      // 3. Static frontend files & SPA fallback
+      // 3. Static frontend files & SPA fallback (index.html gets per-session token & CSP)
       const relPath = pathname === '/' ? '/index.html' : pathname;
       const safeRel = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
       const fullPath = path.join(config.publicDir, safeRel);
+      if (fullPath === indexHtmlPath && serveHtmlWithToken(req, res, indexHtmlPath, config.apiToken)) {
+        return;
+      }
       if (fullPath.startsWith(config.publicDir) && serveStaticFile(req, res, fullPath)) {
         return;
       }
 
-      // SPA fallback
-      const indexFile = path.join(config.publicDir, 'index.html');
-      if (serveStaticFile(req, res, indexFile)) {
+      // SPA fallback (only for extensionless app routes — never serve HTML/token for missing .js/.css/assets)
+      if (!path.extname(pathname) && serveHtmlWithToken(req, res, indexHtmlPath, config.apiToken)) {
         return;
       }
 
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' });
       res.end('Not found');
     } catch (err) {
       if (!res.headersSent) {
-        sendError(res, 500, err.message || 'Internal Server Error');
+        const status = Number(err?.statusCode) || 500;
+        sendError(res, status, err.message || 'Internal Server Error');
       }
     }
   });
@@ -687,7 +792,7 @@ export async function createAppServer(overrides = {}) {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
         const addr = server.address();
-        const boundPort = typeof addr === 'object' && addr ? addr.port : config.port;
+        boundPort = typeof addr === 'object' && addr ? addr.port : config.port;
         actualOrigin = `http://${config.host}:${boundPort}`;
         resolve();
       });
@@ -717,6 +822,7 @@ export async function createAppServer(overrides = {}) {
   return {
     server,
     config,
+    apiToken: config.apiToken,
     store,
     proxyService,
     bangumiService,

@@ -70,6 +70,29 @@ export const DEFAULT_SETTINGS = {
   updateManifestUrl: '',
 };
 
+export const SENSITIVE_SETTING_KEYS = new Set(['bangumiToken', 'dandanplayAppSecret']);
+
+function redactSettingsForExport(settings = {}, includeSecrets = false) {
+  const out = { ...settings };
+  if (!includeSecrets) {
+    for (const key of SENSITIVE_SETTING_KEYS) {
+      if (key in out) out[key] = '';
+    }
+  }
+  return out;
+}
+
+function filterImportedSettings(settings = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(settings || {})) {
+    if (SENSITIVE_SETTING_KEYS.has(k) && (v === '' || v === null || v === undefined)) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 let sqliteModule = null;
 try {
   // Node 22.5+ ships built-in node:sqlite (zero native compilation needed on Apple Silicon!)
@@ -620,17 +643,18 @@ class SqliteBackend {
   }
 
   // ---- Export / Import ----
-  exportAll() {
+  exportAll({ includeSecrets = false } = {}) {
     return {
       exportedAt: new Date().toISOString(),
       version: 2,
+      secretsRedacted: !includeSecrets,
       favorites: this.listFavorites(),
       watch_history: this.db.prepare('SELECT * FROM watch_history ORDER BY updated_at DESC').all(),
       source_states: this.db.prepare('SELECT * FROM source_states').all(),
       danmaku_bindings: this.db.prepare('SELECT * FROM danmaku_bindings').all(),
       danmaku_series_bindings: this.db.prepare('SELECT * FROM danmaku_series_bindings').all(),
       anime_source_bindings: this.db.prepare('SELECT * FROM anime_source_bindings').all(),
-      settings: this.getSettings(),
+      settings: redactSettingsForExport(this.getSettings(), includeSecrets),
     };
   }
 
@@ -675,7 +699,7 @@ class SqliteBackend {
       }
     }
     if (bundle.settings && typeof bundle.settings === 'object') {
-      this.updateSettings(bundle.settings);
+      this.updateSettings(filterImportedSettings(bundle.settings));
     }
   }
 
@@ -988,17 +1012,18 @@ class JsonFallbackBackend {
     return this.getSettings();
   }
 
-  exportAll() {
+  exportAll({ includeSecrets = false } = {}) {
     return {
       exportedAt: new Date().toISOString(),
       version: 2,
+      secretsRedacted: !includeSecrets,
       favorites: this.listFavorites(),
       watch_history: Object.values(this.state.watch_history),
       source_states: Object.values(this.state.source_states),
       danmaku_bindings: Object.values(this.state.danmaku_bindings),
       danmaku_series_bindings: Object.values(this.state.danmaku_series_bindings || {}),
       anime_source_bindings: Object.values(this.state.anime_source_bindings || {}),
-      settings: this.getSettings(),
+      settings: redactSettingsForExport(this.getSettings(), includeSecrets),
     };
   }
 
@@ -1009,7 +1034,7 @@ class JsonFallbackBackend {
     if (Array.isArray(bundle.danmaku_bindings)) bundle.danmaku_bindings.forEach((x) => this.upsertDanmakuBinding(x));
     if (Array.isArray(bundle.danmaku_series_bindings)) bundle.danmaku_series_bindings.forEach((x) => this.upsertDanmakuSeriesBinding(x));
     if (Array.isArray(bundle.anime_source_bindings)) bundle.anime_source_bindings.forEach((x) => this.upsertAnimeSourceBinding(x));
-    if (bundle.settings) this.updateSettings(bundle.settings);
+    if (bundle.settings) this.updateSettings(filterImportedSettings(bundle.settings));
   }
 
   close() {}

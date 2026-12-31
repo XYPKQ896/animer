@@ -16,7 +16,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.9',
+      currentVersion: '1.8.10',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -44,7 +44,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.9')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.10')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -574,6 +574,7 @@ export async function renderSettingsView(container) {
           <div>
             <div class="settings-label" style="color:var(--green)">
               更新包已就绪${s.stagedVersion ? `：v${escapeHtml(s.stagedVersion)}` : ''}（${escapeHtml(s.stagedSource || '本地更新包')}）
+              ${s.stagedSha256Verified ? '<span class="tag tag-ok" style="margin-left:6px">SHA-256 已校验</span>' : ''}
             </div>
             <div class="settings-hint">点击右侧按钮将自动备份旧版本、原子替换应用并重新启动，你的追番与源配置完整保留。</div>
           </div>
@@ -607,6 +608,7 @@ export async function renderSettingsView(container) {
               <div class="settings-hint">
                 安装包：<code>${escapeHtml(s.latest.assetName || '自动匹配')}</code>
                 ${s.latest.assetSize ? ` · ${formatBytes(s.latest.assetSize)}` : ''}
+                ${s.latest.sha256 ? ' · <span class="tag tag-ok" style="padding:1px 6px;font-size:10.5px">SHA-256 校验</span>' : ''}
               </div>
             </div>
             <div style="display:flex;gap:8px">

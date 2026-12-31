@@ -8,13 +8,21 @@ const inflightRequests = new Map(); // key -> Promise
 const subjectPreviews = new Map(); // animeId -> lightweight card metadata
 const MAX_PREVIEW_ITEMS = 300;
 
+function getApiToken() {
+  if (typeof document === 'undefined') return '';
+  return document.querySelector('meta[name="animer-token"]')?.getAttribute('content') || '';
+}
+
 async function request(url, options = {}) {
+  const { headers: optHeaders, ...restOptions } = options;
+  const token = getApiToken();
   const resp = await fetch(url, {
+    ...restOptions,
     headers: {
-      ...(options.body && typeof options.body === 'string' ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
+      ...(restOptions.body && typeof restOptions.body === 'string' ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { 'X-Animer-Token': token } : {}),
+      ...(optHeaders || {}),
     },
-    ...options,
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -395,11 +403,28 @@ export const api = {
     invalidateAfter(request('/api/history/progress', { method: 'POST', body: JSON.stringify(entry) }), ['history:']),
   saveProgressBeacon: (entry) => {
     invalidateCache('history:');
+    const token = getApiToken();
+    const payload = JSON.stringify(entry);
     try {
-      const blob = new Blob([JSON.stringify(entry)], { type: 'application/json' });
-      navigator.sendBeacon('/api/history/progress', blob);
+      fetch('/api/history/progress', {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'X-Animer-Token': token } : {}),
+        },
+        body: payload,
+      }).catch(() => {});
     } catch {
-      // ignore unload error
+      try {
+        const blob = new Blob([payload], { type: 'application/json' });
+        const target = token
+          ? `/api/history/progress?token=${encodeURIComponent(token)}`
+          : '/api/history/progress';
+        navigator.sendBeacon(target, blob);
+      } catch {
+        // ignore unload error
+      }
     }
   },
   deleteHistory: (animeId, episode = null) =>
@@ -432,11 +457,13 @@ export const api = {
   downloadUpdate: (opts = {}) =>
     invalidateAfter(request('/api/update/download', { method: 'POST', body: JSON.stringify(opts) }), ['updateStatus']),
   uploadUpdatePackage: async (file) => {
+    const token = getApiToken();
     const resp = await fetch('/api/update/upload', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
         'X-Filename': encodeURIComponent(file.name || 'animer-update.zip'),
+        ...(token ? { 'X-Animer-Token': token } : {}),
       },
       body: file,
     });
