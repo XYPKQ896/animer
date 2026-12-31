@@ -55,6 +55,14 @@ export const DEFAULT_SETTINGS = {
   superResDenoise: 0.35,
   superResVivid: false,
   superResExternalSync: true,
+  audioMode: 'anime', // 'off' | 'anime' | 'vocal' | 'cinema' | 'night'
+  audioBoost: 1.0, // 1.0 .. 2.0 (100% .. 200% preamp with -1dB safety limiter)
+  audioLoudnessNorm: false,
+  audioClarity: 0.3, // 0 .. 1 high-frequency harmonic exciter
+  audioSpatial: 0.25, // 0 .. 1 Mid-Side stereo soundstage widening
+  audioEqGains: [1.5, -1.5, 0.5, 2.2, 2.0], // [60Hz, 250Hz, 1.2kHz, 3.2kHz, 10kHz]
+  audioEqCustomized: false,
+  audioExternalSync: true,
   useCdnHlsFallback: true,
   autoCheckUpdates: true,
   updateRepo: 'XYPKQ896/animer',

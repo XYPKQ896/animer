@@ -1,6 +1,7 @@
 import { api, escapeHtml, formatRelativeTime } from '../api.js';
 import { applyStagger } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
+import { AUDIO_PRESET_MAP } from '../player/audioEngine.js';
 
 function formatBytes(bytes) {
   const n = Number(bytes || 0);
@@ -15,7 +16,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.8',
+      currentVersion: '1.8.9',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -43,7 +44,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.8')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.9')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -321,6 +322,84 @@ export async function renderSettingsView(container) {
             <div class="settings-control">
               <label class="switch">
                 <input type="checkbox" id="set-sr-ext-sync" ${settings.superResExternalSync !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Audio Enhancement (Real-Time Web Audio DSP) -->
+      <section class="settings-group">
+        <h2 class="settings-group-title">音质增强与均衡器（Web Audio 实时 DSP）</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认音质预设</div>
+              <div class="settings-hint">内置 5 段参数均衡器、低码率高频谐波补偿、Mid-Side 声场拓宽与 -1dB 防削波限幅器，播放器内可按 <code>A</code> 键快速切换并支持 A/B 原声对比</div>
+            </div>
+            <div class="settings-control">
+              <select id="set-audio-mode" class="select">
+                <option value="anime" ${(settings.audioMode || 'anime') === 'anime' ? 'selected' : ''}>动漫增强（推荐 · 去闷糊+声优清晰+空气感）</option>
+                <option value="off" ${settings.audioMode === 'off' ? 'selected' : ''}>原声直出（关闭 DSP）</option>
+                <option value="vocal" ${settings.audioMode === 'vocal' ? 'selected' : ''}>声优人声（突出角色对白清晰度）</option>
+                <option value="cinema" ${settings.audioMode === 'cinema' ? 'selected' : ''}>剧场声场（饱满低频 + 宽阔立体声）</option>
+                <option value="night" ${settings.audioMode === 'night' ? 'selected' : ''}>深夜均衡（压平爆音防吵人，轻声对白清晰）</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认开启智能响度平衡</div>
+              <div class="settings-hint">自动压缩 OP/爆炸与轻声对白之间的巨大音量差，听感更平稳舒适</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-audio-norm" ${settings.audioLoudnessNorm ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认音量增益（防片源声音过小）</div>
+              <div class="settings-hint">内置砖墙限幅器防止失真爆音，当前 <strong class="tabular" id="set-audio-boost-val">${Math.round(Number(settings.audioBoost ?? 1.0) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-audio-boost" class="range-slider" style="width:150px" min="1" max="2" step="0.05" value="${Number(settings.audioBoost ?? 1.0)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认高频清晰度（低码率空气感修复）</div>
+              <div class="settings-hint">补偿 96–128kbps 流媒体丢失的高频泛音细节，当前 <strong class="tabular" id="set-audio-clarity-val">${Math.round(Number(settings.audioClarity ?? 0.3) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-audio-clarity" class="range-slider" style="width:150px" min="0" max="1" step="0.05" value="${Number(settings.audioClarity ?? 0.3)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">默认声场拓宽（Mid-Side 立体声）</div>
+              <div class="settings-hint">保持居中对白稳定不偏移，适度拓宽 BGM 与环境声场，当前 <strong class="tabular" id="set-audio-spatial-val">${Math.round(Number(settings.audioSpatial ?? 0.25) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-audio-spatial" class="range-slider" style="width:150px" min="0" max="1" step="0.05" value="${Number(settings.audioSpatial ?? 0.25)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">外置播放器（IINA / mpv）自动联动 FFmpeg 音质滤镜</div>
+              <div class="settings-hint">调用本机 IINA 或 mpv 时自动同步均衡器、<code>dynaudnorm</code> 响度平衡、<code>extrastereo</code> 声场与防爆音限幅</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-audio-ext-sync" ${settings.audioExternalSync !== false ? 'checked' : ''} />
                 <span class="switch-slider"></span>
               </label>
             </div>
@@ -682,10 +761,38 @@ export async function renderSettingsView(container) {
     const lbl = container.querySelector('#set-sr-denoise-val');
     if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
   });
+  container.querySelector('#set-audio-boost')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-audio-boost-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+  container.querySelector('#set-audio-clarity')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-audio-clarity-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
+  container.querySelector('#set-audio-spatial')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-audio-spatial-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
 
   // ---- Save Settings & Other Controls ----
   container.querySelector('#save-settings-btn').addEventListener('click', async () => {
     try {
+      const nextAudioMode = container.querySelector('#set-audio-mode').value || 'anime';
+      const audioModeChanged = nextAudioMode !== (settings.audioMode || 'anime');
+      const presetForMode = AUDIO_PRESET_MAP[nextAudioMode];
+      const audioPatch = {
+        audioMode: nextAudioMode,
+        audioLoudnessNorm: container.querySelector('#set-audio-norm').checked,
+        audioBoost: Number(container.querySelector('#set-audio-boost').value ?? 1.0),
+        audioClarity: Number(container.querySelector('#set-audio-clarity').value ?? 0.3),
+        audioSpatial: Number(container.querySelector('#set-audio-spatial').value ?? 0.25),
+        audioExternalSync: container.querySelector('#set-audio-ext-sync').checked,
+      };
+      if (audioModeChanged && presetForMode) {
+        audioPatch.audioEqGains = [...presetForMode.eq];
+        audioPatch.audioEqCustomized = false;
+      }
+
       await api.updateSettings({
         autoCheckUpdates: container.querySelector('#set-auto-update').checked,
         updateRepo: container.querySelector('#set-update-repo').value.trim() || 'XYPKQ896/animer',
@@ -711,6 +818,7 @@ export async function renderSettingsView(container) {
         superResStrength: Number(container.querySelector('#set-sr-strength').value ?? 0.65),
         superResDenoise: Number(container.querySelector('#set-sr-denoise').value ?? 0.35),
         superResExternalSync: container.querySelector('#set-sr-ext-sync').checked,
+        ...audioPatch,
         autoSourceFailover: container.querySelector('#set-auto-failover').checked,
         autoTrackFavorites: container.querySelector('#set-auto-track-fav').checked,
         playerPlaybackRate: Number(container.querySelector('#set-default-speed').value || 1.0),

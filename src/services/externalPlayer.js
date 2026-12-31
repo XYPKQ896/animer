@@ -6,6 +6,83 @@ import { fileURLToPath } from 'node:url';
 
 const SHADERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets/shaders');
 
+const AUDIO_PRESET_DEFAULTS = {
+  off: { eq: [0, 0, 0, 0, 0], spatial: 0, loudnessNorm: false, nightMode: false },
+  anime: { eq: [1.5, -1.5, 0.5, 2.2, 2.0], spatial: 0.25, loudnessNorm: false, nightMode: false },
+  vocal: { eq: [-1.8, -2.2, 1.4, 3.6, 1.4], spatial: 0, loudnessNorm: true, nightMode: false },
+  cinema: { eq: [3.2, -1.0, 0.2, 1.6, 2.4], spatial: 0.65, loudnessNorm: false, nightMode: false },
+  night: { eq: [-2.5, -1.0, 0.8, 2.6, 0.8], spatial: 0.1, loudnessNorm: true, nightMode: true },
+};
+
+function clampNum(val, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
+function buildAudioFilterSpec(settings = {}, audioConfigOverride = null) {
+  if (audioConfigOverride === false) {
+    return { af: null, volumePct: null };
+  }
+  const syncEnabled = audioConfigOverride !== null ? true : settings.audioExternalSync !== false;
+  if (!syncEnabled) {
+    return { af: null, volumePct: null };
+  }
+
+  const raw = audioConfigOverride && typeof audioConfigOverride === 'object' ? audioConfigOverride : null;
+  const rawMode = raw?.mode ?? settings.audioMode ?? 'off';
+  const mode = AUDIO_PRESET_DEFAULTS[rawMode] ? rawMode : 'off';
+  const preset = AUDIO_PRESET_DEFAULTS[mode];
+
+  const boost = clampNum(raw?.boost ?? settings.audioBoost ?? 1.0, 1.0, 2.0);
+  const loudnessNorm =
+    raw?.loudnessNorm !== undefined
+      ? Boolean(raw.loudnessNorm)
+      : settings.audioLoudnessNorm !== undefined
+        ? Boolean(settings.audioLoudnessNorm)
+        : Boolean(preset.loudnessNorm);
+  const spatial = clampNum(raw?.spatial ?? settings.audioSpatial ?? preset.spatial, 0, 1);
+
+  let eq = preset.eq;
+  const candidateEq = raw?.eqGains ?? (settings.audioEqCustomized ? settings.audioEqGains : null);
+  if (Array.isArray(candidateEq) && candidateEq.length === 5) {
+    eq = candidateEq.map((g) => clampNum(g, -6, 6));
+  }
+
+  const hasEq = eq.some((g) => Math.abs(g) >= 0.2);
+  const hasSpatial = spatial >= 0.1;
+  const isNight = mode === 'night';
+  const hasNorm = isNight || loudnessNorm;
+  const hasBoost = boost > 1.01;
+
+  if (mode === 'off' && !hasEq && !hasSpatial && !hasNorm && !hasBoost) {
+    return { af: null, volumePct: null };
+  }
+
+  const filters = ['highpass=f=28'];
+  if (Math.abs(eq[0]) >= 0.2) filters.push(`bass=g=${eq[0].toFixed(1)}:f=60:w=0.7`);
+  if (Math.abs(eq[1]) >= 0.2) filters.push(`equalizer=f=250:t=q:w=1.1:g=${eq[1].toFixed(1)}`);
+  if (Math.abs(eq[2]) >= 0.2) filters.push(`equalizer=f=1200:t=q:w=1.0:g=${eq[2].toFixed(1)}`);
+  if (Math.abs(eq[3]) >= 0.2) filters.push(`equalizer=f=3200:t=q:w=1.2:g=${eq[3].toFixed(1)}`);
+  if (Math.abs(eq[4]) >= 0.2) filters.push(`treble=g=${eq[4].toFixed(1)}:f=10000:w=0.7`);
+
+  if (hasSpatial) {
+    const stereoMult = (1.0 + spatial * 0.45).toFixed(2);
+    filters.push(`extrastereo=m=${stereoMult}`);
+  }
+  if (isNight) {
+    filters.push('dynaudnorm=f=100:g=11:p=0.90:m=8');
+  } else if (loudnessNorm) {
+    filters.push('dynaudnorm=f=150:g=15:p=0.92:m=4');
+  }
+  filters.push('alimiter=limit=0.95:attack=2:release=50');
+
+  return {
+    af: `lavfi=[${filters.join(',')}]`,
+    volumePct: hasBoost ? Math.round(boost * 100) : null,
+  };
+}
+
 function whichBinary(name) {
   try {
     const out = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -103,6 +180,7 @@ export function createExternalPlayerService(store) {
     startSec = 0,
     mode = null,
     superResMode = null,
+    audioConfig = null,
   }) {
     const detected = detectPlayers();
     const settings = store.getSettings();
@@ -120,6 +198,7 @@ export function createExternalPlayerService(store) {
           : 'off';
     const shaderPath = resolveShaderForMode(activeSrMode);
     const isAnime4k = activeSrMode === 'anime4k-fast' || activeSrMode === 'anime4k-hq';
+    const audioSpec = buildAudioFilterSpec(settings, audioConfig);
 
     const cleanTitle = String(title || 'Animer').replace(/[\r\n]+/g, ' ').trim();
     const safeStart = Math.max(0, Math.floor(Number(startSec || 0)));
@@ -151,12 +230,26 @@ export function createExternalPlayerService(store) {
           args.push(`--mpv-glsl-shaders=${shaderPath}`);
           if (isAnime4k) args.push('--mpv-scale=ewa_lanczossharp');
         }
+        if (audioSpec.af) {
+          args.push(`--mpv-af=${audioSpec.af}`);
+        }
+        if (audioSpec.volumePct) {
+          args.push('--mpv-volume-max=200', `--mpv-volume=${audioSpec.volumePct}`);
+        }
         if (safeStart > 1) args.push(`--mpv-start=${safeStart}`);
         if (useMode === 'direct' && headerPairs.length > 0) {
           args.push(`--mpv-http-header-fields=${headerPairs.join(',')}`);
         }
         args.push(playUrl);
-        return { ok: true, command: info.cliPath, args, playUrl, method: 'cli', superResShader: shaderPath };
+        return {
+          ok: true,
+          command: info.cliPath,
+          args,
+          playUrl,
+          method: 'cli',
+          superResShader: shaderPath,
+          audioFilter: audioSpec.af,
+        };
       }
 
       // macOS IINA URL scheme fallback
@@ -195,12 +288,26 @@ export function createExternalPlayerService(store) {
         args.push(`--glsl-shaders=${shaderPath}`);
         if (isAnime4k) args.push('--scale=ewa_lanczossharp');
       }
+      if (audioSpec.af) {
+        args.push(`--af=${audioSpec.af}`);
+      }
+      if (audioSpec.volumePct) {
+        args.push('--volume-max=200', `--volume=${audioSpec.volumePct}`);
+      }
       if (safeStart > 1) args.push(`--start=${safeStart}`);
       if (useMode === 'direct' && headerPairs.length > 0) {
         args.push(`--http-header-fields=${headerPairs.join(',')}`);
       }
       args.push(playUrl);
-      return { ok: true, command: info.cliPath, args, playUrl, method: 'cli', superResShader: shaderPath };
+      return {
+        ok: true,
+        command: info.cliPath,
+        args,
+        playUrl,
+        method: 'cli',
+        superResShader: shaderPath,
+        audioFilter: audioSpec.af,
+      };
     }
 
     throw new Error(`不支持的外置播放器: ${player}`);

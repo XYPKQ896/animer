@@ -469,7 +469,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
  */
 export async function attachMediaStream(
   video,
-  { url, type = 'auto', useCdnHlsFallback = true, startPosition = 0, onStatusChange = null }
+  { url, type = 'auto', useCdnHlsFallback = true, startPosition = 0, preferMseForAudio = false, onStatusChange = null }
 ) {
   const isHls = type === 'hls' || /\.m3u8(?:$|\?)/i.test(url);
   const abortController = new AbortController();
@@ -510,8 +510,10 @@ export async function attachMediaStream(
     return { engine: 'direct', handledStartPosition: false, destroy: cleanup };
   }
 
-  // Tier 1: Native Apple HLS (macOS Safari / Animer WKWebView)
-  if (video.canPlayType('application/vnd.apple.mpegurl')) {
+  const canPlayNativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+
+  // Tier 1: Native Apple HLS (macOS Safari / Animer WKWebView) when Web Audio DSP doesn't need MSE
+  if (!preferMseForAudio && canPlayNativeHls) {
     engine = 'native-hls';
     video.src = url;
     video.load();
@@ -520,10 +522,14 @@ export async function attachMediaStream(
   }
 
   // Tier 2: hls.js for universal MPEG-TS + fMP4 with tuned VOD buffer & fast stall recovery
+  // Also used on macOS WebKit when preferMseForAudio=true so Web Audio DSP receives PCM samples.
   const HlsCtor = await tryLoadHlsJs(useCdnHlsFallback);
   if (HlsCtor && !abortController.signal.aborted) {
     engine = 'hls.js';
     const hasStartPos = Number(startPosition) > 0.5;
+    let hasBufferedFrag = false;
+    let fellBackToNative = false;
+
     hlsInstance = new HlsCtor({
       enableWorker: true,
       lowLatencyMode: false,
@@ -554,6 +560,9 @@ export async function attachMediaStream(
     hlsInstance.on(HlsCtor.Events.FRAG_LOADED, () => {
       netRetries = 0;
     });
+    hlsInstance.on(HlsCtor.Events.FRAG_BUFFERED, () => {
+      hasBufferedFrag = true;
+    });
     hlsInstance.on(HlsCtor.Events.ERROR, (_, data) => {
       if (!data.fatal || abortController.signal.aborted || !hlsInstance) return;
       if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
@@ -576,9 +585,37 @@ export async function attachMediaStream(
         hlsInstance.recoverMediaError();
         return;
       }
+
+      // If hls.js was only chosen for WebKit Audio DSP and failed before starting playback,
+      // fall back cleanly to native Apple HLS instead of breaking playback.
+      if (preferMseForAudio && canPlayNativeHls && !hasBufferedFrag && !fellBackToNative) {
+        fellBackToNative = true;
+        try {
+          hlsInstance.destroy();
+        } catch {
+          // ignore
+        }
+        hlsInstance = null;
+        engine = 'native-hls';
+        onStatusChange?.('engine-fallback', { engine: 'native-hls', reason: data.details || 'MSE 回退原生 HLS' });
+        video.src = url;
+        video.load();
+        extraCleanup = createNativeWatchdog(video, { url, onStatusChange });
+        return;
+      }
+
       video.dispatchEvent(new CustomEvent('animer-hls-error', { detail: data.details || 'HLS 致命错误' }));
     });
     return { engine, handledStartPosition: hasStartPos, destroy: cleanup };
+  }
+
+  // If hls.js couldn't be loaded (e.g. offline without local vendor) on Safari/WKWebView, fall back to native HLS
+  if (canPlayNativeHls) {
+    engine = 'native-hls';
+    video.src = url;
+    video.load();
+    extraCleanup = createNativeWatchdog(video, { url, onStatusChange });
+    return { engine, handledStartPosition: false, destroy: cleanup };
   }
 
   // Tier 3: Zero-dependency built-in fMP4 HLS MSE engine

@@ -1200,4 +1200,109 @@ test('Animer end-to-end backend verification', async (t) => {
     assert.equal(reloaded.settings.playerPlaybackRate, 1.25);
     assert.equal(reloaded.settings.autoSkipEdSeconds, 85);
   });
+
+  await t.test('20. Audio DSP settings persist cleanly and sync FFmpeg/mpv audio filters to IINA & mpv', async () => {
+    const init = await (await fetch(`${origin}/api/settings`)).json();
+    assert.equal(init.settings.audioMode, 'anime');
+    assert.equal(init.settings.audioBoost, 1.0);
+    assert.equal(init.settings.audioLoudnessNorm, false);
+    assert.equal(init.settings.audioClarity, 0.3);
+    assert.equal(init.settings.audioSpatial, 0.25);
+    assert.deepEqual(init.settings.audioEqGains, [1.5, -1.5, 0.5, 2.2, 2.0]);
+    assert.equal(init.settings.audioExternalSync, true);
+
+    const patched = await (
+      await fetch(`${origin}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioMode: 'cinema',
+          audioBoost: 1.35,
+          audioLoudnessNorm: true,
+          audioClarity: 0.45,
+          audioSpatial: 0.65,
+          audioEqGains: [3.2, -1.0, 0.2, 1.6, 2.4],
+          audioEqCustomized: true,
+        }),
+      })
+    ).json();
+    assert.equal(patched.settings.audioMode, 'cinema');
+    assert.equal(patched.settings.audioBoost, 1.35);
+    assert.equal(patched.settings.audioLoudnessNorm, true);
+    assert.deepEqual(patched.settings.audioEqGains, [3.2, -1.0, 0.2, 1.6, 2.4]);
+
+    const fakeBin = path.join(tmpDir, 'fake-audio-player');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    app.store.updateSettings({ mpvPath: fakeBin, iinaPath: fakeBin });
+
+    // 1. Active anime + boost 1.35 + loudnessNorm for mpv & IINA
+    const activeCfg = {
+      mode: 'anime',
+      boost: 1.35,
+      loudnessNorm: true,
+      spatial: 0.25,
+      eqGains: [1.5, -1.5, 0.5, 2.2, 2.0],
+    };
+    const mpvSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: '芙莉莲 Audio Test',
+      audioConfig: activeCfg,
+    });
+    assert.equal(mpvSpec.ok, true);
+    const mpvAfArg = mpvSpec.args.find((a) => a.startsWith('--af=lavfi=['));
+    assert.ok(mpvAfArg, 'mpv should receive --af=lavfi=[...]');
+    assert.ok(mpvAfArg.includes('highpass=f=28'));
+    assert.ok(mpvAfArg.includes('bass=g=1.5:f=60:w=0.7'));
+    assert.ok(mpvAfArg.includes('equalizer=f=250:t=q:w=1.1:g=-1.5'));
+    assert.ok(mpvAfArg.includes('equalizer=f=3200:t=q:w=1.2:g=2.2'));
+    assert.ok(mpvAfArg.includes('treble=g=2.0:f=10000:w=0.7'));
+    assert.ok(mpvAfArg.includes('extrastereo=m=1.11'));
+    assert.ok(mpvAfArg.includes('dynaudnorm=f=150:g=15:p=0.92:m=4'));
+    assert.ok(mpvAfArg.includes('alimiter=limit=0.95:attack=2:release=50'));
+    assert.ok(mpvSpec.args.includes('--volume-max=200'));
+    assert.ok(mpvSpec.args.includes('--volume=135'));
+
+    const iinaSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'iina',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: '芙莉莲 Audio Test',
+      audioConfig: activeCfg,
+    });
+    assert.equal(iinaSpec.ok, true);
+    const iinaAfArg = iinaSpec.args.find((a) => a.startsWith('--mpv-af=lavfi=['));
+    assert.ok(iinaAfArg, 'IINA should receive --mpv-af=lavfi=[...]');
+    assert.ok(iinaSpec.args.includes('--mpv-volume-max=200'));
+    assert.ok(iinaSpec.args.includes('--mpv-volume=135'));
+
+    // 2. Night mode emits aggressive night dynaudnorm
+    const nightSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'Night Mode Test',
+      audioConfig: { mode: 'night', boost: 1.0, loudnessNorm: true, spatial: 0.1, eqGains: [-2.5, -1.0, 0.8, 2.6, 0.8] },
+    });
+    assert.ok(nightSpec.audioFilter.includes('dynaudnorm=f=100:g=11:p=0.90:m=8'));
+    assert.ok(!nightSpec.args.includes('--volume-max=200'));
+
+    // 3. Neutral 'off' mode omits --af cleanly
+    const offSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'mpv',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'Bypass Test',
+      audioConfig: { mode: 'off', boost: 1.0, loudnessNorm: false, spatial: 0, eqGains: [0, 0, 0, 0, 0] },
+    });
+    assert.equal(offSpec.audioFilter, null);
+    assert.ok(!offSpec.args.some((a) => a.startsWith('--af=')));
+
+    // 4. audioExternalSync = false omits --mpv-af even when settings have active preset
+    app.store.updateSettings({ audioExternalSync: false });
+    const noSyncSpec = app.externalPlayerService.buildLaunchSpec({
+      player: 'iina',
+      proxyUrl: `${origin}/api/proxy/stream/tok/playlist.m3u8`,
+      title: 'No Sync Test',
+    });
+    assert.equal(noSyncSpec.audioFilter, null);
+    assert.ok(!noSyncSpec.args.some((a) => a.startsWith('--mpv-af=')));
+  });
 });

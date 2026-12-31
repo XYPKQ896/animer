@@ -484,6 +484,7 @@ export async function createAppServer(overrides = {}) {
         startSec: Number(body.startSec || 0),
         mode: body.mode || null,
         superResMode: body.superResMode !== undefined ? body.superResMode : null,
+        audioConfig: body.audioConfig !== undefined ? body.audioConfig : null,
       });
       sendJson(res, data.ok ? 200 : 200, data);
       return true;

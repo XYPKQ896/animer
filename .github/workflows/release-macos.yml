@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.8.8)"
+        description: "Release version (e.g. 1.8.9)"
         required: false
-        default: "1.8.8"
+        default: "1.8.9"
   push:
     tags:
       - "v*"
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.8.8' }}"
+            VER="${{ github.event.inputs.version || '1.8.9' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -61,6 +61,7 @@ jobs:
           otool -L "$ARM64_NODE_BIN"
           export NODE_VERSION_LABEL="$NODE_VER"
           chmod +x scripts/*.sh "一键安装 Animer.command" Animer.command
+          bash scripts/fetch-hls-vendor.sh || true
           bash scripts/package-dmg.sh --node-bin "$ARM64_NODE_BIN"
           bash scripts/package-pkg.sh --node-bin "$ARM64_NODE_BIN"
           # Build .app.zip optimized for in-app self-update (fast ditto extraction)

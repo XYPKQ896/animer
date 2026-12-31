@@ -6,6 +6,7 @@ import { showToast } from '../components/toast.js';
 import { DanmakuEngine } from '../player/danmakuEngine.js';
 import { attachMediaStream } from '../player/hlsEngine.js';
 import { SUPER_RES_MODES, SUPER_RES_MODE_MAP, SuperResEngine } from '../player/superResEngine.js';
+import { AUDIO_EQ_BANDS, AUDIO_PRESETS, AUDIO_PRESET_MAP, AudioEnhanceEngine } from '../player/audioEngine.js';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -177,6 +178,7 @@ export async function renderPlayerView(container, app, params = {}) {
   let streamController = null;
   let danmakuEngine = null;
   let superResEngine = null;
+  let audioEngine = null;
   let danmakuLoading = false;
   let danmakuData = { comments: [], matched: false, mode: 'empty', animeTitle: '', episodeTitle: '', offsetSec: 0, diagnostics: [] };
   let activeSideTab = 'episodes';
@@ -264,6 +266,26 @@ export async function renderPlayerView(container, app, params = {}) {
   let srCompareEnabled = false;
   let srCompareRatio = 0.5;
   let srMetricsState = null;
+
+  const initialAudioMode = AUDIO_PRESET_MAP[settings.audioMode] ? settings.audioMode : 'anime';
+  const initialAudioPreset = AUDIO_PRESET_MAP[initialAudioMode];
+  const audioConfig = {
+    mode: initialAudioMode,
+    boost: Math.max(1.0, Math.min(2.0, Number(settings.audioBoost ?? 1.0) || 1.0)),
+    loudnessNorm:
+      settings.audioLoudnessNorm !== undefined ? Boolean(settings.audioLoudnessNorm) : Boolean(initialAudioPreset.loudnessNorm),
+    clarity: Math.max(0, Math.min(1, Number(settings.audioClarity ?? initialAudioPreset.clarity))),
+    spatial: Math.max(0, Math.min(1, Number(settings.audioSpatial ?? initialAudioPreset.spatial))),
+    eqGains:
+      Array.isArray(settings.audioEqGains) && settings.audioEqGains.length === 5
+        ? settings.audioEqGains.map((v) => Number(Math.max(-6, Math.min(6, Number(v) || 0)).toFixed(1)))
+        : [...initialAudioPreset.eq],
+    eqCustomized: Boolean(settings.audioEqCustomized),
+  };
+  let audioStatusState = null;
+  let activeAudioTab = 'presets';
+  let audioSpectrumRaf = null;
+  let audioSpectrumLastTs = 0;
 
   container.innerHTML = `
     <div class="player-layout" id="player-layout">
@@ -436,6 +458,80 @@ export async function renderPlayerView(container, app, params = {}) {
                 </div>
 
                 <div class="popover-anchor">
+                  <button class="ctrl-btn ${audioConfig.mode !== 'off' ? 'active' : ''}" id="ctrl-audio-btn" title="实时音质增强 / 均衡器 (A)" aria-label="音质增强">
+                    ${icon('audio')}
+                  </button>
+                  <div class="player-popover audio-popover hidden" id="audio-popover">
+                    <div class="sr-popover-header">
+                      <span class="sr-popover-title">实时音质增强</span>
+                      <div style="display:flex;align-items:center;gap:5px">
+                        <span class="sr-metrics-bar ${audioConfig.mode !== 'off' ? 'active' : ''}" id="audio-status-badge">${audioConfig.mode === 'off' ? '原声直出' : escapeHtml(AUDIO_PRESET_MAP[audioConfig.mode]?.label || '增强')}</span>
+                        <button type="button" class="audio-ab-btn" id="audio-ab-btn" title="瞬间切换原声对比增强效果">A/B 原声</button>
+                      </div>
+                    </div>
+
+                    <div class="dmk-popover-tabs" id="audio-popover-tabs">
+                      <button type="button" class="dmk-popover-tab active" data-audio-pop-tab="presets">预设与增强</button>
+                      <button type="button" class="dmk-popover-tab" data-audio-pop-tab="eq">5段均衡器</button>
+                    </div>
+
+                    <div id="audio-pop-pane-presets">
+                      <div class="audio-preset-grid" id="audio-mode-list">
+                        ${AUDIO_PRESETS.map(
+                          (p) => `
+                          <button type="button" class="sr-mode-item audio-preset-btn ${p.id === audioConfig.mode ? 'active' : ''}" data-audio-mode="${p.id}" title="${escapeHtml(p.desc)}">
+                            <span class="sr-mode-name">${escapeHtml(p.label)}</span>
+                            <span class="sr-mode-desc">${escapeHtml(p.id === 'off' ? '无处理直出' : p.id === 'anime' ? '去闷糊·声优清晰' : p.id === 'vocal' ? '对白突出·低杂音' : p.id === 'cinema' ? '低频饱满·宽声场' : '防爆音·夜听护耳')}</span>
+                          </button>`
+                        ).join('')}
+                      </div>
+
+                      <div class="sr-divider-hr"></div>
+
+                      <label class="dmk-check-item" style="margin-bottom:6px">
+                        <input type="checkbox" id="audio-norm-toggle" ${audioConfig.loudnessNorm ? 'checked' : ''} />
+                        <span>智能响度平衡（防爆音 / 提对白）</span>
+                      </label>
+
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>音量增益（防片源过小）</span><span class="tabular" id="audio-val-boost">${Math.round(audioConfig.boost * 100)}%</span></div>
+                        <input type="range" id="audio-boost" class="range-slider" min="1" max="2" step="0.05" value="${audioConfig.boost}" />
+                      </div>
+                      <div class="dmk-setting-row">
+                        <div class="dmk-setting-label"><span>高频清晰度（低码率修复）</span><span class="tabular" id="audio-val-clarity">${Math.round(audioConfig.clarity * 100)}%</span></div>
+                        <input type="range" id="audio-clarity" class="range-slider" min="0" max="1" step="0.05" value="${audioConfig.clarity}" />
+                      </div>
+                      <div class="dmk-setting-row" style="margin-bottom:0">
+                        <div class="dmk-setting-label"><span>声场拓宽（Mid-Side 立体声）</span><span class="tabular" id="audio-val-spatial">${Math.round(audioConfig.spatial * 100)}%</span></div>
+                        <input type="range" id="audio-spatial" class="range-slider" min="0" max="1" step="0.05" value="${audioConfig.spatial}" />
+                      </div>
+                    </div>
+
+                    <div id="audio-pop-pane-eq" class="hidden">
+                      <div class="audio-spectrum-wrap">
+                        <canvas id="audio-spectrum-canvas" width="260" height="36"></canvas>
+                      </div>
+                      <div class="audio-eq-list">
+                        ${AUDIO_EQ_BANDS.map(
+                          (b, idx) => `
+                          <div class="audio-eq-row">
+                            <div class="dmk-setting-label">
+                              <span>${escapeHtml(b.label)} <span style="color:var(--text-tertiary)">· ${escapeHtml(b.role)}</span></span>
+                              <span class="tabular" id="audio-eq-val-${idx}">${audioConfig.eqGains[idx] >= 0 ? '+' : ''}${audioConfig.eqGains[idx].toFixed(1)} dB</span>
+                            </div>
+                            <input type="range" class="range-slider" data-audio-eq-idx="${idx}" min="-6" max="6" step="0.1" value="${audioConfig.eqGains[idx]}" />
+                          </div>`
+                        ).join('')}
+                      </div>
+                      <div class="audio-eq-footer">
+                        <span class="tag ${audioConfig.eqCustomized ? 'tag-gold' : ''}" id="audio-eq-custom-tag" style="font-size:10.5px">${audioConfig.eqCustomized ? '已微调曲线' : '预设曲线'}</span>
+                        <button type="button" class="btn btn-ghost btn-sm" id="audio-eq-reset-btn" style="height:24px;padding:0 8px;font-size:11.5px">恢复预设曲线</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="popover-anchor">
                   <button class="ctrl-btn tabular" id="ctrl-speed-btn" title="播放倍速 ([ / ])">${currentPlaybackRate.toFixed(currentPlaybackRate % 1 === 0 ? 1 : 2)}×</button>
                   <div class="player-popover speed-popover hidden" id="speed-popover">
                     ${SPEED_OPTIONS.map(
@@ -519,6 +615,11 @@ export async function renderPlayerView(container, app, params = {}) {
   const superResPopover = container.querySelector('#superres-popover');
   const srMetricsBadge = container.querySelector('#sr-metrics-badge');
   const srCompareToggle = container.querySelector('#sr-compare-toggle');
+  const ctrlAudioBtn = container.querySelector('#ctrl-audio-btn');
+  const audioPopover = container.querySelector('#audio-popover');
+  const audioStatusBadge = container.querySelector('#audio-status-badge');
+  const audioAbBtn = container.querySelector('#audio-ab-btn');
+  const audioSpectrumCanvas = container.querySelector('#audio-spectrum-canvas');
   const ctrlSpeedBtn = container.querySelector('#ctrl-speed-btn');
   const speedPopover = container.querySelector('#speed-popover');
   const ctrlDmkToggle = container.querySelector('#ctrl-danmaku-toggle');
@@ -529,6 +630,9 @@ export async function renderPlayerView(container, app, params = {}) {
     itemSelector: '.side-tab-btn',
   });
   const dmkPopoverTabsIndicator = initSlidingIndicator(container.querySelector('#dmk-popover-tabs'), {
+    itemSelector: '.dmk-popover-tab',
+  });
+  const audioTabsIndicator = initSlidingIndicator(container.querySelector('#audio-popover-tabs'), {
     itemSelector: '.dmk-popover-tab',
   });
   let lastRenderedSideTab = '';
@@ -607,6 +711,217 @@ export async function renderPlayerView(container, app, params = {}) {
   window.__ANIMER_SUPERRES_ENGINE__ = superResEngine;
   updateSuperResUI(superResEngine.getDebugState());
 
+  function fitAudioPopoverHeight() {
+    if (!audioPopover || !stage || !ctrlAudioBtn) return;
+    const stageRect = stage.getBoundingClientRect();
+    const anchorRect = ctrlAudioBtn.getBoundingClientRect();
+    if (!stageRect.height || !anchorRect.height) return;
+    const popoverBottomY = anchorRect.bottom - 44;
+    const available = Math.max(160, Math.floor(popoverBottomY - stageRect.top - 8));
+    audioPopover.style.maxHeight = `${Math.min(390, available)}px`;
+  }
+
+  function stopAudioSpectrumLoop() {
+    if (audioSpectrumRaf !== null) {
+      cancelAnimationFrame(audioSpectrumRaf);
+      audioSpectrumRaf = null;
+    }
+  }
+
+  function startAudioSpectrumLoop() {
+    if (audioSpectrumRaf !== null || !audioSpectrumCanvas || isDestroyed) return;
+    const ctx2d = audioSpectrumCanvas.getContext('2d');
+    if (!ctx2d) return;
+
+    const draw = (ts) => {
+      if (isDestroyed || audioPopover.classList.contains('hidden') || activeAudioTab !== 'eq') {
+        audioSpectrumRaf = null;
+        return;
+      }
+      audioSpectrumRaf = requestAnimationFrame(draw);
+      if (ts - audioSpectrumLastTs < 33) return; // ~30fps low-CPU spectrum meter
+      audioSpectrumLastTs = ts;
+
+      const w = audioSpectrumCanvas.width;
+      const h = audioSpectrumCanvas.height;
+      ctx2d.clearRect(0, 0, w, h);
+
+      const bars = audioEngine ? audioEngine.getSpectrumBars(20) : new Array(20).fill(0);
+      const gap = 3;
+      const padX = 6;
+      const barW = Math.max(4, (w - padX * 2 - gap * (bars.length - 1)) / bars.length);
+      const isBypass = Boolean(audioStatusState?.abBypass || !audioEngine?.isEnhancementRequested());
+
+      for (let i = 0; i < bars.length; i++) {
+        const val = bars[i];
+        const barH = Math.max(3, Math.round(val * (h - 10)));
+        const x = padX + i * (barW + gap);
+        const y = h - 4 - barH;
+        ctx2d.fillStyle = isBypass
+          ? 'rgba(255, 255, 255, 0.28)'
+          : `rgba(${Math.round(48 + i * 3)}, ${Math.round(209 - i * 3)}, 210, ${0.42 + val * 0.55})`;
+        ctx2d.beginPath();
+        if (typeof ctx2d.roundRect === 'function') {
+          ctx2d.roundRect(x, y, barW, barH, 2);
+        } else {
+          ctx2d.rect(x, y, barW, barH);
+        }
+        ctx2d.fill();
+      }
+    };
+    audioSpectrumRaf = requestAnimationFrame(draw);
+  }
+
+  function syncAudioControlsFromConfig() {
+    const normEl = container.querySelector('#audio-norm-toggle');
+    if (normEl) normEl.checked = Boolean(audioConfig.loudnessNorm);
+    const boostEl = container.querySelector('#audio-boost');
+    const boostVal = container.querySelector('#audio-val-boost');
+    if (boostEl) boostEl.value = String(audioConfig.boost);
+    if (boostVal) boostVal.textContent = `${Math.round(audioConfig.boost * 100)}%`;
+    const clarityEl = container.querySelector('#audio-clarity');
+    const clarityVal = container.querySelector('#audio-val-clarity');
+    if (clarityEl) clarityEl.value = String(audioConfig.clarity);
+    if (clarityVal) clarityVal.textContent = `${Math.round(audioConfig.clarity * 100)}%`;
+    const spatialEl = container.querySelector('#audio-spatial');
+    const spatialVal = container.querySelector('#audio-val-spatial');
+    if (spatialEl) spatialEl.value = String(audioConfig.spatial);
+    if (spatialVal) spatialVal.textContent = `${Math.round(audioConfig.spatial * 100)}%`;
+
+    for (let i = 0; i < AUDIO_EQ_BANDS.length; i++) {
+      const inp = audioPopover.querySelector(`[data-audio-eq-idx="${i}"]`);
+      const lbl = container.querySelector(`#audio-eq-val-${i}`);
+      const g = Number(audioConfig.eqGains[i] || 0);
+      if (inp) inp.value = String(g);
+      if (lbl) lbl.textContent = `${g >= 0 ? '+' : ''}${g.toFixed(1)} dB`;
+    }
+    const customTag = container.querySelector('#audio-eq-custom-tag');
+    if (customTag) {
+      customTag.classList.toggle('tag-gold', Boolean(audioConfig.eqCustomized));
+      customTag.textContent = audioConfig.eqCustomized ? '已微调曲线' : '预设曲线';
+    }
+  }
+
+  function updateAudioUI(state = audioStatusState) {
+    const presetInfo = AUDIO_PRESET_MAP[audioConfig.mode] || AUDIO_PRESETS[0];
+    const requested = Boolean(audioEngine?.isEnhancementRequested());
+    const abBypass = Boolean(state?.abBypass);
+    const activeVisual = requested && !abBypass;
+
+    ctrlAudioBtn?.classList.toggle('active', activeVisual);
+    audioPopover.querySelectorAll('[data-audio-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-audio-mode') === audioConfig.mode);
+    });
+
+    if (audioAbBtn) {
+      audioAbBtn.classList.toggle('active', abBypass);
+      audioAbBtn.textContent = abBypass ? '原声对比中' : 'A/B 原声';
+      audioAbBtn.disabled = !requested;
+    }
+
+    if (audioStatusBadge) {
+      audioStatusBadge.classList.toggle('active', activeVisual && !state?.blockedByNativeHls);
+      if (state?.unsupported) {
+        audioStatusBadge.textContent = 'Web Audio 不可用';
+      } else if (state?.blockedByNativeHls) {
+        audioStatusBadge.textContent = '原生 HLS 原声';
+      } else if (!requested) {
+        audioStatusBadge.textContent = '原声直出';
+      } else if (abBypass) {
+        audioStatusBadge.textContent = 'A/B 原声直出';
+      } else if (state?.pendingGesture) {
+        audioStatusBadge.textContent = '点击激活 DSP';
+      } else if (state?.active && state?.sampleRate) {
+        audioStatusBadge.textContent = `${presetInfo.shortLabel} · ${Math.round(state.sampleRate / 1000)}kHz`;
+      } else {
+        audioStatusBadge.textContent = `${presetInfo.label} · 就绪`;
+      }
+    }
+
+    const audioPill = container.querySelector('#player-audio-pill');
+    if (audioPill) {
+      if (requested) {
+        audioPill.classList.remove('hidden');
+        const parts = [presetInfo.label];
+        if (audioConfig.boost > 1.01) parts.push(`${Math.round(audioConfig.boost * 100)}%`);
+        if (audioConfig.loudnessNorm && audioConfig.mode !== 'night') parts.push('响度平衡');
+        if (abBypass) {
+          audioPill.textContent = '音质 · 原声对比中';
+        } else if (state?.blockedByNativeHls) {
+          audioPill.textContent = '音质 · 原生直出';
+        } else {
+          audioPill.textContent = `音质 · ${parts.join(' · ')}`;
+        }
+      } else {
+        audioPill.classList.add('hidden');
+      }
+    }
+  }
+
+  audioEngine = new AudioEnhanceEngine(video, audioConfig, {
+    onStatusChange: (state) => {
+      if (isDestroyed) return;
+      audioStatusState = state;
+      updateAudioUI(state);
+    },
+    onUnsupported: (msg) => {
+      if (!isDestroyed) showToast(msg, { duration: 4000 });
+    },
+  });
+  window.__ANIMER_AUDIO_ENGINE__ = audioEngine;
+  audioStatusState = audioEngine.getDebugState();
+  updateAudioUI(audioStatusState);
+
+  function maybeReloadForWebkitAudio() {
+    if (
+      !isDestroyed &&
+      currentEpisode &&
+      currentStream?.type === 'hls' &&
+      audioEngine?.isEnhancementRequested() &&
+      audioEngine?.isBlockedByNativeHls()
+    ) {
+      const keepTime = Number(video.currentTime || 0);
+      showToast('正在切换 MSE 通道以启用实时音质增强…', { duration: 2400 });
+      loadEpisodeStream(currentEpisode, { preserveTime: keepTime, isAutoFailover: false });
+    }
+  }
+
+  function persistAudioSettings() {
+    api
+      .updateSettings({
+        audioMode: audioConfig.mode,
+        audioBoost: audioConfig.boost,
+        audioLoudnessNorm: audioConfig.loudnessNorm,
+        audioClarity: audioConfig.clarity,
+        audioSpatial: audioConfig.spatial,
+        audioEqGains: [...audioConfig.eqGains],
+        audioEqCustomized: audioConfig.eqCustomized,
+      })
+      .catch(() => {});
+  }
+
+  function setAudioPreset(nextMode, { persist = true, showOsdMsg = true } = {}) {
+    const preset = AUDIO_PRESET_MAP[nextMode];
+    if (!preset) return;
+    audioConfig.mode = preset.id;
+    audioConfig.eqGains = [...preset.eq];
+    audioConfig.clarity = preset.clarity;
+    audioConfig.spatial = preset.spatial;
+    audioConfig.loudnessNorm = Boolean(preset.loudnessNorm);
+    audioConfig.eqCustomized = false;
+    if (preset.id === 'off') {
+      audioConfig.boost = 1.0;
+    }
+    audioStatusState = audioEngine?.setConfig({ ...audioConfig, abBypass: false }) || null;
+    syncAudioControlsFromConfig();
+    updateAudioUI(audioStatusState);
+    if (persist) persistAudioSettings();
+    if (showOsdMsg) {
+      showOsd(preset.id === 'off' ? '音质增强：原声直出' : `音质增强：${preset.label}`);
+    }
+    maybeReloadForWebkitAudio();
+  }
+
   function setSuperResMode(nextMode, { persist = true, showOsdMsg = true } = {}) {
     if (!SUPER_RES_MODE_MAP[nextMode]) return;
     srConfig.mode = nextMode;
@@ -669,7 +984,8 @@ export async function renderPlayerView(container, app, params = {}) {
           !isScrubbing &&
           speedPopover.classList.contains('hidden') &&
           dmkPopover.classList.contains('hidden') &&
-          superResPopover.classList.contains('hidden')
+          superResPopover.classList.contains('hidden') &&
+          audioPopover.classList.contains('hidden')
         ) {
           stage.classList.add('controls-hidden');
         }
@@ -1546,6 +1862,7 @@ export async function renderPlayerView(container, app, params = {}) {
         ${resolved.quality ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
         ${isAutoFailover ? `<span class="tag tag-gold">自动容灾切换</span>` : ''}
         <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill" title="点击调整 GPU 实时超分辨率设置">超分</button>
+        <button type="button" class="tag tag-teal audio-status-pill ${audioEngine?.isEnhancementRequested() ? '' : 'hidden'}" id="player-audio-pill" title="点击调整实时音质增强与均衡器">音质</button>
         <button type="button" class="tag dmk-status-pill" id="player-danmaku-pill" title="点击打开右侧弹幕面板与诊断">弹幕加载中…</button>
       `;
       metaEl.querySelector('#player-danmaku-pill')?.addEventListener('click', openDanmakuSideTab);
@@ -1553,22 +1870,40 @@ export async function renderPlayerView(container, app, params = {}) {
         e.stopPropagation();
         speedPopover.classList.add('hidden');
         dmkPopover.classList.add('hidden');
+        audioPopover.classList.add('hidden');
+        stopAudioSpectrumLoop();
         stage.classList.remove('controls-hidden');
         superResPopover.classList.remove('hidden');
       });
+      metaEl.querySelector('#player-audio-pill')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        speedPopover.classList.add('hidden');
+        dmkPopover.classList.add('hidden');
+        superResPopover.classList.add('hidden');
+        stage.classList.remove('controls-hidden');
+        fitAudioPopoverHeight();
+        audioPopover.classList.remove('hidden');
+        requestAnimationFrame(() => audioTabsIndicator.sync(false));
+        if (activeAudioTab === 'eq') startAudioSpectrumLoop();
+      });
       updateDanmakuStatusPill();
       updateSuperResUI();
+      updateAudioUI(audioEngine?.getDebugState());
 
       const attached = await attachMediaStream(video, {
         url: resolved.proxyPath,
         type: resolved.type,
         useCdnHlsFallback: settings.useCdnHlsFallback !== false,
         startPosition: resumeAt,
+        preferMseForAudio: Boolean(audioEngine?.isEnhancementRequested()),
         onStatusChange: (kind, info) => {
           if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
           if (kind === 'recovering') {
             showOsd(`网络波动，正在自动恢复播放 (${info.attempt}/${info.max})…`);
             scheduleBufferingOverlay(`网络波动，正在自动重连并恢复播放 (${info.attempt}/${info.max})…`);
+          } else if (kind === 'engine-fallback' && info?.engine) {
+            audioStatusState = audioEngine?.setStreamEngine(info.engine) || audioStatusState;
+            updateAudioUI(audioStatusState);
           }
         },
       });
@@ -1577,6 +1912,8 @@ export async function renderPlayerView(container, app, params = {}) {
         return;
       }
       streamController = attached;
+      audioStatusState = audioEngine?.setStreamEngine(attached.engine) || audioStatusState;
+      updateAudioUI(audioStatusState);
 
       // Startup watchdog: if metadata fails to arrive within 12s (dead CDN / hung socket), trigger failover
       startupTimeoutTimer = setTimeout(() => {
@@ -2597,15 +2934,133 @@ export async function renderPlayerView(container, app, params = {}) {
     persistVolumeState(true);
   });
 
-  // Popovers (Super-Resolution, Speed & Danmaku Settings)
+  // Popovers (Super-Resolution, Audio DSP, Speed & Danmaku Settings)
   ctrlSuperResBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     speedPopover.classList.add('hidden');
     dmkPopover.classList.add('hidden');
+    audioPopover.classList.add('hidden');
+    stopAudioSpectrumLoop();
     superResPopover.classList.toggle('hidden');
     if (!superResPopover.classList.contains('hidden')) {
       updateSuperResUI(superResEngine?.getDebugState());
     }
+  });
+
+  ctrlAudioBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    speedPopover.classList.add('hidden');
+    dmkPopover.classList.add('hidden');
+    superResPopover.classList.add('hidden');
+    const willOpen = audioPopover.classList.contains('hidden');
+    if (willOpen) fitAudioPopoverHeight();
+    audioPopover.classList.toggle('hidden', !willOpen);
+    if (willOpen) {
+      updateAudioUI(audioEngine?.getDebugState());
+      requestAnimationFrame(() => audioTabsIndicator.sync(false));
+      if (activeAudioTab === 'eq') startAudioSpectrumLoop();
+    } else {
+      stopAudioSpectrumLoop();
+    }
+  });
+
+  audioPopover.querySelectorAll('[data-audio-pop-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = tabBtn.getAttribute('data-audio-pop-tab');
+      activeAudioTab = target;
+      audioPopover.querySelectorAll('[data-audio-pop-tab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+      audioTabsIndicator.sync(true);
+      audioPopover.querySelector('#audio-pop-pane-presets')?.classList.toggle('hidden', target !== 'presets');
+      audioPopover.querySelector('#audio-pop-pane-eq')?.classList.toggle('hidden', target !== 'eq');
+      fitAudioPopoverHeight();
+      if (target === 'eq') startAudioSpectrumLoop();
+      else stopAudioSpectrumLoop();
+    });
+  });
+
+  audioPopover.querySelectorAll('[data-audio-mode]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setAudioPreset(btn.getAttribute('data-audio-mode'));
+    });
+  });
+
+  audioAbBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!audioEngine?.isEnhancementRequested()) return;
+    const nextBypass = !audioEngine.getDebugState().abBypass;
+    audioStatusState = audioEngine.setAbBypass(nextBypass);
+    updateAudioUI(audioStatusState);
+    showOsd(nextBypass ? 'A/B 对比：当前为原声直出' : `A/B 对比：已切回 ${AUDIO_PRESET_MAP[audioConfig.mode]?.label || '增强'}`);
+  });
+
+  container.querySelector('#audio-norm-toggle')?.addEventListener('change', (e) => {
+    audioConfig.loudnessNorm = e.target.checked;
+    audioStatusState = audioEngine?.setConfig({ loudnessNorm: audioConfig.loudnessNorm }) || audioStatusState;
+    updateAudioUI(audioStatusState);
+    persistAudioSettings();
+    maybeReloadForWebkitAudio();
+  });
+
+  const bindAudioRange = (id, key, labelId, fmt) => {
+    const input = container.querySelector(`#${id}`);
+    const label = container.querySelector(`#${labelId}`);
+    if (!input || !label) return;
+    input.addEventListener('input', () => {
+      const val = Number(input.value);
+      audioConfig[key] = val;
+      label.textContent = fmt(val);
+      audioStatusState = audioEngine?.setConfig({ [key]: val }) || audioStatusState;
+      updateAudioUI(audioStatusState);
+    });
+    input.addEventListener('change', () => {
+      persistAudioSettings();
+      maybeReloadForWebkitAudio();
+    });
+  };
+  bindAudioRange('audio-boost', 'boost', 'audio-val-boost', (v) => `${Math.round(v * 100)}%`);
+  bindAudioRange('audio-clarity', 'clarity', 'audio-val-clarity', (v) => `${Math.round(v * 100)}%`);
+  bindAudioRange('audio-spatial', 'spatial', 'audio-val-spatial', (v) => `${Math.round(v * 100)}%`);
+
+  audioPopover.querySelectorAll('[data-audio-eq-idx]').forEach((input) => {
+    const idx = Number(input.getAttribute('data-audio-eq-idx'));
+    const lbl = container.querySelector(`#audio-eq-val-${idx}`);
+    input.addEventListener('input', () => {
+      const val = Number(Number(input.value).toFixed(1));
+      audioConfig.eqGains[idx] = val;
+      audioConfig.eqCustomized = true;
+      if (lbl) lbl.textContent = `${val >= 0 ? '+' : ''}${val.toFixed(1)} dB`;
+      const customTag = container.querySelector('#audio-eq-custom-tag');
+      if (customTag) {
+        customTag.classList.add('tag-gold');
+        customTag.textContent = '已微调曲线';
+      }
+      audioStatusState = audioEngine?.setConfig({ eqGains: [...audioConfig.eqGains] }) || audioStatusState;
+      updateAudioUI(audioStatusState);
+    });
+    input.addEventListener('change', () => {
+      persistAudioSettings();
+      maybeReloadForWebkitAudio();
+    });
+  });
+
+  container.querySelector('#audio-eq-reset-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const preset = AUDIO_PRESET_MAP[audioConfig.mode] || AUDIO_PRESETS[0];
+    audioConfig.eqGains = [...preset.eq];
+    audioConfig.clarity = preset.clarity;
+    audioConfig.spatial = preset.spatial;
+    audioConfig.eqCustomized = false;
+    audioStatusState = audioEngine?.setConfig({
+      eqGains: [...audioConfig.eqGains],
+      clarity: audioConfig.clarity,
+      spatial: audioConfig.spatial,
+    }) || audioStatusState;
+    syncAudioControlsFromConfig();
+    updateAudioUI(audioStatusState);
+    persistAudioSettings();
+    showOsd(`已恢复「${preset.label}」预设曲线`);
   });
 
   superResPopover.querySelectorAll('[data-sr-mode]').forEach((btn) => {
@@ -2699,6 +3154,8 @@ export async function renderPlayerView(container, app, params = {}) {
     e.stopPropagation();
     dmkPopover.classList.add('hidden');
     superResPopover.classList.add('hidden');
+    audioPopover.classList.add('hidden');
+    stopAudioSpectrumLoop();
     speedPopover.classList.toggle('hidden');
   });
   speedPopover.querySelectorAll('.speed-option').forEach((btn) => {
@@ -2712,6 +3169,8 @@ export async function renderPlayerView(container, app, params = {}) {
     e.stopPropagation();
     speedPopover.classList.add('hidden');
     superResPopover.classList.add('hidden');
+    audioPopover.classList.add('hidden');
+    stopAudioSpectrumLoop();
     dmkPopover.classList.toggle('hidden');
     if (!dmkPopover.classList.contains('hidden')) {
       requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false));
@@ -2807,6 +3266,8 @@ export async function renderPlayerView(container, app, params = {}) {
       speedPopover.classList.add('hidden');
       dmkPopover.classList.add('hidden');
       superResPopover.classList.add('hidden');
+      audioPopover.classList.add('hidden');
+      stopAudioSpectrumLoop();
     }
   };
   document.addEventListener('click', onDocClick);
@@ -2839,6 +3300,7 @@ export async function renderPlayerView(container, app, params = {}) {
         title: `${animeTitle} - ${currentEpisode?.title || `EP ${currentEpisode?.number || 1}`}`,
         startSec: Math.floor(video.currentTime || 0),
         superResMode: settings.superResExternalSync !== false ? srConfig.mode : 'off',
+        audioConfig: settings.audioExternalSync !== false ? { ...audioConfig } : false,
       });
       if (res.ok) {
         showToast(res.message);
@@ -2991,6 +3453,14 @@ export async function renderPlayerView(container, app, params = {}) {
         setSuperResMode(nextMode);
         break;
       }
+      case 'a':
+      case 'A': {
+        e.preventDefault();
+        const order = AUDIO_PRESETS.map((p) => p.id);
+        const nextMode = order[(order.indexOf(audioConfig.mode) + 1) % order.length];
+        setAudioPreset(nextMode);
+        break;
+      }
       case 'n':
       case 'N':
         e.preventDefault();
@@ -3043,6 +3513,16 @@ export async function renderPlayerView(container, app, params = {}) {
     }, 60);
   };
 
+  const stageResizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          if (!isDestroyed && !audioPopover.classList.contains('hidden')) {
+            fitAudioPopoverHeight();
+          }
+        })
+      : null;
+  stageResizeObserver?.observe(stage);
+
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('fullscreenchange', onFullscreenChange);
   document.addEventListener('webkitfullscreenchange', onFullscreenChange);
@@ -3094,8 +3574,11 @@ export async function renderPlayerView(container, app, params = {}) {
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
     document.removeEventListener('click', onDocClick);
     window.removeEventListener('pagehide', persistProgressBeacon);
+    stopAudioSpectrumLoop();
+    stageResizeObserver?.disconnect();
     sideTabsIndicator.destroy();
     dmkPopoverTabsIndicator.destroy();
+    audioTabsIndicator.destroy();
     danmakuEngine?.destroy();
     if (window.__ANIMER_DANMAKU_ENGINE__ === danmakuEngine) {
       delete window.__ANIMER_DANMAKU_ENGINE__;
@@ -3103,6 +3586,10 @@ export async function renderPlayerView(container, app, params = {}) {
     superResEngine?.destroy();
     if (window.__ANIMER_SUPERRES_ENGINE__ === superResEngine) {
       delete window.__ANIMER_SUPERRES_ENGINE__;
+    }
+    audioEngine?.destroy();
+    if (window.__ANIMER_AUDIO_ENGINE__ === audioEngine) {
+      delete window.__ANIMER_AUDIO_ENGINE__;
     }
     streamController?.destroy();
   };
