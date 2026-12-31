@@ -12,11 +12,26 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var activityToken: NSObjectProtocol?
     private var isAlwaysOnTop: Bool = false
     private var pinMenuItem: NSMenuItem?
+    private var isShuttingDown: Bool = false
+    private var hasLoadedMainUI: Bool = false
+    private var activeNodeBin: String?
+    private var activeAppDir: String?
+    private var activeServerJs: String?
+    private var crashRestartCount: Int = 0
+    private var lastCrashTime: Date?
+    private var pendingRestartWork: DispatchWorkItem?
+    private var healthWatchdogTimer: DispatchSourceTimer?
     private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var portRetryCount: Int = 0
     private let backendStderrLock = NSLock()
     private var backendStderrText: String = ""
+    private let nativeLogLock = NSLock()
+    private let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
     private lazy var localSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
@@ -49,12 +64,88 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        isShuttingDown = true
+        pendingRestartWork?.cancel()
+        pendingRestartWork = nil
+        stopHealthWatchdog()
+        appendNativeLog(level: "INFO", message: "Animer.app terminating gracefully")
         if let token = activityToken {
             ProcessInfo.processInfo.endActivity(token)
             activityToken = nil
         }
         teardownSniffer()
         terminateServerProcess()
+    }
+
+    private func nativeLogFilePath() -> String {
+        let baseDir: String
+        if let envData = ProcessInfo.processInfo.environment["ANIMER_DATA_DIR"], !envData.isEmpty {
+            baseDir = envData
+        } else {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            baseDir = (home as NSString).appendingPathComponent("Library/Application Support/Animer")
+        }
+        return ((baseDir as NSString).appendingPathComponent("logs") as NSString).appendingPathComponent("animer.log")
+    }
+
+    private func appendNativeLog(level: String, message: String) {
+        nativeLogLock.lock()
+        defer { nativeLogLock.unlock() }
+        let logPath = nativeLogFilePath()
+        let logDir = (logPath as NSString).deletingLastPathComponent
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+            if let attrs = try? fm.attributesOfItem(atPath: logPath),
+               let fileSize = attrs[.size] as? NSNumber,
+               fileSize.intValue > 2 * 1024 * 1024 {
+                let archive2 = "\(logPath).2"
+                let archive1 = "\(logPath).1"
+                if fm.fileExists(atPath: archive2) { try? fm.removeItem(atPath: archive2) }
+                if fm.fileExists(atPath: archive1) { try? fm.moveItem(atPath: archive1, toPath: archive2) }
+                try? fm.moveItem(atPath: logPath, toPath: archive1)
+            }
+            let ts = isoFormatter.string(from: Date())
+            let cleanMsg = message.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
+            let line = "[\(ts)] [\(level)] [native] \(cleanMsg)\n"
+            if let data = line.data(using: .utf8) {
+                if fm.fileExists(atPath: logPath) {
+                    if let handle = FileHandle(forWritingAtPath: logPath) {
+                        defer { try? handle.close() }
+                        _ = try? handle.seekToEnd()
+                        try? handle.write(contentsOf: data)
+                    }
+                } else {
+                    fm.createFile(atPath: logPath, contents: data)
+                }
+            }
+        } catch {
+            // ignore native log I/O errors
+        }
+    }
+
+    private func stopHealthWatchdog() {
+        healthWatchdogTimer?.cancel()
+        healthWatchdogTimer = nil
+    }
+
+    private func startHealthWatchdog() {
+        stopHealthWatchdog()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now() + 20.0, repeating: 20.0)
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            if self.isShuttingDown || !self.hasLoadedMainUI || self.pendingRestartWork != nil {
+                return
+            }
+            if let proc = self.serverProcess, proc.isRunning {
+                return
+            }
+            self.appendNativeLog(level: "WARN", message: "Watchdog detected stopped backend process; initiating recovery")
+            self.handleUnexpectedBackendExit(exitCode: -1)
+        }
+        timer.resume()
+        healthWatchdogTimer = timer
     }
 
     private func terminateServerProcess() {
@@ -103,6 +194,10 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let reloadItem = NSMenuItem(title: "重新加载界面", action: #selector(reloadWebView), keyEquivalent: "r")
         reloadItem.target = self
         viewMenu.addItem(reloadItem)
+        let restartBackendItem = NSMenuItem(title: "重启本地服务", action: #selector(restartBackendManually), keyEquivalent: "r")
+        restartBackendItem.keyEquivalentModifierMask = [.command, .option]
+        restartBackendItem.target = self
+        viewMenu.addItem(restartBackendItem)
         viewMenu.addItem(withTitle: "进入全屏幕", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
@@ -211,13 +306,20 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "animerWindow",
            let dict = message.body as? [String: Any],
-           let action = dict["action"] as? String,
-           action == "setAlwaysOnTop" {
-            let nextVal = (dict["value"] as? Bool) ?? !isAlwaysOnTop
-            DispatchQueue.main.async { [weak self] in
-                self?.setAlwaysOnTop(nextVal)
+           let action = dict["action"] as? String {
+            if action == "setAlwaysOnTop" {
+                let nextVal = (dict["value"] as? Bool) ?? !isAlwaysOnTop
+                DispatchQueue.main.async { [weak self] in
+                    self?.setAlwaysOnTop(nextVal)
+                }
+                return
             }
-            return
+            if action == "restartBackend" {
+                DispatchQueue.main.async { [weak self] in
+                    self?.restartBackendManually()
+                }
+                return
+            }
         }
 
         if message.name == "animerSniff",
@@ -481,12 +583,20 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
         // Prefer the first Node binary that actually executes `-v` (skips broken bundled/dylib binaries)
         let nodeBin = candidates.first(where: { isNodeBinaryRunnable($0) }) ?? candidates[0]
+        activeNodeBin = nodeBin
+        activeAppDir = appDir
+        activeServerJs = serverJs
         port = preferredPort
         portRetryCount = 0
-        launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs)
+        crashRestartCount = 0
+        hasLoadedMainUI = false
+        appendNativeLog(level: "INFO", message: "Starting backend with node=\(nodeBin) port=\(port)")
+        launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, isRecovery: false)
     }
 
-    private func launchBackend(nodeBin: String, appDir: String, serverJs: String) {
+    private func launchBackend(nodeBin: String, appDir: String, serverJs: String, isRecovery: Bool = false) {
+        pendingRestartWork?.cancel()
+        pendingRestartWork = nil
         terminateServerProcess()
         clearBackendStderr()
 
@@ -513,33 +623,100 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             }
             if let text = String(data: data, encoding: .utf8), !text.isEmpty {
                 self?.appendBackendStderr(text)
+                self?.appendNativeLog(level: "WARN", message: "[node-stderr] \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
             }
         }
         proc.standardError = stderrPipe
         proc.standardOutput = FileHandle.nullDevice
+
+        proc.terminationHandler = { [weak self] exitedProc in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.isShuttingDown || !self.hasLoadedMainUI || self.serverProcess !== exitedProc {
+                    return
+                }
+                if exitedProc.terminationReason == .exit && exitedProc.terminationStatus == 0 {
+                    return
+                }
+                self.handleUnexpectedBackendExit(exitCode: exitedProc.terminationStatus)
+            }
+        }
 
         do {
             try proc.run()
             serverProcess = proc
         } catch {
             stderrPipe.fileHandleForReading.readabilityHandler = nil
-            showInlineError("启动本地后端服务失败：\(error.localizedDescription)\nNode 路径：\(nodeBin)")
+            appendNativeLog(level: "ERROR", message: "Failed to launch Node process: \(error.localizedDescription)")
+            showInlineError("启动本地后端服务失败：\(error.localizedDescription)\nNode 路径：\(nodeBin)", allowRestart: true)
             return
         }
 
-        pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: 50)
+        pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: 50, isRecovery: isRecovery)
     }
 
-    private func pollHealthAndOpen(nodeBin: String, appDir: String, serverJs: String, attemptsLeft: Int) {
+    private func handleUnexpectedBackendExit(exitCode: Int32) {
+        if isShuttingDown { return }
+        guard let nodeBin = activeNodeBin, let appDir = activeAppDir, let serverJs = activeServerJs else {
+            showInlineError("本地后端服务异常退出（退出码 \(exitCode)）。", allowRestart: true)
+            return
+        }
+
+        let now = Date()
+        if let last = lastCrashTime, now.timeIntervalSince(last) > 60.0 {
+            crashRestartCount = 0
+        }
+        lastCrashTime = now
+
+        let errSnippet = readBackendStderr().trimmingCharacters(in: .whitespacesAndNewlines)
+        appendNativeLog(level: "ERROR", message: "Backend exited unexpectedly (code=\(exitCode), count=\(crashRestartCount + 1)): \(String(errSnippet.prefix(400)))")
+
+        if crashRestartCount >= 5 {
+            stopHealthWatchdog()
+            let logPath = nativeLogFilePath()
+            let detail = errSnippet.isEmpty ? "" : "\n\(String(errSnippet.prefix(400)))"
+            showInlineError("本地服务 1 分钟内连续异常重启 5 次，已暂停自动拉起（退出码 \(exitCode)）。\n日志文件：\(logPath)\(detail)", allowRestart: true)
+            return
+        }
+
+        crashRestartCount += 1
+        let attempt = crashRestartCount
+        let delays: [TimeInterval] = [0.6, 1.2, 2.5, 4.0, 5.0]
+        let delay = delays[min(attempt - 1, delays.count - 1)]
+
+        let notifyJs = "if (typeof window.__ANIMER_ON_BACKEND_RECOVERY__ === 'function') window.__ANIMER_ON_BACKEND_RECOVERY__('restarting', \(attempt));"
+        webView?.evaluateJavaScript(notifyJs, completionHandler: nil)
+
+        pendingRestartWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isShuttingDown else { return }
+            self.appendNativeLog(level: "INFO", message: "Auto-recovering backend (attempt \(attempt)) on port \(self.port)")
+            self.launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, isRecovery: true)
+        }
+        pendingRestartWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func pollHealthAndOpen(nodeBin: String, appDir: String, serverJs: String, attemptsLeft: Int, isRecovery: Bool = false) {
         let currentPort = port
         let healthUrl = URL(string: "http://127.0.0.1:\(currentPort)/api/health")!
         let task = localSession.dataTask(with: healthUrl) { [weak self] _, response, _ in
             guard let self = self else { return }
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
-                    let appUrl = URL(string: "http://127.0.0.1:\(currentPort)/")!
-                    let req = URLRequest(url: appUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-                    self.webView.load(req)
+                    let wasLoaded = self.hasLoadedMainUI
+                    self.hasLoadedMainUI = true
+                    self.startHealthWatchdog()
+                    if isRecovery && wasLoaded,
+                       let curUrl = self.webView.url,
+                       curUrl.host == "127.0.0.1" || curUrl.host == "localhost" {
+                        self.appendNativeLog(level: "INFO", message: "Backend recovered on port \(currentPort); reloading WebView with fresh API token")
+                        self.webView.reloadFromOrigin()
+                    } else {
+                        let appUrl = URL(string: "http://127.0.0.1:\(currentPort)/")!
+                        let req = URLRequest(url: appUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                        self.webView.load(req)
+                    }
                 }
                 return
             }
@@ -550,41 +727,46 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
                     DispatchQueue.main.async {
                         self.portRetryCount += 1
                         self.port += 1
-                        self.launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs)
+                        self.launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, isRecovery: isRecovery)
                     }
                     return
                 }
                 let snippet = errText.isEmpty ? "（无详细错误输出）" : String(errText.prefix(500))
                 let exitCode = proc.terminationStatus
+                self.appendNativeLog(level: "ERROR", message: "Backend exited early on port \(currentPort) (code=\(exitCode)): \(snippet)")
                 DispatchQueue.main.async {
-                    self.showInlineError("本地服务启动后提前退出（端口 \(currentPort)，退出码 \(exitCode)）。\nNode 路径：\(nodeBin)\n\(snippet)")
+                    self.showInlineError("本地服务启动后提前退出（端口 \(currentPort)，退出码 \(exitCode)）。\nNode 路径：\(nodeBin)\n\(snippet)", allowRestart: true)
                 }
                 return
             }
             if attemptsLeft > 0 {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
-                    self.pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: attemptsLeft - 1)
+                    self.pollHealthAndOpen(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, attemptsLeft: attemptsLeft - 1, isRecovery: isRecovery)
                 }
             } else {
                 let errText = self.readBackendStderr().trimmingCharacters(in: .whitespacesAndNewlines)
                 let detail = errText.isEmpty ? "" : "\n\(String(errText.prefix(500)))"
+                self.appendNativeLog(level: "ERROR", message: "Backend health check timed out on port \(currentPort): \(detail)")
                 DispatchQueue.main.async {
-                    self.showInlineError("等待本地服务响应超时（端口 \(currentPort)）。请确认端口未被占用。\(detail)")
+                    self.showInlineError("等待本地服务响应超时（端口 \(currentPort)）。请确认端口未被占用。\(detail)", allowRestart: true)
                 }
             }
         }
         task.resume()
     }
 
-    private func showInlineError(_ message: String) {
+    private func showInlineError(_ message: String, allowRestart: Bool = false) {
         let escaped = message
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\n", with: "<br/>")
+        let restartBtnHtml = allowRestart
+            ? "<button onclick=\"window.webkit.messageHandlers.animerWindow.postMessage({action:'restartBackend'})\" style=\"margin-top:16px;padding:8px 18px;border-radius:8px;border:none;background:#0a84ff;color:#fff;font-size:13px;font-weight:600;cursor:pointer\">重新启动本地服务</button>"
+            : ""
         let html = """
         <!doctype html><html><body style="background:#0e0f12;color:#f2f4f8;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:24px;text-align:center;">
-        <div style="max-width:680px"><h2 style="margin-bottom:10px">Animer 启动遇到问题</h2><p style="color:#a1a8b5;line-height:1.6;word-break:break-word">\(escaped)</p></div>
+        <div style="max-width:680px"><h2 style="margin-bottom:10px">Animer 服务需要恢复</h2><p style="color:#a1a8b5;line-height:1.6;word-break:break-word">\(escaped)</p>\(restartBtnHtml)</div>
         </body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)
@@ -592,6 +774,17 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     @objc private func reloadWebView() {
         webView.reloadFromOrigin()
+    }
+
+    @objc private func restartBackendManually() {
+        appendNativeLog(level: "INFO", message: "Manual backend restart triggered")
+        crashRestartCount = 0
+        portRetryCount = 0
+        if let nodeBin = activeNodeBin, let appDir = activeAppDir, let serverJs = activeServerJs {
+            launchBackend(nodeBin: nodeBin, appDir: appDir, serverJs: serverJs, isRecovery: hasLoadedMainUI)
+        } else {
+            startBackendAndLoad()
+        }
     }
 
     @objc private func toggleAlwaysOnTopMenu() {

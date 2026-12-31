@@ -46,13 +46,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.8.10-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.8.11-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.8.10-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.8.10-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.8.11-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.8.11-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。

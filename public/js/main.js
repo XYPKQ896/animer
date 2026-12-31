@@ -207,6 +207,13 @@ async function bootstrap() {
     });
   }
 
+  // Native macOS backend crash auto-recovery notification hook
+  window.__ANIMER_ON_BACKEND_RECOVERY__ = (phase, attempt = 1) => {
+    if (phase === 'restarting') {
+      showToast(`本地服务意外中断，正在自动恢复（第 ${attempt} 次尝试）…`, { duration: 4000 });
+    }
+  };
+
   // Global macOS shortcuts: Cmd+K / Ctrl+K for quick search, Esc to close modal
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

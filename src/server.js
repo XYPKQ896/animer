@@ -12,6 +12,7 @@ import { createProxyService } from './services/proxy.js';
 import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
 import { createUpdaterService } from './services/updater.js';
+import { createLogger } from './utils/logger.js';
 import {
   isAllowedLocalHost,
   isAllowedLocalOrigin,
@@ -117,6 +118,7 @@ function serveStaticFile(req, res, filePath) {
 
 export async function createAppServer(overrides = {}) {
   const config = createConfig(overrides);
+  const logger = createLogger({ dataDir: config.dataDir });
   const store = createStore(config);
 
   let actualOrigin = `http://${config.host}:${config.port}`;
@@ -686,6 +688,40 @@ export async function createAppServer(overrides = {}) {
       return true;
     }
 
+    // ---- Diagnostics & Persistent Logs ----
+    if (pathname === '/api/diagnostics' && method === 'GET') {
+      const linesParam = Math.min(500, Math.max(20, Number(searchParams.get('lines') || 160)));
+      const tail = logger.readTail(linesParam);
+      const imageCache = await proxyService.getImageCacheStats();
+      sendJson(res, 200, {
+        version: config.version,
+        platform: process.platform,
+        arch: process.arch,
+        uptimeSec: Math.round(process.uptime()),
+        memoryRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+        storageEngine: store.engine,
+        logPath: tail.logPath,
+        logDir: tail.logDir,
+        logFileSize: tail.fileSize,
+        recentLogs: tail.lines,
+        imageCache,
+      });
+      return true;
+    }
+    if (pathname === '/api/diagnostics/open-logs' && method === 'POST') {
+      if (logger.logDir) {
+        fs.mkdirSync(logger.logDir, { recursive: true });
+      }
+      sendJson(res, 200, externalPlayerService.revealDirectory(logger.logDir));
+      return true;
+    }
+    if (pathname === '/api/diagnostics/clear-logs' && method === 'POST') {
+      logger.clearLogs();
+      logger.info('diagnostics', 'Log files cleared by user');
+      sendJson(res, 200, { cleared: true });
+      return true;
+    }
+
     // ---- In-App Self-Updater ----
     if (pathname === '/api/update/status' && method === 'GET') {
       sendJson(res, 200, updaterService.getStatus());
@@ -780,8 +816,11 @@ export async function createAppServer(overrides = {}) {
       res.writeHead(404, { 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' });
       res.end('Not found');
     } catch (err) {
+      const status = Number(err?.statusCode) || 500;
+      if (status >= 500) {
+        logger.error('http', `${req.method || 'GET'} ${pathname} failed (${status})`, err);
+      }
       if (!res.headersSent) {
-        const status = Number(err?.statusCode) || 500;
         sendError(res, status, err.message || 'Internal Server Error');
       }
     }
@@ -797,6 +836,7 @@ export async function createAppServer(overrides = {}) {
         resolve();
       });
     });
+    logger.info('server', `Animer v${config.version} listening on ${actualOrigin} (${store.engine}, ${process.platform}/${process.arch})`);
     return {
       origin: actualOrigin,
       port: server.address().port,
@@ -805,6 +845,7 @@ export async function createAppServer(overrides = {}) {
   }
 
   async function stop() {
+    logger.info('server', 'Server shutting down');
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 1500);
       server.close(() => {
@@ -823,6 +864,7 @@ export async function createAppServer(overrides = {}) {
     server,
     config,
     apiToken: config.apiToken,
+    logger,
     store,
     proxyService,
     bangumiService,
@@ -846,6 +888,16 @@ const isMain = (() => {
 
 if (isMain) {
   const app = await createAppServer();
+  process.on('uncaughtException', (err) => {
+    app.logger.error('process', `Uncaught exception: ${err?.stack || err?.message || err}`);
+    console.error('[Animer uncaughtException]', err);
+    setTimeout(() => process.exit(1), 120);
+  });
+  process.on('unhandledRejection', (reason) => {
+    app.logger.error('process', `Unhandled rejection: ${reason?.stack || reason?.message || reason}`);
+    console.error('[Animer unhandledRejection]', reason);
+  });
+
   const info = await app.start();
   console.log(`\n  Animer local server ready -> ${info.origin}`);
   console.log(`  Storage (${app.store.engine}): ${app.store.dbPath}`);

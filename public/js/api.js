@@ -450,6 +450,11 @@ export const api = {
   importData: (bundle) =>
     invalidateAfter(request('/api/data/import', { method: 'POST', body: JSON.stringify(bundle) }), ['']),
 
+  // Diagnostics & Persistent Logs
+  getDiagnostics: (lines = 160) => request(`/api/diagnostics?lines=${encodeURIComponent(lines)}`),
+  openLogsDir: () => request('/api/diagnostics/open-logs', { method: 'POST' }),
+  clearLogs: () => request('/api/diagnostics/clear-logs', { method: 'POST' }),
+
   // In-App Self-Updater
   getUpdateStatus: () => cachedRequest('updateStatus', '/api/update/status', 15 * 1000),
   checkUpdate: (opts = {}) =>

@@ -1,4 +1,5 @@
 import { api, escapeHtml, formatRelativeTime } from '../api.js';
+import { openModal } from '../components/modals.js';
 import { applyStagger } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
 import { AUDIO_PRESET_MAP } from '../player/audioEngine.js';
@@ -11,21 +12,36 @@ function formatBytes(bytes) {
 }
 
 export async function renderSettingsView(container) {
-  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus] = await Promise.all([
+  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus, initialDiag] = await Promise.all([
     api.getSettings(),
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.10',
+      currentVersion: '1.8.11',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
+    api.getDiagnostics(160).catch(() => null),
   ]);
 
   const iina = extInfo.players?.iina || {};
   const mpv = extInfo.players?.mpv || {};
   let updateState = initialUpdateStatus;
+  let diagState = initialDiag;
   let shieldRules = Array.isArray(settings.danmakuShieldRules) ? [...settings.danmakuShieldRules] : [];
+
+  const formatImgCacheHint = (diag) => {
+    const ic = diag?.imageCache;
+    if (!ic) return '封面封面缓存自动限制在 120 MB / 600 张内，超额自动按 LRU 清理';
+    const used = ic.diskBytes > 0 ? formatBytes(ic.diskBytes) : '0 KB';
+    const max = formatBytes(ic.maxDiskBytes || 120 * 1024 * 1024);
+    return `当前已缓存 ${ic.diskItems || 0} 张封面（${used} / ${max} 上限 · 保留 ${ic.ttlDays || 7} 天 · 超额自动 LRU 清理）`;
+  };
+  const formatLogHint = (diag) => {
+    if (!diag?.logPath) return '持久化运行日志自动轮转（单文件上限 2 MB）';
+    const sz = diag.logFileSize ? formatBytes(diag.logFileSize) : '0 KB';
+    return `${diag.logPath}（${sz} · 运行内存 ${diag.memoryRssMb || 0} MB · 自动脱敏与 2 MB 轮转）`;
+  };
 
   container.innerHTML = `
     <div class="page-container" style="max-width:860px">
@@ -44,7 +60,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.10')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.11')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -527,7 +543,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row">
             <div>
               <div class="settings-label">接口缓存与数据备份</div>
-              <div class="settings-hint">可随时导出追番列表、观看历史与源状态为 JSON 文件，或清空 API 缓存</div>
+              <div class="settings-hint">可随时导出追番列表、观看历史与源状态为 JSON 文件（自动脱敏敏感密钥），或清空 API 缓存</div>
             </div>
             <div class="settings-control">
               <button class="btn btn-sm" id="clear-cache-btn">清空 API 缓存</button>
@@ -536,6 +552,27 @@ export async function renderSettingsView(container) {
                 导入备份
                 <input type="file" id="import-data-input" accept=".json" style="display:none" />
               </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">封面磁盘缓存（自动限额清理）</div>
+              <div class="settings-hint tabular" id="diag-img-cache-desc">${escapeHtml(formatImgCacheHint(diagState))}</div>
+            </div>
+            <div class="settings-control">
+              <button class="btn btn-sm" id="clear-img-cache-btn">清空封面缓存</button>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">运行日志与故障诊断</div>
+              <div class="settings-hint selectable" id="diag-log-desc">${escapeHtml(formatLogHint(diagState))}</div>
+            </div>
+            <div class="settings-control" style="flex-wrap:wrap">
+              <button class="btn btn-sm" id="view-logs-btn">查看日志</button>
+              <button class="btn btn-sm" id="open-logs-dir-btn">打开日志目录</button>
             </div>
           </div>
         </div>
@@ -863,7 +900,97 @@ export async function renderSettingsView(container) {
 
   container.querySelector('#clear-cache-btn').addEventListener('click', async () => {
     await api.clearCache();
-    showToast('已清空 Bangumi 与弹幕接口缓存');
+    diagState = await api.getDiagnostics(160).catch(() => diagState);
+    const imgDesc = container.querySelector('#diag-img-cache-desc');
+    if (imgDesc) imgDesc.textContent = formatImgCacheHint(diagState);
+    showToast('已清空 Bangumi、弹幕与封面缓存');
+  });
+
+  container.querySelector('#clear-img-cache-btn')?.addEventListener('click', async () => {
+    await api.clearCache('image:');
+    diagState = await api.getDiagnostics(160).catch(() => diagState);
+    const imgDesc = container.querySelector('#diag-img-cache-desc');
+    if (imgDesc) imgDesc.textContent = formatImgCacheHint(diagState);
+    showToast('已清空本地封面磁盘缓存');
+  });
+
+  container.querySelector('#open-logs-dir-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await api.openLogsDir();
+      if (!res.ok) showToast(res.message || '无法打开日志目录');
+    } catch (err) {
+      showToast(`打开日志目录失败：${err.message}`);
+    }
+  });
+
+  container.querySelector('#view-logs-btn')?.addEventListener('click', async () => {
+    try {
+      const diag = await api.getDiagnostics(220);
+      diagState = diag;
+      const logDesc = container.querySelector('#diag-log-desc');
+      if (logDesc) logDesc.textContent = formatLogHint(diag);
+      const logText = (diag.recentLogs && diag.recentLogs.length > 0)
+        ? diag.recentLogs.join('\n')
+        : '（暂无运行日志记录）';
+
+      openModal(
+        `
+        <div class="modal-header">
+          <h3 class="modal-title">运行日志与诊断信息</h3>
+          <button class="icon-btn" data-close-modal aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)">
+            <span class="tag">v${escapeHtml(diag.version || '1.8.11')}</span>
+            <span class="tag">${escapeHtml(diag.platform || '')} / ${escapeHtml(diag.arch || '')}</span>
+            <span class="tag tabular">内存 ${diag.memoryRssMb || 0} MB</span>
+            <span class="tag tabular">运行时长 ${diag.uptimeSec || 0}s</span>
+          </div>
+          <pre id="diag-log-viewer-pre" class="selectable" style="margin:0;padding:12px;border-radius:10px;background:rgba(0,0,0,0.42);border:1px solid var(--border-hairline);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.5;color:#d6dce8;max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-all">${escapeHtml(logText)}</pre>
+        </div>
+        <div class="modal-footer" style="justify-content:space-between">
+          <button class="btn btn-sm" id="modal-clear-logs-btn">清空日志</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-sm" id="modal-copy-logs-btn">复制日志</button>
+            <button class="btn btn-sm" id="modal-download-logs-btn">导出 .log</button>
+            <button class="btn btn-primary btn-sm" data-close-modal>关闭</button>
+          </div>
+        </div>
+        `,
+        {
+          wide: true,
+          onMount(root) {
+            const pre = root.querySelector('#diag-log-viewer-pre');
+            if (pre) pre.scrollTop = pre.scrollHeight;
+            root.querySelector('#modal-copy-logs-btn')?.addEventListener('click', () => {
+              navigator.clipboard?.writeText(pre?.textContent || '').then(
+                () => showToast('已复制最近日志到剪贴板'),
+                () => showToast('复制失败，请手动选中复制')
+              );
+            });
+            root.querySelector('#modal-download-logs-btn')?.addEventListener('click', () => {
+              const blob = new Blob([pre?.textContent || ''], { type: 'text/plain;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `animer-diagnostics-${new Date().toISOString().slice(0, 10)}.log`;
+              a.click();
+              URL.revokeObjectURL(url);
+            });
+            root.querySelector('#modal-clear-logs-btn')?.addEventListener('click', async () => {
+              await api.clearLogs();
+              if (pre) pre.textContent = '（日志已清空）';
+              diagState = await api.getDiagnostics(160).catch(() => diagState);
+              const desc = container.querySelector('#diag-log-desc');
+              if (desc) desc.textContent = formatLogHint(diagState);
+              showToast('已清空运行日志');
+            });
+          },
+        }
+      );
+    } catch (err) {
+      showToast(`读取诊断日志失败：${err.message}`);
+    }
   });
 
   container.querySelector('#export-data-btn').addEventListener('click', async () => {

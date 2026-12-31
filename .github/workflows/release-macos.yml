@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.8.10)"
+        description: "Release version (e.g. 1.8.11)"
         required: false
-        default: "1.8.10"
+        default: "1.8.11"
   push:
     tags:
       - "v*"
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-macos-arm64:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.8.10' }}"
+            VER="${{ github.event.inputs.version || '1.8.11' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -113,13 +113,12 @@ jobs:
           CS_ERR="$(codesign --verify --verbose=2 "$BUNDLED_NODE" 2>&1)" || { echo "::error::codesign verify bin/node failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
           CS_ERR="$(codesign --verify --verbose=2 "$APP_BIN" 2>&1)" || { echo "::error::codesign verify Animer failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
           CS_ERR="$(codesign --verify --verbose=2 "$EXTRACTED_APP" 2>&1)" || { echo "::error::codesign verify Animer.app failed: ${CS_ERR//$'\n'/ | }"; echo "$CS_ERR" >&2; exit 1; }
-          if [[ "$(uname -m)" == "arm64" ]]; then
-            RUN_NODE="$BUNDLED_NODE"
-            "$RUN_NODE" -v
-          else
-            RUN_NODE="$(command -v node)"
-            echo "==> Cross-compile host ($(uname -m)): smoke-testing packaged server.js via host Node ($("$RUN_NODE" -v))"
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "::error::Expected native Apple Silicon (arm64) runner, got $(uname -m)"
+            exit 1
           fi
+          RUN_NODE="$BUNDLED_NODE"
+          echo "==> Native Apple Silicon runner: executing bundled arm64 Node ($("$RUN_NODE" -v))"
           ANIMER_PORT=14820 ANIMER_HOST=127.0.0.1 ANIMER_DATA_DIR="$SMOKE_DATA" \
             "$RUN_NODE" "$EXTRACTED_APP/Contents/Resources/app/src/server.js" > "$SERVER_LOG" 2>&1 &
           SERVER_PID=$!
@@ -143,6 +142,12 @@ jobs:
           ICON_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/img/app-icon.png)"
           echo "==> Icon endpoint HTTP status: $ICON_HTTP"
           test "$ICON_HTTP" = "200" || { echo "::error::Icon endpoint returned HTTP $ICON_HTTP"; exit 1; }
+          INDEX_HEADERS="$(curl -sD - http://127.0.0.1:14820/)"
+          echo "$INDEX_HEADERS" | grep -qi 'X-Frame-Options: DENY' || { echo "::error::Index missing X-Frame-Options: DENY"; exit 1; }
+          echo "$INDEX_HEADERS" | grep -q 'meta name="animer-token"' || { echo "::error::Index missing animer-token meta tag"; exit 1; }
+          UNAUTH_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/api/settings)"
+          echo "==> Unauthenticated /api/settings HTTP status: $UNAUTH_HTTP"
+          test "$UNAUTH_HTTP" = "401" || { echo "::error::Expected 401 for unauthenticated /api/settings, got $UNAUTH_HTTP"; exit 1; }
           kill -TERM "$SERVER_PID"
           EXITED=0
           for _ in $(seq 1 15); do

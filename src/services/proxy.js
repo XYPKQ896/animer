@@ -111,15 +111,20 @@ export function createProxyService(config = {}, opts = {}) {
     }
   }
 
-  // 2-tier cover image cache (L1 Memory LRU + L2 Persistent Disk) with in-flight deduplication
+  // 2-tier cover image cache (L1 Memory LRU + L2 Bounded Persistent Disk with LRU + TTL pruning)
   const imageCache = new Map(); // key -> { buf, contentType, etag, cachedAt }
   const imageInflight = new Map(); // key -> Promise<{ status, buf, contentType, etag }>
   let imageCacheBytes = 0;
   const MAX_IMAGE_ITEMS = 120;
   const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
   const MAX_SINGLE_IMAGE_BYTES = 4 * 1024 * 1024;
-  const IMAGE_DISK_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+  const IMAGE_DISK_TTL_MS = Number(config?.imageDiskTtlMs || 7 * 24 * 60 * 60 * 1000); // 7 days
+  const IMAGE_DISK_MAX_BYTES = Number(config?.imageDiskMaxBytes || 120 * 1024 * 1024); // 120 MB
+  const IMAGE_DISK_MAX_ITEMS = Number(config?.imageDiskMaxItems || 600); // 600 covers
   const imageCacheDir = config?.dataDir ? path.join(config.dataDir, 'image-cache') : '';
+  let diskWritesSincePrune = 0;
+  let diskPruneInflight = null;
+  let diskCacheSummary = { diskItems: 0, diskBytes: 0, prunedCount: 0, lastPrunedAt: 0 };
 
   function setMemImage(key, entry) {
     if (!entry?.buf || entry.buf.length > MAX_SINGLE_IMAGE_BYTES) return;
@@ -162,6 +167,9 @@ export function createProxyService(config = {}, opts = {}) {
         fs.promises.unlink(metaPath).catch(() => {});
         return null;
       }
+      // Touch mtime asynchronously so hot covers stay fresh under LRU disk eviction
+      const nowDate = new Date();
+      fs.promises.utimes(binPath, nowDate, nowDate).catch(() => {});
       const entry = {
         buf,
         contentType: meta.contentType || 'image/jpeg',
@@ -173,6 +181,139 @@ export function createProxyService(config = {}, opts = {}) {
     } catch {
       return null;
     }
+  }
+
+  async function pruneDiskImageCache() {
+    if (!imageCacheDir) {
+      diskCacheSummary = { diskItems: 0, diskBytes: 0, prunedCount: 0, lastPrunedAt: Date.now() };
+      return diskCacheSummary;
+    }
+    if (diskPruneInflight) return diskPruneInflight;
+
+    diskPruneInflight = (async () => {
+      let names;
+      try {
+        names = await fs.promises.readdir(imageCacheDir);
+      } catch {
+        diskCacheSummary = { diskItems: 0, diskBytes: 0, prunedCount: 0, lastPrunedAt: Date.now() };
+        return diskCacheSummary;
+      }
+
+      const pairs = new Map(); // stem -> { hasBin, hasJson }
+      for (const name of names) {
+        if (name.endsWith('.bin')) {
+          const stem = name.slice(0, -4);
+          const cur = pairs.get(stem) || { hasBin: false, hasJson: false };
+          cur.hasBin = true;
+          pairs.set(stem, cur);
+        } else if (name.endsWith('.json')) {
+          const stem = name.slice(0, -5);
+          const cur = pairs.get(stem) || { hasBin: false, hasJson: false };
+          cur.hasJson = true;
+          pairs.set(stem, cur);
+        }
+      }
+
+      const now = Date.now();
+      const validEntries = [];
+      let prunedCount = 0;
+
+      for (const [stem, flags] of pairs.entries()) {
+        const binPath = path.join(imageCacheDir, `${stem}.bin`);
+        const metaPath = path.join(imageCacheDir, `${stem}.json`);
+        if (!flags.hasBin || !flags.hasJson) {
+          if (flags.hasBin) await fs.promises.unlink(binPath).catch(() => {});
+          if (flags.hasJson) await fs.promises.unlink(metaPath).catch(() => {});
+          prunedCount += 1;
+          continue;
+        }
+        try {
+          const [binStat, metaStat] = await Promise.all([
+            fs.promises.stat(binPath),
+            fs.promises.stat(metaPath),
+          ]);
+          const ageMs = now - Math.max(binStat.mtimeMs, metaStat.mtimeMs);
+          if (ageMs > IMAGE_DISK_TTL_MS) {
+            await Promise.all([
+              fs.promises.unlink(binPath).catch(() => {}),
+              fs.promises.unlink(metaPath).catch(() => {}),
+            ]);
+            prunedCount += 1;
+            continue;
+          }
+          validEntries.push({
+            stem,
+            binPath,
+            metaPath,
+            size: (binStat.size || 0) + (metaStat.size || 0),
+            mtimeMs: binStat.mtimeMs,
+          });
+        } catch {
+          // entry removed concurrently
+        }
+      }
+
+      // Evict oldest LRU entries until within both item count and byte limits
+      validEntries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      let totalBytes = validEntries.reduce((sum, e) => sum + e.size, 0);
+      let idx = 0;
+      while (
+        idx < validEntries.length &&
+        (validEntries.length - idx > IMAGE_DISK_MAX_ITEMS || totalBytes > IMAGE_DISK_MAX_BYTES)
+      ) {
+        const victim = validEntries[idx++];
+        totalBytes -= victim.size;
+        prunedCount += 1;
+        await Promise.all([
+          fs.promises.unlink(victim.binPath).catch(() => {}),
+          fs.promises.unlink(victim.metaPath).catch(() => {}),
+        ]);
+      }
+
+      diskCacheSummary = {
+        diskItems: validEntries.length - idx,
+        diskBytes: Math.max(0, totalBytes),
+        prunedCount,
+        lastPrunedAt: Date.now(),
+      };
+      return diskCacheSummary;
+    })().finally(() => {
+      diskPruneInflight = null;
+    });
+
+    return diskPruneInflight;
+  }
+
+  async function getImageCacheStats() {
+    let diskItems = 0;
+    let diskBytes = 0;
+    if (imageCacheDir) {
+      try {
+        const names = await fs.promises.readdir(imageCacheDir);
+        for (const name of names) {
+          if (!name.endsWith('.bin') && !name.endsWith('.json')) continue;
+          try {
+            const st = await fs.promises.stat(path.join(imageCacheDir, name));
+            diskBytes += st.size || 0;
+            if (name.endsWith('.bin')) diskItems += 1;
+          } catch {
+            // ignore vanished file
+          }
+        }
+      } catch {
+        // cache dir does not exist yet
+      }
+    }
+    return {
+      dir: imageCacheDir,
+      memoryItems: imageCache.size,
+      memoryBytes: imageCacheBytes,
+      diskItems,
+      diskBytes,
+      maxDiskItems: IMAGE_DISK_MAX_ITEMS,
+      maxDiskBytes: IMAGE_DISK_MAX_BYTES,
+      ttlDays: Math.round(IMAGE_DISK_TTL_MS / (24 * 60 * 60 * 1000)),
+    };
   }
 
   function writeDiskImageAsync(key, entry) {
@@ -195,12 +336,31 @@ export function createProxyService(config = {}, opts = {}) {
           ),
         ])
       )
+      .then(() => {
+        diskWritesSincePrune += 1;
+        if (diskWritesSincePrune >= 25) {
+          diskWritesSincePrune = 0;
+          pruneDiskImageCache().catch(() => {});
+        }
+      })
       .catch(() => {});
   }
+
+  const startupPruneTimer = imageCacheDir
+    ? setTimeout(() => pruneDiskImageCache().catch(() => {}), 3000)
+    : null;
+  startupPruneTimer?.unref?.();
+
+  const periodicPruneTimer = imageCacheDir
+    ? setInterval(() => pruneDiskImageCache().catch(() => {}), 30 * 60 * 1000)
+    : null;
+  periodicPruneTimer?.unref?.();
 
   function clearImageCache() {
     imageCache.clear();
     imageCacheBytes = 0;
+    diskWritesSincePrune = 0;
+    diskCacheSummary = { diskItems: 0, diskBytes: 0, prunedCount: 0, lastPrunedAt: Date.now() };
     if (imageCacheDir && fs.existsSync(imageCacheDir)) {
       try {
         fs.rmSync(imageCacheDir, { recursive: true, force: true });
@@ -211,6 +371,8 @@ export function createProxyService(config = {}, opts = {}) {
   }
 
   function close() {
+    if (startupPruneTimer) clearTimeout(startupPruneTimer);
+    if (periodicPruneTimer) clearInterval(periodicPruneTimer);
     clearStreamCache();
     httpAgent.destroy();
     httpsAgent.destroy();
@@ -1312,6 +1474,8 @@ export function createProxyService(config = {}, opts = {}) {
     prewarmSession,
     clearStreamCache,
     clearImageCache,
+    pruneDiskImageCache,
+    getImageCacheStats,
     close,
   };
 }
