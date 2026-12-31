@@ -4,7 +4,13 @@ import { pathToFileURL } from 'node:url';
 import { fetchWithTimeout, sanitizeHeaderMap } from '../utils/http.js';
 import { queryJsonPathAll, queryJsonPathOne } from '../utils/jsonpath.js';
 import { guessStreamType, isDirectMediaUrl, sniffStreamFromPlayPage } from '../utils/streamSniffer.js';
-import { extractEpisodeNumber, titleSimilarity } from '../utils/text.js';
+import {
+  buildSearchKeywords,
+  extractEpisodeNumber,
+  extractSeasonNumber,
+  scoreCandidateMatch,
+  titleSimilarity,
+} from '../utils/text.js';
 import { decodeHtmlEntities, getTextContent, parseHtml, queryXPath, queryXPathHref, queryXPathText } from '../utils/xpath.js';
 
 function resolveTemplate(template, vars = {}) {
@@ -1042,6 +1048,241 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     };
   }
 
+  async function smartMatchAcrossSources({
+    animeId = '',
+    titleCn = '',
+    title = '',
+    aliases = [],
+    airDate = '',
+    keyword = '',
+    sourceIds = null,
+    autoFallback = true,
+  } = {}) {
+    const cleanAnimeId = String(animeId || '').trim();
+    const binding = cleanAnimeId && typeof store.getAnimeSourceBinding === 'function'
+      ? store.getAnimeSourceBinding(cleanAnimeId)
+      : null;
+
+    const keywords = buildSearchKeywords({
+      titleCn,
+      title,
+      aliases: Array.isArray(aliases) ? aliases : [],
+      customKeyword: keyword,
+    });
+
+    const allEnabled = listSources().filter((s) => s.enabled);
+    const targets = Array.isArray(sourceIds) && sourceIds.length > 0
+      ? allEnabled.filter((s) => sourceIds.includes(s.id))
+      : allEnabled;
+
+    if (keywords.length === 0 || targets.length === 0) {
+      return {
+        animeId: cleanAnimeId,
+        keyword: keywords[0] || String(keyword || titleCn || title || '').trim(),
+        keywords,
+        binding,
+        recommended: null,
+        results: [],
+      };
+    }
+
+    const targetTitles = [
+      keyword,
+      titleCn,
+      title,
+      ...(Array.isArray(aliases) ? aliases : []),
+    ]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    const targetSeason = extractSeasonNumber(keyword || titleCn || title);
+    const targetYear = /\b((?:19|20)\d{2})\b/.exec(String(airDate || ''))?.[1] || '';
+
+    const hasRealSources = targets.some((s) => !s.builtinDemo);
+
+    const evaluated = await Promise.all(
+      targets.map(async (src, priorityRank) => {
+        const attemptedKeywords = [keywords[0]];
+        let totalLatencyMs = 0;
+
+        // Stage 1: Primary keyword search
+        let stage1;
+        try {
+          stage1 = await searchSingleSource(src.id, keywords[0]);
+          totalLatencyMs += Number(stage1.latencyMs || 0);
+        } catch (err) {
+          return {
+            sourceId: src.id,
+            sourceName: src.name,
+            type: src.type,
+            builtinDemo: src.builtinDemo,
+            priority: src.priority,
+            priorityRank,
+            healthStatus: src.healthStatus,
+            healthLatencyMs: src.latencyMs,
+            ok: false,
+            error: err.message,
+            latencyMs: totalLatencyMs,
+            bestScore: 0,
+            compositeScore: -999,
+            matchedKeyword: keywords[0],
+            attemptedKeywords,
+            items: [],
+          };
+        }
+
+        const mergedById = new Map();
+        const ingestItems = (rawList, usedKw) => {
+          for (const it of rawList || []) {
+            const idKey = String(it.id ?? it.title ?? Math.random());
+            const score = scoreCandidateMatch(it.title || '', {
+              targetTitles,
+              targetSeason,
+              targetYear,
+              candidateYear: it.year || '',
+            });
+            const confidence = score >= 0.72 ? 'high' : score >= 0.45 ? 'medium' : 'low';
+            const prev = mergedById.get(idKey);
+            if (!prev || score > prev.score) {
+              mergedById.set(idKey, {
+                ...it,
+                score,
+                confidence,
+                matchedKeyword: usedKw,
+              });
+            }
+          }
+        };
+
+        ingestItems(stage1.items, keywords[0]);
+        let bestScore = 0;
+        for (const it of mergedById.values()) {
+          if (it.score > bestScore) bestScore = it.score;
+        }
+
+        // Stage 2: Adaptive fallback keywords only when Stage 1 succeeded without a solid match
+        if (autoFallback !== false && bestScore < 0.62 && keywords.length > 1) {
+          const fallbackKeywords = keywords.slice(1, 3);
+          for (const fbKw of fallbackKeywords) {
+            attemptedKeywords.push(fbKw);
+            try {
+              const res = await searchSingleSource(src.id, fbKw);
+              totalLatencyMs += Number(res.latencyMs || 0);
+              ingestItems(res.items, fbKw);
+              for (const it of mergedById.values()) {
+                if (it.score > bestScore) bestScore = it.score;
+              }
+              if (bestScore >= 0.72) break;
+            } catch {
+              // ignore individual fallback error if Stage 1 succeeded
+            }
+          }
+        }
+
+        const items = Array.from(mergedById.values()).sort((a, b) => b.score - a.score);
+        bestScore = items[0]?.score || 0;
+        const topMatchedKeyword = items[0]?.matchedKeyword || keywords[0];
+
+        let compositeScore = -100;
+        if (items.length > 0) {
+          compositeScore = bestScore * 100;
+          compositeScore += Math.max(0, 12 - priorityRank * 2);
+          if (src.healthStatus === 'ok') compositeScore += 4;
+          else if (src.healthStatus === 'error') compositeScore -= 8;
+          if (totalLatencyMs > 0 && totalLatencyMs < 1200) compositeScore += 2;
+          if (src.builtinDemo && hasRealSources) compositeScore -= 18;
+          if (binding && binding.source_id === src.id) compositeScore += 45;
+        }
+
+        return {
+          sourceId: src.id,
+          sourceName: src.name,
+          type: src.type,
+          builtinDemo: src.builtinDemo,
+          priority: src.priority,
+          priorityRank,
+          healthStatus: src.healthStatus,
+          healthLatencyMs: src.latencyMs,
+          ok: true,
+          latencyMs: totalLatencyMs,
+          bestScore,
+          compositeScore: Number(compositeScore.toFixed(2)),
+          matchedKeyword: topMatchedKeyword,
+          attemptedKeywords,
+          items,
+        };
+      })
+    );
+
+    const tierOf = (r) => {
+      if (!r.ok) return 3;
+      if (r.items.length === 0) return 2;
+      if (binding && binding.source_id === r.sourceId) return 0;
+      if (r.bestScore >= 0.42) return 0;
+      return 1;
+    };
+
+    evaluated.sort((a, b) => {
+      const ta = tierOf(a);
+      const tb = tierOf(b);
+      if (ta !== tb) return ta - tb;
+      if (ta === 0) return b.compositeScore - a.compositeScore || a.priorityRank - b.priorityRank;
+      if (ta === 1) return b.bestScore - a.bestScore || a.priorityRank - b.priorityRank;
+      return a.priorityRank - b.priorityRank;
+    });
+
+    let recommended = null;
+    const boundRes = binding
+      ? evaluated.find((r) => r.sourceId === binding.source_id && r.ok && r.items.length > 0)
+      : null;
+
+    if (boundRes) {
+      let candIdx = boundRes.items.findIndex((c) => String(c.id) === String(binding.candidate_id));
+      if (candIdx < 0 && binding.candidate_title) {
+        candIdx = boundRes.items.findIndex((c) => c.title === binding.candidate_title);
+      }
+      if (candIdx < 0) candIdx = 0;
+      const cand = boundRes.items[candIdx];
+      recommended = {
+        sourceId: boundRes.sourceId,
+        sourceName: boundRes.sourceName,
+        candidateIndex: candIdx,
+        candidateId: cand.id,
+        candidateTitle: cand.title || '',
+        routeName: binding.route_name || '',
+        score: cand.score,
+        confidence: cand.confidence,
+        isBound: true,
+        lowConfidence: cand.score < 0.45,
+      };
+    } else {
+      const topRes = evaluated.find((r) => r.ok && r.items.length > 0);
+      if (topRes) {
+        const cand = topRes.items[0];
+        recommended = {
+          sourceId: topRes.sourceId,
+          sourceName: topRes.sourceName,
+          candidateIndex: 0,
+          candidateId: cand.id,
+          candidateTitle: cand.title || '',
+          routeName: '',
+          score: cand.score,
+          confidence: cand.confidence,
+          isBound: false,
+          lowConfidence: cand.score < 0.45,
+        };
+      }
+    }
+
+    return {
+      animeId: cleanAnimeId,
+      keyword: keywords[0],
+      keywords,
+      binding,
+      recommended,
+      results: evaluated,
+    };
+  }
+
   async function getSourceDetail(sourceId, sourceAnimeId) {
     const plugin = getPlugin(sourceId);
     if (!plugin) throw new Error(`未找到动漫源: ${sourceId}`);
@@ -1264,12 +1505,32 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     return store.upsertSourceState(sourceId, { priority: Number(priority) });
   }
 
+  function reorderSources(orderedIds = []) {
+    const cleanIds = (Array.isArray(orderedIds) ? orderedIds : [])
+      .map((id) => String(id || '').trim())
+      .filter((id) => id && loaded.has(id));
+    const seen = new Set(cleanIds);
+    const currentOrdered = listSources().map((s) => s.id);
+    for (const id of currentOrdered) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        cleanIds.push(id);
+      }
+    }
+    cleanIds.forEach((id, idx) => {
+      store.upsertSourceState(id, { priority: (idx + 1) * 10 });
+    });
+    clearRuntimeCache();
+    return listSources();
+  }
+
   return {
     reload,
     listSources,
     getPlugin,
     searchSingleSource,
     searchAcrossSources,
+    smartMatchAcrossSources,
     getSourceDetail,
     resolveStream,
     checkHealth,
@@ -1279,6 +1540,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     deleteCustomSource,
     setSourceEnabled,
     setSourcePriority,
+    reorderSources,
     clearRuntimeCache,
   };
 }

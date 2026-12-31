@@ -76,6 +76,33 @@ function renderInfoboxHtml(infobox = [], loading = false) {
   `;
 }
 
+function extractAliases(infobox = []) {
+  if (!Array.isArray(infobox)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const row of infobox) {
+    const key = String(row?.key || '').trim();
+    if (!/(别名|中文名|^alias$)/i.test(key)) continue;
+    const parts = String(row?.value || '').split(/[\/、|,，\n]+/);
+    for (const part of parts) {
+      const clean = part.trim();
+      if (clean.length < 2 || clean.length > 36) continue;
+      const low = clean.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(clean);
+      if (out.length >= 6) return out;
+    }
+  }
+  return out;
+}
+
+function getMatchConfidenceClass(score = 0) {
+  if (score >= 0.72) return 'match-high';
+  if (score >= 0.45) return 'match-med';
+  return 'match-low';
+}
+
 export async function renderDetailView(container, app, params = {}) {
   const animeId = String(params.id || '');
   if (!animeId) {
@@ -93,14 +120,18 @@ export async function renderDetailView(container, app, params = {}) {
   let favRecord = null;
   let historyItems = [];
   let sourceMatches = [];
+  let smartMatchMeta = { recommended: null, binding: null, keywords: [] };
   let selectedSourceIdx = 0;
   let selectedCandidateIdx = 0;
   let selectedRouteIdx = 0;
+  let preferredRouteName = '';
   let loadedDetailCache = new Map();
   let progressByEp = new Map();
   let latestProgress = null;
   let startedSourceKeyword = '';
+  let startedAliasesKey = '';
   let sourceSearchVersion = 0;
+  let userManualSelection = false;
 
   function rebuildProgressIndex(items = []) {
     progressByEp = new Map();
@@ -136,11 +167,14 @@ export async function renderDetailView(container, app, params = {}) {
     return routes;
   }
 
-  function launchPlayer(sourceId, sourceName, routes, routeIdx, epObj) {
+  function launchPlayer(sourceId, sourceName, candidate, routes, routeIdx, epObj) {
     app.state.activePlaySession = {
       anime: detail,
       sourceId,
       sourceName,
+      candidateId: candidate?.id ? String(candidate.id) : '',
+      candidateTitle: candidate?.title || '',
+      binding: smartMatchMeta.binding || null,
       routes,
       routeIndex: routeIdx,
       episode: epObj,
@@ -154,7 +188,30 @@ export async function renderDetailView(container, app, params = {}) {
     });
   }
 
-  async function renderMatchedSourcePanel() {
+  async function persistManualBinding(src, cand, routeName = '', { silent = false } = {}) {
+    if (!src?.sourceId || !cand?.id) return;
+    const kwInput = container.querySelector('#source-match-keyword');
+    try {
+      const res = await api.saveSourceBinding({
+        animeId,
+        sourceId: src.sourceId,
+        sourceName: src.sourceName || '',
+        candidateId: String(cand.id),
+        candidateTitle: cand.title || '',
+        routeName: routeName || '',
+        customKeyword: kwInput ? kwInput.value.trim() : '',
+      });
+      if (!isCurrent()) return;
+      smartMatchMeta.binding = res.binding || null;
+      if (!silent) {
+        showToast(`已记住本番播放源：${src.sourceName}${routeName ? ` · ${routeName}` : ''}`);
+      }
+    } catch {
+      // ignore non-critical binding persistence failure
+    }
+  }
+
+  async function renderMatchedSourcePanel({ saveBindingAfter = false } = {}) {
     const body = container.querySelector('#source-match-body');
     if (!body || !isCurrent()) return;
 
@@ -170,6 +227,7 @@ export async function renderDetailView(container, app, params = {}) {
 
     const currentSource = sourceMatches[selectedSourceIdx] || sourceMatches[0];
     const candidates = currentSource?.items || [];
+    if (selectedCandidateIdx >= candidates.length) selectedCandidateIdx = 0;
     const currentCandidate = candidates[selectedCandidateIdx] || candidates[0];
 
     let routes = [];
@@ -183,24 +241,90 @@ export async function renderDetailView(container, app, params = {}) {
     }
     if (!isCurrent()) return;
 
+    if (preferredRouteName && routes.length > 0) {
+      const matchedIdx = routes.findIndex((r) => r.name === preferredRouteName);
+      if (matchedIdx >= 0) selectedRouteIdx = matchedIdx;
+      preferredRouteName = '';
+    }
     if (selectedRouteIdx >= routes.length) selectedRouteIdx = 0;
     const currentRoute = routes[selectedRouteIdx];
     const episodes = currentRoute?.episodes || [];
+
+    if (saveBindingAfter && currentSource && currentCandidate) {
+      await persistManualBinding(currentSource, currentCandidate, currentRoute?.name || '');
+      if (!isCurrent()) return;
+    }
+
+    const binding = smartMatchMeta.binding;
+    const recommended = smartMatchMeta.recommended;
+    const primaryKeyword = smartMatchMeta.keywords?.[0] || '';
+    const usedFallbackKw =
+      currentCandidate?.matchedKeyword &&
+      primaryKeyword &&
+      currentCandidate.matchedKeyword !== primaryKeyword;
+    const isLowConfidence = Boolean(currentCandidate && Number(currentCandidate.score || 0) < 0.45);
+
+    const statusBarHtml = (() => {
+      if (binding) {
+        return `
+          <div class="smart-match-bar">
+            <span>
+              <span class="tag tag-blue" style="margin-right:6px">已记忆</span>
+              已为本番记住「<strong>${escapeHtml(binding.source_name || binding.source_id)}</strong>${binding.candidate_title ? ` · ${escapeHtml(binding.candidate_title)}` : ''}${binding.route_name ? ` · ${escapeHtml(binding.route_name)}` : ''}」
+            </span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-source-binding" style="height:24px;padding:0 8px;font-size:11.5px">恢复智能推荐</button>
+          </div>
+        `;
+      }
+      if (usedFallbackKw) {
+        return `
+          <div class="smart-match-bar">
+            <span>
+              <span class="tag tag-ok" style="margin-right:6px">智能兜底</span>
+              主词无高匹配结果，已自动用关键词「<strong>${escapeHtml(currentCandidate.matchedKeyword)}</strong>」命中（匹配度 <strong class="tabular">${Math.round(Number(currentCandidate.score || 0) * 100)}%</strong>）
+            </span>
+          </div>
+        `;
+      }
+      return '';
+    })();
+
+    const lowConfBannerHtml = isLowConfidence
+      ? `<div class="banner" style="margin:0 0 12px;padding:8px 12px;font-size:12px">
+           <span>当前命中条目相似度较低（${Math.round(Number(currentCandidate.score || 0) * 100)}%），可能并非目标番剧，建议核对候选列表或修改搜索词重新匹配。</span>
+         </div>`
+      : '';
 
     body.innerHTML = `
       <!-- Source Plugin Tabs -->
       <div class="source-tabs" id="detail-source-tabs">
         ${sourceMatches
-          .map(
-            (src, i) => `
-            <button class="pill-tab ${i === selectedSourceIdx ? 'active' : ''}" data-src-idx="${i}">
-              <span class="status-dot ${src.ok ? 'ok' : 'error'}"></span>
-              <span>${escapeHtml(src.sourceName)}</span>
-              <span style="opacity:0.65;font-size:11px" class="tabular">${src.ok ? `${src.items.length} 条` : '失败'}</span>
-            </button>`
-          )
+          .map((src, i) => {
+            const isBoundTab = Boolean(binding && binding.source_id === src.sourceId);
+            const isRecTab = Boolean(!binding && recommended && recommended.sourceId === src.sourceId && src.bestScore >= 0.45);
+            const pct = Math.round(Number(src.bestScore || 0) * 100);
+            const scoreBadge =
+              src.ok && src.items.length > 0
+                ? `<span class="match-score-pill ${getMatchConfidenceClass(src.bestScore)} tabular">${pct}%</span>`
+                : `<span style="opacity:0.65;font-size:11px" class="tabular">${src.ok ? '0 条' : '失败'}</span>`;
+            const extraTag = isBoundTab
+              ? `<span class="match-role-tag bound">记忆</span>`
+              : isRecTab
+                ? `<span class="match-role-tag rec">推荐</span>`
+                : '';
+            return `
+              <button class="pill-tab ${i === selectedSourceIdx ? 'active' : ''}" data-src-idx="${i}">
+                <span class="status-dot ${src.ok ? 'ok' : 'error'}"></span>
+                <span>${escapeHtml(src.sourceName)}</span>
+                ${extraTag}
+                ${scoreBadge}
+              </button>`;
+          })
           .join('')}
       </div>
+
+      ${statusBarHtml}
+      ${lowConfBannerHtml}
 
       ${
         !currentSource.ok
@@ -210,13 +334,13 @@ export async function renderDetailView(container, app, params = {}) {
             : `
               ${
                 candidates.length > 1
-                  ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:12.5px">
+                  ? `<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:12.5px;flex-wrap:wrap">
                        <span style="color:var(--text-tertiary)">匹配结果：</span>
-                       <select id="detail-candidate-select" class="select" style="height:29px;font-size:12.5px">
+                       <select id="detail-candidate-select" class="select" style="height:29px;font-size:12.5px;max-width:100%">
                          ${candidates
                            .map(
                              (c, idx) =>
-                               `<option value="${idx}" ${idx === selectedCandidateIdx ? 'selected' : ''}>${escapeHtml(c.title)}${c.remarks ? ` (${escapeHtml(c.remarks)})` : ''}</option>`
+                               `<option value="${idx}" ${idx === selectedCandidateIdx ? 'selected' : ''}>${escapeHtml(c.title)}${c.remarks ? ` (${escapeHtml(c.remarks)})` : ''} · 匹配 ${Math.round(Number(c.score || 0) * 100)}%</option>`
                            )
                            .join('')}
                        </select>
@@ -262,25 +386,48 @@ export async function renderDetailView(container, app, params = {}) {
       }
     `;
 
+    body.querySelector('#btn-clear-source-binding')?.addEventListener('click', async () => {
+      try {
+        await api.deleteSourceBinding(animeId);
+        smartMatchMeta.binding = null;
+        userManualSelection = false;
+        showToast('已恢复智能推荐选源');
+        await runSmartSourceMatch({ force: true });
+      } catch (err) {
+        showToast(`清除记忆失败：${err.message}`);
+      }
+    });
+
     body.querySelectorAll('#detail-source-tabs .pill-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
-        selectedSourceIdx = Number(btn.getAttribute('data-src-idx'));
+        const nextIdx = Number(btn.getAttribute('data-src-idx'));
+        if (nextIdx === selectedSourceIdx) return;
+        userManualSelection = true;
+        selectedSourceIdx = nextIdx;
         selectedCandidateIdx = 0;
         selectedRouteIdx = 0;
-        renderMatchedSourcePanel();
+        preferredRouteName = '';
+        const nextSrc = sourceMatches[nextIdx];
+        renderMatchedSourcePanel({ saveBindingAfter: Boolean(nextSrc?.ok && nextSrc?.items?.length > 0) });
       });
     });
 
     body.querySelector('#detail-candidate-select')?.addEventListener('change', (e) => {
+      userManualSelection = true;
       selectedCandidateIdx = Number(e.target.value);
       selectedRouteIdx = 0;
-      renderMatchedSourcePanel();
+      preferredRouteName = '';
+      renderMatchedSourcePanel({ saveBindingAfter: true });
     });
 
     body.querySelectorAll('#detail-route-tabs .pill-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
-        selectedRouteIdx = Number(btn.getAttribute('data-route-idx'));
-        renderMatchedSourcePanel();
+        const nextRoute = Number(btn.getAttribute('data-route-idx'));
+        if (nextRoute === selectedRouteIdx) return;
+        userManualSelection = true;
+        selectedRouteIdx = nextRoute;
+        preferredRouteName = '';
+        renderMatchedSourcePanel({ saveBindingAfter: true });
       });
     });
 
@@ -300,7 +447,7 @@ export async function renderDetailView(container, app, params = {}) {
       const epObj = episodes[Number(btn.getAttribute('data-ep-idx'))];
       btn.addEventListener('click', () => {
         if (!epObj) return;
-        launchPlayer(currentSource.sourceId, currentSource.sourceName, routes, selectedRouteIdx, epObj);
+        launchPlayer(currentSource.sourceId, currentSource.sourceName, currentCandidate, routes, selectedRouteIdx, epObj);
       });
       if (epObj) {
         btn.addEventListener('mouseenter', () => scheduleStreamPrefetch(epObj));
@@ -325,7 +472,7 @@ export async function renderDetailView(container, app, params = {}) {
           showToast('当前源暂无可播放分集，请先选择可用动漫源');
           return;
         }
-        launchPlayer(currentSource.sourceId, currentSource.sourceName, routes, selectedRouteIdx, targetEp);
+        launchPlayer(currentSource.sourceId, currentSource.sourceName, currentCandidate, routes, selectedRouteIdx, targetEp);
       };
       heroPlayBtn.onmouseenter = () => scheduleStreamPrefetch(resolvePrimaryEp());
       heroPlayBtn.onfocus = () => scheduleStreamPrefetch(resolvePrimaryEp());
@@ -334,28 +481,67 @@ export async function renderDetailView(container, app, params = {}) {
     }
   }
 
-  async function runSourceSearch(keyword) {
+  async function runSmartSourceMatch({ keyword = '', force = false, autoFallback = true } = {}) {
+    const sub = detail || preview || {};
+    const titleCn = sub.titleCn || '';
+    const title = sub.title || '';
+    const aliases = extractAliases(sub.infobox);
     const cleanKw = String(keyword || '').trim();
-    if (!cleanKw) return;
-    startedSourceKeyword = cleanKw;
+    const displayKw = cleanKw || titleCn || title;
+    if (!displayKw) return;
+
+    startedSourceKeyword = displayKw;
+    startedAliasesKey = aliases.join('|');
     const reqVer = ++sourceSearchVersion;
     const body = container.querySelector('#source-match-body');
     if (body) {
-      body.innerHTML = `<div style="padding:18px 0;color:var(--text-secondary);font-size:13px">正在检索动漫源「${escapeHtml(cleanKw)}」…</div>`;
+      body.innerHTML = `<div style="padding:18px 0;color:var(--text-secondary);font-size:13px">正在智能匹配动漫源「${escapeHtml(displayKw)}」…</div>`;
     }
     try {
-      const res = await api.searchSources(cleanKw);
+      const res = await api.smartMatchSources(
+        {
+          animeId,
+          titleCn,
+          title,
+          aliases,
+          airDate: sub.airDate || '',
+          keyword: cleanKw,
+          autoFallback,
+        },
+        { force }
+      );
       if (!isCurrent() || reqVer !== sourceSearchVersion) return;
+
       sourceMatches = res.results || [];
-      if (latestProgress?.source_id) {
+      smartMatchMeta = {
+        recommended: res.recommended || null,
+        binding: res.binding || null,
+        keywords: res.keywords || [],
+      };
+
+      selectedSourceIdx = 0;
+      selectedCandidateIdx = 0;
+      selectedRouteIdx = 0;
+      preferredRouteName = '';
+
+      if (res.recommended) {
+        const recIdx = sourceMatches.findIndex((s) => s.sourceId === res.recommended.sourceId);
+        if (recIdx >= 0) {
+          selectedSourceIdx = recIdx;
+          selectedCandidateIdx = Number(res.recommended.candidateIndex || 0);
+          preferredRouteName = res.recommended.routeName || latestProgress?.route_name || '';
+        }
+      } else if (latestProgress?.source_id) {
         const idx = sourceMatches.findIndex((s) => s.sourceId === latestProgress.source_id && s.items.length > 0);
-        if (idx >= 0) selectedSourceIdx = idx;
+        if (idx >= 0) {
+          selectedSourceIdx = idx;
+          preferredRouteName = latestProgress.route_name || '';
+        }
       } else {
         const firstWithItems = sourceMatches.findIndex((s) => s.ok && s.items.length > 0);
         selectedSourceIdx = firstWithItems >= 0 ? firstWithItems : 0;
       }
-      selectedCandidateIdx = 0;
-      selectedRouteIdx = 0;
+
       await renderMatchedSourcePanel();
     } catch (err) {
       if (!isCurrent() || reqVer !== sourceSearchVersion) return;
@@ -474,7 +660,10 @@ export async function renderDetailView(container, app, params = {}) {
     container.querySelector('#source-match-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const kw = container.querySelector('#source-match-keyword').value.trim();
-      if (kw) runSourceSearch(kw);
+      if (kw) {
+        userManualSelection = false;
+        runSmartSourceMatch({ keyword: kw, force: true, autoFallback: true });
+      }
     });
   }
 
@@ -533,8 +722,8 @@ export async function renderDetailView(container, app, params = {}) {
     mountDetailShell(preview, { isPreview: !cachedDetail });
     const initialTitle = preview.titleCn || preview.title || '';
 
-    // Fire Bangumi full detail, favorites, history, AND source matching ALL in parallel!
-    const sourcePromise = initialTitle ? runSourceSearch(initialTitle) : Promise.resolve();
+    // Fire Bangumi full detail, favorites, history, AND smart source matching ALL in parallel!
+    const sourcePromise = initialTitle ? runSmartSourceMatch() : Promise.resolve();
 
     try {
       const [subDetail, favRes, histRes] = await Promise.all([
@@ -551,16 +740,23 @@ export async function renderDetailView(container, app, params = {}) {
       rebuildProgressIndex(historyItems);
       hydrateDetailInPlace(subDetail);
 
+      await sourcePromise;
+      if (!isCurrent()) return;
+
       const officialTitle = subDetail.titleCn || subDetail.title || `番剧 #${animeId}`;
-      if (officialTitle && officialTitle !== startedSourceKeyword) {
+      const fullAliases = extractAliases(subDetail.infobox);
+      const bestExistingScore = sourceMatches.reduce((m, s) => Math.max(m, Number(s.bestScore || 0)), 0);
+      const shouldReRunWithFullMeta =
+        !userManualSelection &&
+        ((officialTitle && officialTitle !== startedSourceKeyword) ||
+          (bestExistingScore < 0.62 && fullAliases.length > 0 && fullAliases.join('|') !== startedAliasesKey));
+
+      if (shouldReRunWithFullMeta) {
         const kwInput = container.querySelector('#source-match-keyword');
         if (kwInput) kwInput.value = officialTitle;
-        await runSourceSearch(officialTitle);
-      } else {
-        await sourcePromise;
-        if (isCurrent() && historyItems.length > 0 && sourceMatches.length > 0) {
-          await renderMatchedSourcePanel();
-        }
+        await runSmartSourceMatch({ force: false });
+      } else if (historyItems.length > 0 && sourceMatches.length > 0) {
+        await renderMatchedSourcePanel();
       }
     } catch (err) {
       if (!isCurrent()) return;
@@ -617,7 +813,6 @@ export async function renderDetailView(container, app, params = {}) {
     return;
   }
 
-  const displayTitle = detail.titleCn || detail.title || `番剧 #${animeId}`;
   mountDetailShell(detail, { isPreview: false });
-  await runSourceSearch(displayTitle);
+  await runSmartSourceMatch();
 }

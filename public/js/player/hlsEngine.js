@@ -295,7 +295,20 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
   let nudgeCount = 0;
   let reloadCount = 0;
   let reloading = false;
+  let pendingMetaHandler = null;
+  let reloadErrorTimer = null;
   let destroyed = false;
+
+  const clearPendingReloadListeners = () => {
+    if (pendingMetaHandler) {
+      video.removeEventListener('loadedmetadata', pendingMetaHandler);
+      pendingMetaHandler = null;
+    }
+    if (reloadErrorTimer) {
+      clearTimeout(reloadErrorTimer);
+      reloadErrorTimer = null;
+    }
+  };
 
   const resetStall = () => {
     stallStartedAt = 0;
@@ -308,6 +321,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
       video.dispatchEvent(new CustomEvent('animer-hls-error', { detail: reason || '视频流缓冲异常，请尝试重试或切换线路' }));
       return;
     }
+    clearPendingReloadListeners();
     reloading = true;
     reloadCount += 1;
     const savedTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -315,6 +329,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
     onStatusChange?.('recovering', { attempt: reloadCount, max: 2, reason });
 
     const onRecoveredMeta = () => {
+      pendingMetaHandler = null;
       reloading = false;
       stallStartedAt = 0;
       if (destroyed) return;
@@ -330,6 +345,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
       }
     };
 
+    pendingMetaHandler = onRecoveredMeta;
     video.addEventListener('loadedmetadata', onRecoveredMeta, { once: true });
     video.src = url;
     video.load();
@@ -344,6 +360,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
   };
 
   const onPlaying = () => {
+    reloading = false;
     resetStall();
     nudgeCount = 0;
   };
@@ -357,11 +374,26 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
   };
 
   const onError = () => {
-    if (destroyed || reloading) return;
+    if (destroyed) return;
     const code = video.error?.code;
+    // MEDIA_ERR_ABORTED (1) is user/teardown abort — ignore
+    if (code === 1) return;
+    if (reloading) {
+      clearPendingReloadListeners();
+      reloading = false;
+    }
     // MEDIA_ERR_NETWORK (2) or MEDIA_ERR_DECODE (3)
     if (code === 2 || code === 3) {
-      triggerReloadRecovery(code === 2 ? '网络波动中断' : '视频解码异常');
+      const reason = code === 2 ? '网络波动中断' : '视频解码异常';
+      if (reloadCount >= 2) {
+        video.dispatchEvent(new CustomEvent('animer-hls-error', { detail: reason }));
+      } else {
+        clearTimeout(reloadErrorTimer);
+        reloadErrorTimer = setTimeout(() => {
+          reloadErrorTimer = null;
+          if (!destroyed) triggerReloadRecovery(reason);
+        }, 250);
+      }
     } else if (code === 4) {
       video.dispatchEvent(new CustomEvent('animer-hls-error', { detail: '当前浏览器不支持该视频格式或流地址失效' }));
     }
@@ -421,6 +453,7 @@ function createNativeWatchdog(video, { url, onStatusChange = null }) {
   return () => {
     destroyed = true;
     clearInterval(intervalId);
+    clearPendingReloadListeners();
     video.removeEventListener('waiting', onWaitingOrStalled);
     video.removeEventListener('stalled', onWaitingOrStalled);
     video.removeEventListener('playing', onPlaying);

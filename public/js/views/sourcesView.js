@@ -18,7 +18,7 @@ export async function renderSourcesView(container, app) {
       <div class="page-header">
         <div>
           <h1 class="page-title">动漫源管理</h1>
-          <p class="page-subtitle">兼容 Kazumi 规则、TVBox / ZyPlayer 订阅及自定义 JS 插件，支持热加载与一键测速</p>
+          <p class="page-subtitle">兼容 Kazumi 规则、TVBox / ZyPlayer 订阅及自定义 JS 插件，支持拖拽/上下调整优先级与自动容灾兜底</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" id="btn-check-all-sources">${icon('refresh')} 全部测速</button>
@@ -72,7 +72,7 @@ export async function renderSourcesView(container, app) {
     listSlot.innerHTML = `
       <div class="source-list">
         ${sourcesData
-          .map((src) => {
+          .map((src, idx) => {
             const statusTag =
               src.healthStatus === 'ok'
                 ? `<span class="tag tag-ok tabular"><span class="status-dot ok"></span>可用${src.latencyMs !== null ? ` · ${src.latencyMs}ms` : ''}</span>`
@@ -81,9 +81,10 @@ export async function renderSourcesView(container, app) {
                   : `<span class="tag"><span class="status-dot"></span>未检测</span>`;
 
             return `
-              <div class="source-row" data-source-id="${escapeHtml(src.id)}">
+              <div class="source-row" data-source-id="${escapeHtml(src.id)}" draggable="${sourcesData.length > 1 ? 'true' : 'false'}">
                 <div>
                   <div class="source-row-head">
+                    <span class="source-rank-badge tabular" title="智能选源与自动容灾优先级（靠前优先）">#${idx + 1}</span>
                     <span class="source-name">${escapeHtml(src.name)}</span>
                     <span class="tag tag-blue">${TYPE_LABELS[src.type] || src.type}</span>
                     ${src.builtinDemo ? `<span class="tag tag-gold">开箱测试源</span>` : ''}
@@ -98,6 +99,10 @@ export async function renderSourcesView(container, app) {
                 </div>
 
                 <div class="source-actions">
+                  <div class="source-order-btns" title="调整源优先级顺序">
+                    <button class="icon-btn source-order-btn" data-act="move-up" data-idx="${idx}" title="提高优先级" aria-label="上移" ${idx === 0 ? 'disabled' : ''}>${icon('arrow-up')}</button>
+                    <button class="icon-btn source-order-btn" data-act="move-down" data-idx="${idx}" title="降低优先级" aria-label="下移" ${idx === sourcesData.length - 1 ? 'disabled' : ''}>${icon('arrow-down')}</button>
+                  </div>
                   <button class="btn btn-sm" data-act="health" data-id="${escapeHtml(src.id)}">测速</button>
                   <button class="btn btn-sm" data-act="edit" data-id="${escapeHtml(src.id)}">${src.scope === 'builtin' ? '查看源码' : '编辑'}</button>
                   ${
@@ -116,6 +121,76 @@ export async function renderSourcesView(container, app) {
           .join('')}
       </div>
     `;
+
+    async function applyReorder(nextOrderedIds) {
+      try {
+        const res = await api.reorderSources(nextOrderedIds);
+        sourcesData = res.sources || sourcesData;
+        renderSourceList();
+        showToast('已调整动漫源优先级顺序');
+      } catch (err) {
+        showToast(`优先级保存失败：${err.message}`);
+      }
+    }
+
+    listSlot.querySelectorAll('[data-act="move-up"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (idx <= 0 || idx >= sourcesData.length) return;
+        const ids = sourcesData.map((s) => s.id);
+        [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+        applyReorder(ids);
+      });
+    });
+
+    listSlot.querySelectorAll('[data-act="move-down"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (idx < 0 || idx >= sourcesData.length - 1) return;
+        const ids = sourcesData.map((s) => s.id);
+        [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+        applyReorder(ids);
+      });
+    });
+
+    let draggedSourceId = null;
+    listSlot.querySelectorAll('.source-row').forEach((row) => {
+      row.addEventListener('dragstart', (e) => {
+        draggedSourceId = row.getAttribute('data-source-id');
+        row.classList.add('is-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', draggedSourceId || '');
+        }
+      });
+      row.addEventListener('dragend', () => {
+        draggedSourceId = null;
+        row.classList.remove('is-dragging');
+        listSlot.querySelectorAll('.source-row.drag-over').forEach((el) => el.classList.remove('drag-over'));
+      });
+      row.addEventListener('dragover', (e) => {
+        if (!draggedSourceId || row.getAttribute('data-source-id') === draggedSourceId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        row.classList.add('drag-over');
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over');
+      });
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('drag-over');
+        const targetId = row.getAttribute('data-source-id');
+        if (!draggedSourceId || !targetId || draggedSourceId === targetId) return;
+        const ids = sourcesData.map((s) => s.id);
+        const fromIdx = ids.indexOf(draggedSourceId);
+        const toIdx = ids.indexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0) return;
+        ids.splice(fromIdx, 1);
+        ids.splice(toIdx, 0, draggedSourceId);
+        applyReorder(ids);
+      });
+    });
 
     listSlot.querySelectorAll('[data-act="toggle"]').forEach((chk) => {
       chk.addEventListener('change', async () => {

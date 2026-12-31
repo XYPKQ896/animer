@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createAppServer } from '../src/server.js';
 import { upgradeBangumiCoverUrl } from '../src/services/bangumi.js';
 import { generateDandanSignature, parseBilibiliXml } from '../src/services/danmaku.js';
+import { buildSearchKeywords, extractAliasesFromInfobox, extractSeasonNumber, scoreCandidateMatch } from '../src/utils/text.js';
 
 async function startMockServer(handler) {
   const srv = http.createServer(handler);
@@ -710,5 +711,301 @@ test('Animer end-to-end backend verification', async (t) => {
       'https://lain.bgm.tv/r/800/pic/cover/l/13/c5/400602_ZI8Y9.jpg'
     );
     assert.equal(upgradeBangumiCoverUrl('/demo-upstream/posters/frieren.svg'), '/demo-upstream/posters/frieren.svg');
+  });
+
+  await t.test('14. Smart title matching extracts seasons, builds fallback keywords, and scores season/format alignment', () => {
+    assert.equal(extractSeasonNumber('冰之城墙 第二季'), 2);
+    assert.equal(extractSeasonNumber('冰之城墙 2'), 2);
+    assert.equal(extractSeasonNumber('冰之城墙S2'), 2);
+    assert.equal(extractSeasonNumber('大理寺日志 第三季'), 3);
+    assert.equal(extractSeasonNumber('无职转生 II ～异世界～'), 2);
+    assert.equal(extractSeasonNumber('葬送的芙莉莲'), null);
+
+    const kw1 = buildSearchKeywords({ titleCn: '铁旅！meet with 铁道少女', title: 'てつりょー！' });
+    assert.ok(kw1.includes('铁旅！meet with 铁道少女'));
+    assert.ok(kw1.includes('铁旅'), 'Should generate subtitle-stripped fallback keyword');
+
+    const kw2 = buildSearchKeywords({ titleCn: '冰之城墙 第二季', title: '氷の城壁 第2期' });
+    assert.equal(kw2[0], '冰之城墙 第二季');
+    assert.ok(kw2.includes('冰之城墙'), 'Should generate season-stripped fallback keyword');
+
+    const aliases = extractAliasesFromInfobox([{ key: '别名', value: '芙莉莲 / Frieren' }]);
+    assert.deepEqual(aliases, ['芙莉莲', 'Frieren']);
+
+    // Season 2 target matches "冰之城墙 2" and "冰之城墙S2" strongly, beating Season 1 and junk
+    const s2Exact = scoreCandidateMatch('冰之城墙 2', {
+      targetTitles: ['冰之城墙 第二季'],
+      targetSeason: 2,
+    });
+    const s2Code = scoreCandidateMatch('冰之城墙S2', {
+      targetTitles: ['冰之城墙 第二季'],
+      targetSeason: 2,
+    });
+    const s1Only = scoreCandidateMatch('冰之城墙', {
+      targetTitles: ['冰之城墙 第二季'],
+      targetSeason: 2,
+    });
+    const s3Wrong = scoreCandidateMatch('冰之城墙 第三季', {
+      targetTitles: ['冰之城墙 第二季'],
+      targetSeason: 2,
+    });
+    const junk = scoreCandidateMatch('完全无关的少儿动画', {
+      targetTitles: ['冰之城墙 第二季'],
+      targetSeason: 2,
+    });
+    assert.ok(s2Exact >= 0.9, `Expected >= 0.9, got ${s2Exact}`);
+    assert.ok(s2Code >= 0.9, `Expected >= 0.9, got ${s2Code}`);
+    assert.ok(s2Exact > s1Only, 'Matching season should beat season-less candidate');
+    assert.ok(s1Only > s3Wrong, 'Wrong season should be penalized');
+    assert.ok(junk < 0.3, `Unrelated candidate should score < 0.3, got ${junk}`);
+
+    // Season 1 TV target penalizes Season 2 and unrelated Movie
+    const tvS1 = scoreCandidateMatch('葬送的芙莉莲', { targetTitles: ['葬送的芙莉莲'], targetSeason: null });
+    const tvS2 = scoreCandidateMatch('葬送的芙莉莲 第二季', { targetTitles: ['葬送的芙莉莲'], targetSeason: null });
+    const movie = scoreCandidateMatch('葬送的芙莉莲 剧场版', { targetTitles: ['葬送的芙莉莲'], targetSeason: null });
+    assert.ok(tvS1 > tvS2, 'Season 1 target should beat Season 2 candidate');
+    assert.ok(tvS1 > movie, 'TV target should beat Movie candidate');
+  });
+
+  await t.test('15. POST /api/sources/smart-match uses Stage-2 fallback keywords and rejects low-confidence noise', async () => {
+    const mockSmart = await startMockServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const wd = u.searchParams.get('wd') || '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (u.pathname === '/src-a/vod/') {
+        // Source A only matches when stripped keyword "冰之城墙" is queried!
+        if (wd === '冰之城墙') {
+          res.end(
+            JSON.stringify({
+              code: 1,
+              list: [
+                {
+                  vod_id: 'a-101',
+                  vod_name: '冰之城墙',
+                  vod_play_from: '路线1',
+                  vod_play_url: '第01集$https://cdn.example/s1-1.m3u8',
+                },
+                {
+                  vod_id: 'a-202',
+                  vod_name: '冰之城墙 第2季',
+                  vod_play_from: '极速M3U8',
+                  vod_play_url: '第01集$https://cdn.example/s2-1.m3u8',
+                },
+              ],
+            })
+          );
+          return;
+        }
+        res.end(JSON.stringify({ code: 1, list: [] }));
+        return;
+      }
+      if (u.pathname === '/src-b/vod/') {
+        // Source B returns irrelevant noise even on primary keyword
+        res.end(
+          JSON.stringify({
+            code: 1,
+            list: [
+              {
+                vod_id: 'b-999',
+                vod_name: '完全无关的热门综艺',
+                vod_play_from: '默认',
+                vod_play_url: '第01集$https://cdn.example/junk.m3u8',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ code: 1, list: [] }));
+    });
+    t.after(() => mockSmart.close());
+
+    // Register Source B (higher priority=10) and Source A (priority=20)
+    await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'smart-src-b.source.json',
+        content: JSON.stringify({
+          id: 'smart-src-b',
+          name: '噪声源 B',
+          type: 'maccms',
+          priority: 10,
+          apiUrl: `${mockSmart.origin}/src-b/vod/`,
+        }),
+      }),
+    });
+    await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'smart-src-a.source.json',
+        content: JSON.stringify({
+          id: 'smart-src-a',
+          name: '精准源 A',
+          type: 'maccms',
+          priority: 20,
+          apiUrl: `${mockSmart.origin}/src-a/vod/`,
+        }),
+      }),
+    });
+
+    const matchRes = await (
+      await fetch(`${origin}/api/sources/smart-match`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          animeId: '900001',
+          titleCn: '冰之城墙 第二季',
+          title: '氷の城壁 第2期',
+          sourceIds: ['smart-src-b', 'smart-src-a'],
+        }),
+      })
+    ).json();
+
+    assert.ok(matchRes.recommended, 'Should recommend a source');
+    assert.equal(matchRes.recommended.sourceId, 'smart-src-a', 'High-similarity fallback match should beat higher-priority noise');
+    assert.equal(matchRes.recommended.candidateId, 'a-202', 'Should pick Season 2 candidate over Season 1');
+    assert.equal(matchRes.recommended.lowConfidence, false);
+    const srcARes = matchRes.results.find((r) => r.sourceId === 'smart-src-a');
+    assert.equal(srcARes.matchedKeyword, '冰之城墙', 'Should record the fallback keyword that hit');
+
+    // Low-confidence check when querying only noise source B
+    const noiseOnly = await (
+      await fetch(`${origin}/api/sources/smart-match`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          animeId: '900002',
+          titleCn: '冰之城墙 第二季',
+          sourceIds: ['smart-src-b'],
+        }),
+      })
+    ).json();
+    assert.equal(noiseOnly.recommended.sourceId, 'smart-src-b');
+    assert.equal(noiseOnly.recommended.lowConfidence, true);
+
+    await fetch(`${origin}/api/sources/smart-src-a`, { method: 'DELETE' });
+    await fetch(`${origin}/api/sources/smart-src-b`, { method: 'DELETE' });
+  });
+
+  await t.test('16. Source priority reordering and per-anime sticky bindings persist & control smart-match', async () => {
+    const mockTie = await startMockServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          code: 1,
+          list: [
+            {
+              vod_id: 'cand-1',
+              vod_name: '葬送的芙莉莲',
+              vod_play_from: '路线A$$$路线B',
+              vod_play_url: '第01集$https://cdn.example/a1.m3u8$$$第01集$https://cdn.example/b1.m3u8',
+            },
+            {
+              vod_id: 'cand-2',
+              vod_name: '葬送的芙莉莲 粤语版',
+              vod_play_from: '路线C',
+              vod_play_url: '第01集$https://cdn.example/c1.m3u8',
+            },
+          ],
+        })
+      );
+    });
+    t.after(() => mockTie.close());
+
+    await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'tie-1.source.json',
+        content: JSON.stringify({ id: 'tie-1', name: '源一', type: 'maccms', priority: 10, apiUrl: `${mockTie.origin}/1/` }),
+      }),
+    });
+    await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'tie-2.source.json',
+        content: JSON.stringify({ id: 'tie-2', name: '源二', type: 'maccms', priority: 20, apiUrl: `${mockTie.origin}/2/` }),
+      }),
+    });
+
+    // Reorder tie-2 above tie-1
+    const reorderRes = await (
+      await fetch(`${origin}/api/sources/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderedIds: ['tie-2', 'tie-1'] }),
+      })
+    ).json();
+    assert.equal(reorderRes.ok, true);
+    const idx2 = reorderRes.sources.findIndex((s) => s.id === 'tie-2');
+    const idx1 = reorderRes.sources.findIndex((s) => s.id === 'tie-1');
+    assert.ok(idx2 >= 0 && idx1 >= 0 && idx2 < idx1, 'tie-2 should now precede tie-1');
+
+    // Smart-match tie should now pick tie-2 first
+    const smartTie = await (
+      await fetch(`${origin}/api/sources/smart-match`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ animeId: '400602', titleCn: '葬送的芙莉莲', sourceIds: ['tie-1', 'tie-2'] }),
+      })
+    ).json();
+    assert.equal(smartTie.recommended.sourceId, 'tie-2');
+    assert.equal(smartTie.recommended.isBound, false);
+
+    // Save sticky binding for anime 400602 -> tie-1, cand-2, route "路线C"
+    const bindSave = await (
+      await fetch(`${origin}/api/sources/binding`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          animeId: '400602',
+          sourceId: 'tie-1',
+          sourceName: '源一',
+          candidateId: 'cand-2',
+          candidateTitle: '葬送的芙莉莲 粤语版',
+          routeName: '路线C',
+        }),
+      })
+    ).json();
+    assert.equal(bindSave.ok, true);
+    assert.equal(bindSave.binding.route_name, '路线C');
+
+    // Smart-match now honors sticky binding
+    const smartBound = await (
+      await fetch(`${origin}/api/sources/smart-match`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ animeId: '400602', titleCn: '葬送的芙莉莲', sourceIds: ['tie-1', 'tie-2'] }),
+      })
+    ).json();
+    assert.equal(smartBound.recommended.isBound, true);
+    assert.equal(smartBound.recommended.sourceId, 'tie-1');
+    assert.equal(smartBound.recommended.candidateId, 'cand-2');
+    assert.equal(smartBound.recommended.routeName, '路线C');
+
+    // Export includes anime_source_bindings, delete clears it, import restores it
+    const exported = await (await fetch(`${origin}/api/data/export`)).json();
+    assert.ok(Array.isArray(exported.anime_source_bindings));
+    assert.equal(exported.anime_source_bindings.length, 1);
+
+    await fetch(`${origin}/api/sources/binding/400602`, { method: 'DELETE' });
+    const afterDel = await (await fetch(`${origin}/api/sources/binding/400602`)).json();
+    assert.equal(afterDel.binding, null);
+
+    await fetch(`${origin}/api/data/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(exported),
+    });
+    const afterImport = await (await fetch(`${origin}/api/sources/binding/400602`)).json();
+    assert.equal(afterImport.binding?.source_id, 'tie-1');
+    assert.equal(afterImport.binding?.route_name, '路线C');
+
+    await fetch(`${origin}/api/sources/binding/400602`, { method: 'DELETE' });
+    await fetch(`${origin}/api/sources/tie-1`, { method: 'DELETE' });
+    await fetch(`${origin}/api/sources/tie-2`, { method: 'DELETE' });
   });
 });

@@ -15,7 +15,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.5',
+      currentVersion: '1.8.6',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -43,7 +43,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.5')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.6')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -332,6 +332,19 @@ export async function renderSettingsView(container) {
       <section class="settings-group">
         <h2 class="settings-group-title">播放体验与 Bangumi 元数据</h2>
         <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">播放异常时自动切线/换源（智能容灾）</div>
+              <div class="settings-hint">解析失败、403、嗅探超时或缓冲中断时，自动顺延尝试当前源其他线路或备用动漫源并保留播放进度</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-auto-failover" ${settings.autoSourceFailover !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
           <div class="settings-row">
             <div>
               <div class="settings-label">跳过片头秒数（快捷键 S）</div>
@@ -645,6 +658,7 @@ export async function renderSettingsView(container) {
         superResStrength: Number(container.querySelector('#set-sr-strength').value ?? 0.65),
         superResDenoise: Number(container.querySelector('#set-sr-denoise').value ?? 0.35),
         superResExternalSync: container.querySelector('#set-sr-ext-sync').checked,
+        autoSourceFailover: container.querySelector('#set-auto-failover').checked,
         skipOpSeconds: Math.max(10, Math.min(300, Number(container.querySelector('#set-skip-op').value || 85))),
         useCdnHlsFallback: container.querySelector('#set-cdn-hls').checked,
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),

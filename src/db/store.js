@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS = {
   mpvPath: '',
   skipOpSeconds: 85,
   autoPlayNext: true,
+  autoSourceFailover: true,
   danmakuEnabled: true,
   danmakuOpacity: 0.85,
   danmakuFontSize: 22,
@@ -139,6 +140,17 @@ class SqliteBackend {
         remote_anime_id TEXT NOT NULL,
         anime_title TEXT DEFAULT '',
         episode_offset REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS anime_source_bindings (
+        anime_id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        source_name TEXT DEFAULT '',
+        candidate_id TEXT NOT NULL,
+        candidate_title TEXT DEFAULT '',
+        route_name TEXT DEFAULT '',
+        custom_keyword TEXT DEFAULT '',
         updated_at INTEGER NOT NULL
       );
 
@@ -468,6 +480,51 @@ class SqliteBackend {
     this.db.prepare('DELETE FROM danmaku_series_bindings WHERE anime_id = ?').run(String(animeId));
   }
 
+  // ---- Per-Anime Sticky Source Bindings ----
+  getAnimeSourceBinding(animeId) {
+    if (!animeId) return null;
+    return (
+      this.db
+        .prepare('SELECT * FROM anime_source_bindings WHERE anime_id = ?')
+        .get(String(animeId)) || null
+    );
+  }
+
+  upsertAnimeSourceBinding(binding) {
+    const now = Date.now();
+    this.db
+      .prepare(`
+        INSERT INTO anime_source_bindings (
+          anime_id, source_id, source_name, candidate_id, candidate_title, route_name, custom_keyword, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id) DO UPDATE SET
+          source_id = excluded.source_id,
+          source_name = excluded.source_name,
+          candidate_id = excluded.candidate_id,
+          candidate_title = excluded.candidate_title,
+          route_name = excluded.route_name,
+          custom_keyword = excluded.custom_keyword,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        String(binding.anime_id),
+        String(binding.source_id),
+        String(binding.source_name || ''),
+        String(binding.candidate_id),
+        String(binding.candidate_title || ''),
+        String(binding.route_name || ''),
+        String(binding.custom_keyword || ''),
+        now
+      );
+    return this.getAnimeSourceBinding(binding.anime_id);
+  }
+
+  deleteAnimeSourceBinding(animeId) {
+    const res = this.db.prepare('DELETE FROM anime_source_bindings WHERE anime_id = ?').run(String(animeId));
+    return res.changes > 0;
+  }
+
   // ---- API Cache ----
   getCacheEntry(cacheKey, { allowExpired = false } = {}) {
     const row = this.db
@@ -558,6 +615,7 @@ class SqliteBackend {
       source_states: this.db.prepare('SELECT * FROM source_states').all(),
       danmaku_bindings: this.db.prepare('SELECT * FROM danmaku_bindings').all(),
       danmaku_series_bindings: this.db.prepare('SELECT * FROM danmaku_series_bindings').all(),
+      anime_source_bindings: this.db.prepare('SELECT * FROM anime_source_bindings').all(),
       settings: this.getSettings(),
     };
   }
@@ -595,6 +653,13 @@ class SqliteBackend {
         }
       }
     }
+    if (Array.isArray(bundle.anime_source_bindings)) {
+      for (const asb of bundle.anime_source_bindings) {
+        if (asb?.anime_id && asb?.source_id && asb?.candidate_id) {
+          this.upsertAnimeSourceBinding(asb);
+        }
+      }
+    }
     if (bundle.settings && typeof bundle.settings === 'object') {
       this.updateSettings(bundle.settings);
     }
@@ -619,6 +684,7 @@ class JsonFallbackBackend {
       source_states: {},
       danmaku_bindings: {},
       danmaku_series_bindings: {},
+      anime_source_bindings: {},
       api_cache: {},
       settings: {},
     };
@@ -831,6 +897,36 @@ class JsonFallbackBackend {
     }
   }
 
+  getAnimeSourceBinding(animeId) {
+    if (!animeId) return null;
+    return this.state.anime_source_bindings?.[String(animeId)] || null;
+  }
+
+  upsertAnimeSourceBinding(binding) {
+    if (!this.state.anime_source_bindings) this.state.anime_source_bindings = {};
+    const id = String(binding.anime_id);
+    this.state.anime_source_bindings[id] = {
+      anime_id: id,
+      source_id: String(binding.source_id),
+      source_name: String(binding.source_name || ''),
+      candidate_id: String(binding.candidate_id),
+      candidate_title: String(binding.candidate_title || ''),
+      route_name: String(binding.route_name || ''),
+      custom_keyword: String(binding.custom_keyword || ''),
+      updated_at: Date.now(),
+    };
+    this.persist();
+    return this.state.anime_source_bindings[id];
+  }
+
+  deleteAnimeSourceBinding(animeId) {
+    const id = String(animeId);
+    if (!this.state.anime_source_bindings?.[id]) return false;
+    delete this.state.anime_source_bindings[id];
+    this.persist();
+    return true;
+  }
+
   getCacheEntry(cacheKey, { allowExpired = false } = {}) {
     const entry = this.state.api_cache[cacheKey];
     if (!entry) return null;
@@ -887,6 +983,7 @@ class JsonFallbackBackend {
       source_states: Object.values(this.state.source_states),
       danmaku_bindings: Object.values(this.state.danmaku_bindings),
       danmaku_series_bindings: Object.values(this.state.danmaku_series_bindings || {}),
+      anime_source_bindings: Object.values(this.state.anime_source_bindings || {}),
       settings: this.getSettings(),
     };
   }
@@ -897,6 +994,7 @@ class JsonFallbackBackend {
     if (Array.isArray(bundle.source_states)) bundle.source_states.forEach((x) => this.upsertSourceState(x.source_id, x));
     if (Array.isArray(bundle.danmaku_bindings)) bundle.danmaku_bindings.forEach((x) => this.upsertDanmakuBinding(x));
     if (Array.isArray(bundle.danmaku_series_bindings)) bundle.danmaku_series_bindings.forEach((x) => this.upsertDanmakuSeriesBinding(x));
+    if (Array.isArray(bundle.anime_source_bindings)) bundle.anime_source_bindings.forEach((x) => this.upsertAnimeSourceBinding(x));
     if (bundle.settings) this.updateSettings(bundle.settings);
   }
 

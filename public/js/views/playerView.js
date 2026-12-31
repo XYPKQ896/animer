@@ -9,6 +9,27 @@ import { SUPER_RES_MODES, SUPER_RES_MODE_MAP, SuperResEngine } from '../player/s
 
 const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
+function extractAliasesFromInfobox(infobox = []) {
+  if (!Array.isArray(infobox)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const row of infobox) {
+    const key = String(row?.key || '').trim();
+    if (!/(别名|中文名|^alias$)/i.test(key)) continue;
+    const parts = String(row?.value || '').split(/[\/、|,，\n]+/);
+    for (const part of parts) {
+      const clean = part.trim();
+      if (clean.length < 2 || clean.length > 36) continue;
+      const low = clean.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(clean);
+      if (out.length >= 6) return out;
+    }
+  }
+  return out;
+}
+
 export async function renderPlayerView(container, app, params = {}) {
   const animeId = String(params.id || '');
   const initialEpNum = Number(params.ep || 1);
@@ -42,34 +63,61 @@ export async function renderPlayerView(container, app, params = {}) {
     try {
       const preview = api.getSubjectPreview(animeId);
       const previewTitle = preview?.titleCn || preview?.title || '';
-      const [anime, preSrcRes] = await Promise.all([
+      const [anime, preMatchRes] = await Promise.all([
         api.getSubject(animeId),
-        previewTitle ? api.searchSources(previewTitle).catch(() => null) : Promise.resolve(null),
+        previewTitle
+          ? api
+              .smartMatchSources({
+                animeId,
+                titleCn: preview?.titleCn || '',
+                title: preview?.title || '',
+                airDate: preview?.airDate || '',
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
       ]);
       const displayTitle = anime.titleCn || anime.title || `番剧 #${animeId}`;
-      const srcRes =
-        preSrcRes && displayTitle === previewTitle ? preSrcRes : await api.searchSources(displayTitle);
-      const matches = srcRes.results || [];
+      const aliases = extractAliasesFromInfobox(anime.infobox);
+      const matchRes =
+        preMatchRes && displayTitle === previewTitle && (preMatchRes.recommended?.score || 0) >= 0.62
+          ? preMatchRes
+          : await api.smartMatchSources({
+              animeId,
+              titleCn: anime.titleCn || '',
+              title: anime.title || '',
+              aliases,
+              airDate: anime.airDate || '',
+            });
+      const matches = matchRes.results || [];
+      const rec = matchRes.recommended || null;
+      const binding = matchRes.binding || null;
 
       let chosenSrc =
-        matches.find((m) => m.sourceId === preferredSourceId && m.items.length > 0) ||
+        (preferredSourceId && matches.find((m) => m.sourceId === preferredSourceId && m.items.length > 0)) ||
+        (rec && matches.find((m) => m.sourceId === rec.sourceId && m.items.length > 0)) ||
         matches.find((m) => m.ok && m.items.length > 0) ||
         matches[0];
 
+      let chosenCand = null;
       let routes = [];
       if (chosenSrc && chosenSrc.items.length > 0) {
-        const cand = chosenSrc.items[0];
-        if (Array.isArray(cand.routes) && cand.routes.length > 0) {
-          routes = cand.routes;
+        let candIdx = 0;
+        if (rec && rec.sourceId === chosenSrc.sourceId && rec.candidateIndex < chosenSrc.items.length) {
+          candIdx = rec.candidateIndex;
+        }
+        chosenCand = chosenSrc.items[candIdx] || chosenSrc.items[0];
+        if (Array.isArray(chosenCand.routes) && chosenCand.routes.length > 0) {
+          routes = chosenCand.routes;
         } else {
-          const det = await api.getSourceDetail(chosenSrc.sourceId, cand.id);
+          const det = await api.getSourceDetail(chosenSrc.sourceId, chosenCand.id);
           routes = det.routes || [];
         }
       }
 
       let routeIdx = 0;
-      if (preferredRouteName && routes.length > 0) {
-        const foundIdx = routes.findIndex((r) => r.name === preferredRouteName);
+      const targetRouteName = preferredRouteName || rec?.routeName || binding?.route_name || '';
+      if (targetRouteName && routes.length > 0) {
+        const foundIdx = routes.findIndex((r) => r.name === targetRouteName);
         if (foundIdx >= 0) routeIdx = foundIdx;
       }
 
@@ -80,6 +128,9 @@ export async function renderPlayerView(container, app, params = {}) {
         anime,
         sourceId: chosenSrc?.sourceId || '',
         sourceName: chosenSrc?.sourceName || '',
+        candidateId: chosenCand?.id ? String(chosenCand.id) : '',
+        candidateTitle: chosenCand?.title || '',
+        binding,
         routes,
         routeIndex: routeIdx,
         episode: chosenEp,
@@ -113,6 +164,9 @@ export async function renderPlayerView(container, app, params = {}) {
   // Mutable playback state
   let currentSourceId = session.sourceId;
   let currentSourceName = session.sourceName;
+  let currentCandidateId = session.candidateId || '';
+  let currentCandidateTitle = session.candidateTitle || '';
+  let currentBinding = session.binding || null;
   let currentRoutes = session.routes || [];
   let currentRouteIndex = session.routeIndex || 0;
   let currentEpisode = session.episode;
@@ -125,10 +179,14 @@ export async function renderPlayerView(container, app, params = {}) {
   let activeSideTab = 'episodes';
   let theaterMode = false;
   let autoPlayNext = settings.autoPlayNext !== false;
+  let autoFailoverEnabled = settings.autoSourceFailover !== false;
+  const MAX_AUTO_FAILOVER_HOPS = 4;
+  const STARTUP_TIMEOUT_MS = 12000;
   let skipOpSeconds = Number(settings.skipOpSeconds || 85);
   let hideControlsTimer = null;
   let osdTimer = null;
   let waitingOverlayTimer = null;
+  let startupTimeoutTimer = null;
   let seekCommitTimer = null;
   let seekPersistTimer = null;
   let hoverPrefetchTimer = null;
@@ -141,6 +199,10 @@ export async function renderPlayerView(container, app, params = {}) {
   let streamLoadSeq = 0;
   let prefetchedNextKey = '';
   let lastSavedSec = -1;
+  let lastAttemptResumeAt = 0;
+  let isFailovering = false;
+  let failoverState = { epNum: null, triedKeys: new Set(), failedKeys: new Set(), attempts: 0, log: [] };
+  let routeDetailCache = new Map();
   let saveTimer = null;
   let isDestroyed = false;
 
@@ -920,9 +982,240 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   }
 
-  async function loadEpisodeStream(epObj, { preserveTime = null } = {}) {
+  function makeRouteKey(sourceId, candidateId, routeName) {
+    return `${sourceId || ''}::${candidateId || ''}::${routeName || ''}`;
+  }
+
+  function resetFailoverState(epNum = null) {
+    clearTimeout(startupTimeoutTimer);
+    startupTimeoutTimer = null;
+    isFailovering = false;
+    failoverState = {
+      epNum: epNum !== null ? Number(epNum) : null,
+      triedKeys: new Set(),
+      failedKeys: new Set(),
+      attempts: 0,
+      log: [],
+    };
+  }
+
+  function openSourcesSideTab() {
+    activeSideTab = 'sources';
+    container.querySelectorAll('#player-side-tabs .side-tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-side') === 'sources');
+    });
+    sideTabsIndicator.sync(true);
+    renderSidePanel();
+  }
+
+  async function ensureRoutesForCandidate(sourceId, cand) {
+    if (!cand) return [];
+    if (Array.isArray(cand.routes) && cand.routes.length > 0) return cand.routes;
+    const key = `${sourceId}::${cand.id}`;
+    if (routeDetailCache.has(key)) return routeDetailCache.get(key);
+    const det = await api.getSourceDetail(sourceId, cand.id);
+    const routes = det.routes || [];
+    routeDetailCache.set(key, routes);
+    return routes;
+  }
+
+  async function findNextFailoverTarget(epNum) {
+    const targetNum = Number(epNum);
+
+    // Step A: Try other untried routes within the current source first (zero extra API calls)
+    for (let rIdx = 0; rIdx < currentRoutes.length; rIdx++) {
+      if (rIdx === currentRouteIndex) continue;
+      const route = currentRoutes[rIdx];
+      const rKey = makeRouteKey(currentSourceId, currentCandidateId, route?.name || '');
+      if (failoverState.triedKeys.has(rKey)) continue;
+      const eps = route?.episodes || [];
+      const epMatch = eps.find((e) => Number(e.number) === targetNum);
+      if (epMatch) {
+        return {
+          sourceId: currentSourceId,
+          sourceName: currentSourceName,
+          candidateId: currentCandidateId,
+          candidateTitle: currentCandidateTitle,
+          routes: currentRoutes,
+          routeIndex: rIdx,
+          episode: epMatch,
+        };
+      }
+    }
+
+    // Step B: Lazily populate allSourceMatches if empty (e.g. cold deep-link without prior match list)
+    let matches = Array.isArray(session.allSourceMatches) ? session.allSourceMatches : [];
+    if (matches.length <= 1) {
+      try {
+        const res = await api.smartMatchSources({
+          animeId,
+          titleCn: anime.titleCn || '',
+          title: anime.title || '',
+          aliases: extractAliasesFromInfobox(anime.infobox),
+          airDate: anime.airDate || '',
+        });
+        if (Array.isArray(res.results) && res.results.length > 0) {
+          matches = res.results;
+          session.allSourceMatches = matches;
+        }
+      } catch {
+        // continue with whatever matches we have
+      }
+    }
+
+    // Pass 1: Prefer high/medium confidence matches (>= 0.42), Pass 2: remaining non-empty ok sources
+    const viableSources = matches.filter((s) => s.ok && Array.isArray(s.items) && s.items.length > 0);
+    const orderedSources = [
+      ...viableSources.filter((s) => Number(s.bestScore ?? 1) >= 0.42),
+      ...viableSources.filter((s) => Number(s.bestScore ?? 1) < 0.42),
+    ];
+
+    for (const src of orderedSources) {
+      if (isDestroyed) return null;
+      const cand = src.items[0];
+      if (!cand) continue;
+      let routes = [];
+      try {
+        routes = await ensureRoutesForCandidate(src.sourceId, cand);
+      } catch {
+        continue;
+      }
+      if (isDestroyed) return null;
+      for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+        const route = routes[rIdx];
+        const rKey = makeRouteKey(src.sourceId, String(cand.id || ''), route?.name || '');
+        if (failoverState.triedKeys.has(rKey)) continue;
+        const eps = route?.episodes || [];
+        const epMatch = eps.find((e) => Number(e.number) === targetNum);
+        if (epMatch) {
+          return {
+            sourceId: src.sourceId,
+            sourceName: src.sourceName,
+            candidateId: String(cand.id || ''),
+            candidateTitle: cand.title || '',
+            routes,
+            routeIndex: rIdx,
+            episode: epMatch,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function persistStickySourceBinding(sourceId, sourceName, candidateId, candidateTitle, routeName) {
+    if (!sourceId || !candidateId) return;
+    try {
+      const res = await api.saveSourceBinding({
+        animeId,
+        sourceId,
+        sourceName: sourceName || '',
+        candidateId: String(candidateId),
+        candidateTitle: candidateTitle || '',
+        routeName: routeName || '',
+      });
+      if (!isDestroyed) {
+        currentBinding = res.binding || null;
+        session.binding = currentBinding;
+      }
+    } catch {
+      // ignore non-critical binding failure
+    }
+  }
+
+  async function handleStreamFailure(reason, { myLoadSeq, preserveTime = null, epObj = currentEpisode } = {}) {
+    if (isDestroyed || myLoadSeq !== streamLoadSeq || isFailovering) return;
+    clearTimeout(startupTimeoutTimer);
+    startupTimeoutTimer = null;
+
+    const failedRouteName = currentRoutes[currentRouteIndex]?.name || '默认线路';
+    const failedKey = makeRouteKey(currentSourceId, currentCandidateId, failedRouteName);
+    failoverState.triedKeys.add(failedKey);
+    failoverState.failedKeys.add(failedKey);
+    failoverState.log.push({
+      sourceId: currentSourceId,
+      sourceName: currentSourceName || currentSourceId,
+      routeName: failedRouteName,
+      reason: String(reason || '播放异常'),
+    });
+
+    const keepTime =
+      preserveTime !== null && preserveTime > 1
+        ? preserveTime
+        : Number.isFinite(video.currentTime) && video.currentTime > 1
+          ? video.currentTime
+          : lastAttemptResumeAt;
+
+    if (autoFailoverEnabled && failoverState.attempts < MAX_AUTO_FAILOVER_HOPS && epObj) {
+      isFailovering = true;
+      showLoading(`当前线路异常（${reason}），正在自动查找备用线路/动漫源…`);
+      let nextTarget = null;
+      try {
+        nextTarget = await findNextFailoverTarget(epObj.number);
+      } finally {
+        isFailovering = false;
+      }
+      if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
+
+      if (nextTarget) {
+        failoverState.attempts += 1;
+        currentSourceId = nextTarget.sourceId;
+        currentSourceName = nextTarget.sourceName;
+        currentCandidateId = nextTarget.candidateId;
+        currentCandidateTitle = nextTarget.candidateTitle;
+        currentRoutes = nextTarget.routes;
+        currentRouteIndex = nextTarget.routeIndex;
+        session.sourceId = currentSourceId;
+        session.sourceName = currentSourceName;
+        session.candidateId = currentCandidateId;
+        session.candidateTitle = currentCandidateTitle;
+        session.routes = currentRoutes;
+        session.routeIndex = currentRouteIndex;
+
+        const nextRouteName = currentRoutes[currentRouteIndex]?.name || '备用线路';
+        showOsd(`自动容灾 (${failoverState.attempts}/${MAX_AUTO_FAILOVER_HOPS})：切换至 ${currentSourceName} · ${nextRouteName}`);
+        await loadEpisodeStream(nextTarget.episode, { preserveTime: keepTime, isAutoFailover: true });
+        return;
+      }
+    }
+
+    // All failover options exhausted or auto-failover disabled
+    hideLoading();
+    const triedCount = failoverState.log.length;
+    const summaryMsg =
+      triedCount > 1
+        ? `已尝试 ${triedCount} 条线路均失败（最近原因：${reason}）`
+        : `${reason}`;
+
+    container.querySelector('#player-stream-meta').innerHTML = `
+      <span class="tag tag-err">播放异常</span>
+      <span>${escapeHtml(summaryMsg)}</span>
+      <button type="button" class="btn btn-sm" id="meta-open-sources-btn" style="height:24px;padding:0 8px;font-size:11.5px">手动换源</button>
+    `;
+    container.querySelector('#meta-open-sources-btn')?.addEventListener('click', openSourcesSideTab);
+
+    showToast(`播放失败：${summaryMsg}`, {
+      duration: 6000,
+      actionLabel: '打开换源',
+      onAction: openSourcesSideTab,
+    });
+
+    if (activeSideTab === 'sources') {
+      renderSidePanel();
+    }
+  }
+
+  async function loadEpisodeStream(epObj, { preserveTime = null, isAutoFailover = false } = {}) {
     if (!epObj) return;
     const myLoadSeq = ++streamLoadSeq;
+    clearTimeout(startupTimeoutTimer);
+    startupTimeoutTimer = null;
+
+    if (!isAutoFailover) {
+      resetFailoverState(epObj.number);
+    }
+
     await persistProgress(true);
     if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
 
@@ -932,15 +1225,34 @@ export async function renderPlayerView(container, app, params = {}) {
     pendingSeekDelta = 0;
     lastTimeLabel = '';
 
+    const activeRouteName = currentRoutes[currentRouteIndex]?.name || '默认线路';
+    failoverState.epNum = Number(epObj.number);
+    failoverState.triedKeys.add(makeRouteKey(currentSourceId, currentCandidateId, activeRouteName));
+
     const epTitle = epObj.title || `第 ${epObj.number} 话`;
     app.setTopbarTitle(`${animeTitle} · ${epTitle}`);
     container.querySelector('#player-title-text').textContent = `${animeTitle} — ${epTitle}`;
-    showLoading(`正在从「${currentSourceName}」解析流地址…`);
+    showLoading(
+      isAutoFailover
+        ? `自动容灾切换至「${currentSourceName} · ${activeRouteName}」…`
+        : `正在从「${currentSourceName}」解析流地址…`
+    );
 
     if (streamController) {
       streamController.destroy();
       streamController = null;
     }
+
+    // Compute resume position upfront so failure during resolve/attach still preserves timestamp
+    const savedEntry = progressMap.get(Number(epObj.number));
+    let resumeAt = 0;
+    if (preserveTime !== null && preserveTime > 1) {
+      resumeAt = preserveTime;
+    } else if (savedEntry && savedEntry.position_sec > 2) {
+      const nearEnd = savedEntry.duration_sec > 0 && savedEntry.position_sec >= savedEntry.duration_sec - 3;
+      if (!nearEnd) resumeAt = savedEntry.position_sec;
+    }
+    lastAttemptResumeAt = resumeAt;
 
     try {
       let resolved = await api.resolveStream(currentSourceId, epObj.url);
@@ -953,7 +1265,7 @@ export async function renderPlayerView(container, app, params = {}) {
           const sniffedUrl = await window.__ANIMER_SNIFF_STREAM__(resolved.playPageUrl, resolved.headers || {});
           if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
           if (!sniffedUrl) {
-            throw new Error('原生 WebView 嗅探超时，未能捕获 .m3u8 / .mp4 地址，建议切换线路或其他动漫源');
+            throw new Error('原生 WebView 嗅探超时');
           }
           const reg = await api.registerProxyStream({
             url: sniffedUrl,
@@ -972,7 +1284,7 @@ export async function renderPlayerView(container, app, params = {}) {
             quality: 'WebView 自动嗅探',
           };
         } else {
-          throw new Error('该 Kazumi 播放页为动态 JS 渲染，请使用原生 Animer.app 客户端自动嗅探，或在右侧切换其他线路/源');
+          throw new Error('该播放页需原生 WebView 嗅探');
         }
       }
 
@@ -985,6 +1297,7 @@ export async function renderPlayerView(container, app, params = {}) {
         <span class="tag tag-blue">${resolved.type === 'hls' ? 'HLS .m3u8' : 'MP4 直链'}</span>
         <span>${escapeHtml(currentSourceName)} · ${escapeHtml(routeName)}</span>
         ${resolved.quality ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
+        ${isAutoFailover ? `<span class="tag tag-gold">自动容灾切换</span>` : ''}
         <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill" title="点击调整 GPU 实时超分辨率设置">超分</button>
         <button type="button" class="tag dmk-status-pill" id="player-danmaku-pill" title="点击打开右侧弹幕面板与诊断">弹幕加载中…</button>
       `;
@@ -998,16 +1311,6 @@ export async function renderPlayerView(container, app, params = {}) {
       });
       updateDanmakuStatusPill();
       updateSuperResUI();
-
-      // Determine exact resume position (preserveTime when switching source/route, else saved DB progress)
-      const savedEntry = progressMap.get(Number(epObj.number));
-      let resumeAt = 0;
-      if (preserveTime !== null && preserveTime > 1) {
-        resumeAt = preserveTime;
-      } else if (savedEntry && savedEntry.position_sec > 2) {
-        const nearEnd = savedEntry.duration_sec > 0 && savedEntry.position_sec >= savedEntry.duration_sec - 3;
-        if (!nearEnd) resumeAt = savedEntry.position_sec;
-      }
 
       const attached = await attachMediaStream(video, {
         url: resolved.proxyPath,
@@ -1028,14 +1331,28 @@ export async function renderPlayerView(container, app, params = {}) {
       }
       streamController = attached;
 
+      // Startup watchdog: if metadata fails to arrive within 12s (dead CDN / hung socket), trigger failover
+      startupTimeoutTimer = setTimeout(() => {
+        if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
+        if (video.readyState < 1) {
+          handleStreamFailure('视频流连接超时 (12s)', { myLoadSeq, preserveTime: resumeAt, epObj });
+        }
+      }, STARTUP_TIMEOUT_MS);
+
       const onMetaLoaded = () => {
         if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
+        clearTimeout(startupTimeoutTimer);
+        startupTimeoutTimer = null;
         hideLoading();
         if (resumeAt > 0.5 && (!video.duration || resumeAt < video.duration - 1)) {
           if (!attached.handledStartPosition) {
             video.currentTime = resumeAt;
           }
-          if (preserveTime !== null) {
+          if (isAutoFailover) {
+            showToast(`原线路异常，已自动切换至「${currentSourceName} · ${routeName}」（进度保留在 ${formatTime(resumeAt)}）`, {
+              duration: 4600,
+            });
+          } else if (preserveTime !== null) {
             showToast(`已切换线路，进度保留在 ${formatTime(resumeAt)}`);
           } else {
             showToast(`已从 ${formatTime(resumeAt)} 继续播放`, {
@@ -1047,6 +1364,8 @@ export async function renderPlayerView(container, app, params = {}) {
               },
             });
           }
+        } else if (isAutoFailover) {
+          showToast(`原线路异常，已自动切换至「${currentSourceName} · ${routeName}」`, { duration: 4200 });
         }
         updateTimeUI({ force: true });
         video.play().catch(() => {
@@ -1059,19 +1378,12 @@ export async function renderPlayerView(container, app, params = {}) {
 
       // Update side panel & load danmaku asynchronously without blocking video startup
       renderSidePanel();
-      loadDanmakuForCurrentEpisode();
+      if (!isAutoFailover) {
+        loadDanmakuForCurrentEpisode();
+      }
     } catch (err) {
       if (isDestroyed || myLoadSeq !== streamLoadSeq) return;
-      hideLoading();
-      showToast(`流加载失败：${err.message}`, {
-        duration: 4800,
-        actionLabel: '重试',
-        onAction: () => loadEpisodeStream(epObj, { preserveTime }),
-      });
-      container.querySelector('#player-stream-meta').innerHTML = `
-        <span class="tag tag-err">解析失败</span>
-        <span>${escapeHtml(err.message)}</span>
-      `;
+      await handleStreamFailure(err?.message || '流解析失败', { myLoadSeq, preserveTime: resumeAt, epObj });
     }
   }
 
@@ -1161,35 +1473,78 @@ export async function renderPlayerView(container, app, params = {}) {
     if (activeSideTab === 'sources') {
       const matches = session.allSourceMatches || [];
       sideBody.innerHTML = `
+        <div class="failover-toggle-row">
+          <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-primary);cursor:pointer">
+            <input type="checkbox" id="toggle-auto-failover" ${autoFailoverEnabled ? 'checked' : ''} />
+            <span>播放异常自动切线/换源</span>
+          </label>
+          <span class="tag ${autoFailoverEnabled ? 'tag-ok' : ''}" style="font-size:10.5px">${autoFailoverEnabled ? '容灾开启' : '手动'}</span>
+        </div>
+
+        ${
+          currentBinding
+            ? `<div class="smart-match-bar" style="padding:7px 10px;margin-bottom:12px;font-size:11.5px">
+                 <span>已记住：<strong>${escapeHtml(currentBinding.source_name || currentBinding.source_id)}</strong></span>
+                 <button type="button" class="btn btn-ghost btn-sm" id="player-clear-binding-btn" style="height:22px;padding:0 6px;font-size:11px">取消记忆</button>
+               </div>`
+            : ''
+        }
+
+        ${
+          failoverState.log.length > 0
+            ? `<div class="failover-log-box">
+                 <div class="failover-log-title">本集已自动跳过 ${failoverState.log.length} 条异常线路</div>
+                 ${failoverState.log
+                   .slice(-4)
+                   .map(
+                     (item) =>
+                       `<div class="failover-log-item">• ${escapeHtml(item.sourceName)} / ${escapeHtml(item.routeName)}：${escapeHtml(item.reason)}</div>`
+                   )
+                   .join('')}
+               </div>`
+            : ''
+        }
+
         <div style="margin-bottom:16px">
-          <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:8px">当前源线路（切换保留播放秒数）</div>
+          <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:8px">当前源线路（切换保留秒数并记住选源）</div>
           <div style="display:flex;flex-direction:column;gap:6px">
             ${currentRoutes
-              .map(
-                (r, idx) => `
-                <button class="pill-tab ${idx === currentRouteIndex ? 'active' : ''}" data-switch-route="${idx}" style="justify-content:space-between;width:100%">
-                  <span>${escapeHtml(r.name)}</span>
-                  <span style="opacity:0.7" class="tabular">${r.episodes.length} 集</span>
-                </button>`
-              )
+              .map((r, idx) => {
+                const rKey = makeRouteKey(currentSourceId, currentCandidateId, r.name);
+                const failed = failoverState.failedKeys.has(rKey);
+                return `
+                  <button class="pill-tab ${idx === currentRouteIndex ? 'active' : ''}" data-switch-route="${idx}" style="justify-content:space-between;width:100%">
+                    <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.name)}</span>
+                    <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                      ${failed ? `<span class="tag tag-err" style="padding:1px 5px;font-size:10px">本次异常</span>` : ''}
+                      <span style="opacity:0.7" class="tabular">${r.episodes.length} 集</span>
+                    </span>
+                  </button>`;
+              })
               .join('')}
           </div>
         </div>
 
         <div style="margin-bottom:16px">
-          <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:8px">切换其他动漫源</div>
+          <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:8px">切换其他动漫源（按匹配度与优先级排序）</div>
           <div style="display:flex;flex-direction:column;gap:6px">
             ${
               matches.length === 0
                 ? `<div style="font-size:12.5px;color:var(--text-tertiary)">暂无其他可用源</div>`
                 : matches
-                    .map(
-                      (src, idx) => `
-                      <button class="pill-tab ${src.sourceId === currentSourceId ? 'active' : ''}" data-switch-source="${idx}" ${!src.ok || src.items.length === 0 ? 'disabled' : ''} style="justify-content:space-between;width:100%">
-                        <span>${escapeHtml(src.sourceName)}</span>
-                        <span style="opacity:0.7">${src.ok ? `${src.items.length} 条` : '不可用'}</span>
-                      </button>`
-                    )
+                    .map((src, idx) => {
+                      const pct = src.ok && src.items.length > 0 && typeof src.bestScore === 'number'
+                        ? Math.round(src.bestScore * 100)
+                        : null;
+                      const scoreCls = pct !== null ? (pct >= 72 ? 'match-high' : pct >= 45 ? 'match-med' : 'match-low') : '';
+                      return `
+                        <button class="pill-tab ${src.sourceId === currentSourceId ? 'active' : ''}" data-switch-source="${idx}" ${!src.ok || src.items.length === 0 ? 'disabled' : ''} style="justify-content:space-between;width:100%">
+                          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
+                          <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                            ${pct !== null ? `<span class="match-score-pill ${scoreCls} tabular">${pct}%</span>` : `<span style="opacity:0.7">${src.ok ? `${src.items.length} 条` : '不可用'}</span>`}
+                          </span>
+                        </button>`;
+                    })
                     .join('')
             }
           </div>
@@ -1202,39 +1557,70 @@ export async function renderPlayerView(container, app, params = {}) {
         }
       `;
 
+      sideBody.querySelector('#toggle-auto-failover')?.addEventListener('change', (e) => {
+        autoFailoverEnabled = e.target.checked;
+        api.updateSettings({ autoSourceFailover: autoFailoverEnabled }).catch(() => {});
+        showToast(autoFailoverEnabled ? '已开启播放异常自动容灾切源' : '已关闭自动切源，异常时仅提示');
+        renderSidePanel();
+      });
+
+      sideBody.querySelector('#player-clear-binding-btn')?.addEventListener('click', async () => {
+        try {
+          await api.deleteSourceBinding(animeId);
+          currentBinding = null;
+          session.binding = null;
+          showToast('已取消本番选源记忆');
+          renderSidePanel();
+        } catch (err) {
+          showToast(`操作失败：${err.message}`);
+        }
+      });
+
       sideBody.querySelectorAll('[data-switch-route]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const newIdx = Number(btn.getAttribute('data-switch-route'));
-          if (newIdx === currentRouteIndex) return;
+          if (newIdx === currentRouteIndex && !failoverState.failedKeys.has(makeRouteKey(currentSourceId, currentCandidateId, currentRoutes[newIdx]?.name))) {
+            return;
+          }
           const keepTime = video.currentTime || 0;
           currentRouteIndex = newIdx;
+          session.routeIndex = newIdx;
+          const nextRouteName = currentRoutes[newIdx]?.name || '';
+          persistStickySourceBinding(currentSourceId, currentSourceName, currentCandidateId, currentCandidateTitle, nextRouteName);
           const newEps = currentRoutes[newIdx]?.episodes || [];
           const matchedEp = newEps.find((e) => Number(e.number) === Number(currentEpisode?.number)) || newEps[0];
-          if (matchedEp) loadEpisodeStream(matchedEp, { preserveTime: keepTime });
+          if (matchedEp) loadEpisodeStream(matchedEp, { preserveTime: keepTime, isAutoFailover: false });
         });
       });
 
       sideBody.querySelectorAll('[data-switch-source]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const src = matches[Number(btn.getAttribute('data-switch-source'))];
-          if (!src || src.sourceId === currentSourceId || !src.items.length) return;
+          if (!src || !src.items.length) return;
+          if (src.sourceId === currentSourceId && currentStream) return;
           const keepTime = video.currentTime || 0;
           try {
             const cand = src.items[0];
-            const routes =
-              Array.isArray(cand.routes) && cand.routes.length > 0
-                ? cand.routes
-                : (await api.getSourceDetail(src.sourceId, cand.id)).routes || [];
+            const routes = await ensureRoutesForCandidate(src.sourceId, cand);
             if (!routes.length) {
               showToast('该源未解析出线路');
               return;
             }
             currentSourceId = src.sourceId;
             currentSourceName = src.sourceName;
+            currentCandidateId = String(cand.id || '');
+            currentCandidateTitle = cand.title || '';
             currentRoutes = routes;
             currentRouteIndex = 0;
+            session.sourceId = currentSourceId;
+            session.sourceName = currentSourceName;
+            session.candidateId = currentCandidateId;
+            session.candidateTitle = currentCandidateTitle;
+            session.routes = currentRoutes;
+            session.routeIndex = 0;
+            persistStickySourceBinding(currentSourceId, currentSourceName, currentCandidateId, currentCandidateTitle, routes[0]?.name || '');
             const matchedEp = routes[0].episodes.find((e) => Number(e.number) === Number(currentEpisode?.number)) || routes[0].episodes[0];
-            if (matchedEp) loadEpisodeStream(matchedEp, { preserveTime: keepTime });
+            if (matchedEp) loadEpisodeStream(matchedEp, { preserveTime: keepTime, isAutoFailover: false });
           } catch (err) {
             showToast(`切源失败：${err.message}`);
           }
@@ -1771,8 +2157,16 @@ export async function renderPlayerView(container, app, params = {}) {
   video.addEventListener('timeupdate', () => updateTimeUI());
   video.addEventListener('progress', () => updateTimeUI());
   video.addEventListener('waiting', () => scheduleBufferingOverlay('正在缓冲视频流…'));
-  video.addEventListener('playing', hideLoading);
-  video.addEventListener('canplay', hideLoading);
+  video.addEventListener('playing', () => {
+    clearTimeout(startupTimeoutTimer);
+    startupTimeoutTimer = null;
+    hideLoading();
+  });
+  video.addEventListener('canplay', () => {
+    clearTimeout(startupTimeoutTimer);
+    startupTimeoutTimer = null;
+    hideLoading();
+  });
   video.addEventListener('ended', () => {
     persistProgress(true);
     if (autoPlayNext) {
@@ -1783,15 +2177,10 @@ export async function renderPlayerView(container, app, params = {}) {
     }
   });
   video.addEventListener('animer-hls-error', (e) => {
-    hideLoading();
-    showToast(`播放异常：${e.detail}`, {
-      duration: 6000,
-      actionLabel: '重试',
-      onAction: () => {
-        if (currentEpisode) {
-          loadEpisodeStream(currentEpisode, { preserveTime: video.currentTime || 0 });
-        }
-      },
+    handleStreamFailure(e.detail || '播放异常', {
+      myLoadSeq: streamLoadSeq,
+      preserveTime: video.currentTime || 0,
+      epObj: currentEpisode,
     });
   });
   video.addEventListener('click', togglePlay);
@@ -2319,6 +2708,7 @@ export async function renderPlayerView(container, app, params = {}) {
     clearTimeout(hideControlsTimer);
     clearTimeout(osdTimer);
     clearTimeout(waitingOverlayTimer);
+    clearTimeout(startupTimeoutTimer);
     clearTimeout(seekCommitTimer);
     clearTimeout(seekPersistTimer);
     clearTimeout(hoverPrefetchTimer);

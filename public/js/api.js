@@ -150,23 +150,29 @@ export const api = {
     invalidateAfter(request('/api/sources/reload', { method: 'POST' }), [
       'sources:',
       'sourceSearch:',
+      'smartMatch:',
       'sourceDetail:',
       'stream:',
     ]),
   checkAllSourcesHealth: () =>
-    invalidateAfter(request('/api/sources/health', { method: 'POST' }), ['sources:']),
+    invalidateAfter(request('/api/sources/health', { method: 'POST' }), ['sources:', 'smartMatch:']),
   checkSourceHealth: (id) =>
-    invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}/health`, { method: 'POST' }), ['sources:']),
+    invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}/health`, { method: 'POST' }), ['sources:', 'smartMatch:']),
   updateSource: (id, patch) =>
     invalidateAfter(
       request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
+      ['sources:', 'sourceSearch:', 'smartMatch:', 'sourceDetail:', 'stream:']
+    ),
+  reorderSources: (orderedIds) =>
+    invalidateAfter(
+      request('/api/sources/reorder', { method: 'POST', body: JSON.stringify({ orderedIds }) }),
+      ['sources:', 'sourceSearch:', 'smartMatch:']
     ),
   getSourceCode: (id) => request(`/api/sources/${encodeURIComponent(id)}/code`),
   saveCustomSource: (fileName, content) =>
     invalidateAfter(
       request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
+      ['sources:', 'sourceSearch:', 'smartMatch:', 'sourceDetail:', 'stream:']
     ),
   previewRuleImport: ({ rawText = '', subscriptionUrl = '' }) =>
     request('/api/sources/import/preview', {
@@ -179,7 +185,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ items, disableBuiltinDemo }),
       }),
-      ['sources:', 'sourceSearch:', 'sourceDetail:', 'stream:']
+      ['sources:', 'sourceSearch:', 'smartMatch:', 'sourceDetail:', 'stream:']
     ),
   registerProxyStream: ({ url, headers = {}, type = 'auto' }) =>
     request('/api/proxy/register', {
@@ -199,11 +205,57 @@ export const api = {
     invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }), [
       'sources:',
       'sourceSearch:',
+      'smartMatch:',
       'sourceDetail:',
       'stream:',
     ]),
   openSourcesDir: (scope = 'user') =>
     request('/api/sources/open-dir', { method: 'POST', body: JSON.stringify({ scope }) }),
+  smartMatchSources: (payload = {}, { force = false } = {}) => {
+    const body = {
+      animeId: String(payload.animeId || '').trim(),
+      titleCn: String(payload.titleCn || '').trim(),
+      title: String(payload.title || '').trim(),
+      aliases: Array.isArray(payload.aliases) ? payload.aliases : [],
+      airDate: String(payload.airDate || '').trim(),
+      keyword: String(payload.keyword || '').trim(),
+      sourceIds: Array.isArray(payload.sourceIds) ? payload.sourceIds : null,
+      autoFallback: payload.autoFallback !== false,
+    };
+    const key = `smartMatch:${body.animeId}|${body.keyword.toLowerCase()}|${body.titleCn.toLowerCase()}|${body.title.toLowerCase()}|${body.aliases.join(',').toLowerCase()}|${body.autoFallback ? 1 : 0}`;
+    if (!force) {
+      const hit = peekCache(key);
+      if (hit !== null) return Promise.resolve(hit);
+      if (inflightRequests.has(key)) return inflightRequests.get(key);
+    }
+    const promise = request('/api/sources/smart-match', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+      .then((data) => {
+        responseCache.set(key, { data, expiresAt: Date.now() + 90 * 1000 });
+        return data;
+      })
+      .finally(() => {
+        if (inflightRequests.get(key) === promise) {
+          inflightRequests.delete(key);
+        }
+      });
+    inflightRequests.set(key, promise);
+    return promise;
+  },
+  getSourceBinding: (animeId) =>
+    cachedRequest(`sourceBinding:${animeId}`, `/api/sources/binding/${encodeURIComponent(animeId)}`, 60 * 1000),
+  saveSourceBinding: (payload) =>
+    invalidateAfter(
+      request('/api/sources/binding', { method: 'POST', body: JSON.stringify(payload) }),
+      ['smartMatch:', 'sourceBinding:']
+    ),
+  deleteSourceBinding: (animeId) =>
+    invalidateAfter(
+      request(`/api/sources/binding/${encodeURIComponent(animeId)}`, { method: 'DELETE' }),
+      ['smartMatch:', 'sourceBinding:']
+    ),
   searchSources: (q, ids = null) => {
     const cleanQ = String(q || '').trim();
     const qs = new URLSearchParams({ q: cleanQ });

@@ -232,6 +232,62 @@ export async function createAppServer(overrides = {}) {
       sendJson(res, 200, externalPlayerService.revealDirectory(target));
       return true;
     }
+    if (pathname === '/api/sources/smart-match' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await sourceManager.smartMatchAcrossSources({
+        animeId: body.animeId || '',
+        titleCn: body.titleCn || '',
+        title: body.title || '',
+        aliases: Array.isArray(body.aliases) ? body.aliases : [],
+        airDate: body.airDate || '',
+        keyword: body.keyword || '',
+        sourceIds: Array.isArray(body.sourceIds) ? body.sourceIds : null,
+        autoFallback: body.autoFallback !== false,
+      });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/sources/reorder' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.orderedIds)) {
+        sendError(res, 400, '缺少 orderedIds 数组');
+        return true;
+      }
+      const sources = sourceManager.reorderSources(body.orderedIds);
+      sendJson(res, 200, { ok: true, sources });
+      return true;
+    }
+    if (pathname === '/api/sources/binding' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.animeId || !body.sourceId || !body.candidateId) {
+        sendError(res, 400, '缺少 animeId、sourceId 或 candidateId');
+        return true;
+      }
+      const binding = store.upsertAnimeSourceBinding({
+        anime_id: body.animeId,
+        source_id: body.sourceId,
+        source_name: body.sourceName || '',
+        candidate_id: body.candidateId,
+        candidate_title: body.candidateTitle || '',
+        route_name: body.routeName || '',
+        custom_keyword: body.customKeyword || '',
+      });
+      sendJson(res, 200, { ok: true, binding });
+      return true;
+    }
+    const srcBindingMatch = /^\/api\/sources\/binding\/([^/]+)$/.exec(pathname);
+    if (srcBindingMatch) {
+      const targetAnimeId = decodeURIComponent(srcBindingMatch[1]);
+      if (method === 'GET') {
+        sendJson(res, 200, { binding: store.getAnimeSourceBinding(targetAnimeId) });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const deleted = store.deleteAnimeSourceBinding(targetAnimeId);
+        sendJson(res, 200, { ok: true, deleted });
+        return true;
+      }
+    }
 
     const srcActionMatch = /^\/api\/sources\/([^/]+)(?:\/([^/]+))?$/.exec(pathname);
     if (srcActionMatch) {
