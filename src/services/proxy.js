@@ -1154,6 +1154,46 @@ export function createProxyService(config = {}) {
     res.end(entry.buf);
   }
 
+  function resolveUpgradedImageUrl(rawUrl) {
+    const httpsUrl = String(rawUrl || '').replace(/^http:\/\/(lain\.bgm\.tv\/)/i, 'https://$1');
+    // Upgrade blurry legacy Bangumi thumbnails (/pic/cover/c|m|s|g/ or /r/100|200|400/) to crisp 800px HD
+    const legacyThumb = /^(https:\/\/lain\.bgm\.tv)(?:\/r\/(?:100|200|400))?\/pic\/cover\/[cmsg]\/(.+)$/i.exec(httpsUrl);
+    if (legacyThumb) {
+      return `${legacyThumb[1]}/r/800/pic/cover/l/${legacyThumb[2]}`;
+    }
+    const lowResResize = /^(https:\/\/lain\.bgm\.tv)\/r\/(?:100|200|400)\/pic\/cover\/l\/(.+)$/i.exec(httpsUrl);
+    if (lowResResize) {
+      return `${lowResResize[1]}/r/800/pic/cover/l/${lowResResize[2]}`;
+    }
+    return rawUrl;
+  }
+
+  async function fetchImagePayload(imgUrl, referer) {
+    const { upRes } = await requestUpstream(imgUrl, 'GET', {
+      'User-Agent': DEFAULT_USER_AGENT,
+      Referer: referer,
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    });
+    const status = upRes.statusCode || 502;
+    const contentType = String(upRes.headers['content-type'] || 'image/jpeg');
+    const chunks = [];
+    let total = 0;
+    let overflow = false;
+    for await (const chunk of upRes) {
+      total += chunk.length;
+      if (total > MAX_SINGLE_IMAGE_BYTES) {
+        overflow = true;
+        upRes.destroy();
+        break;
+      }
+      chunks.push(chunk);
+    }
+    if (overflow) {
+      throw new Error('Image exceeds 4MB proxy cache limit');
+    }
+    return { status, buf: Buffer.concat(chunks), contentType };
+  }
+
   async function handleImageProxy(req, res, urlObj) {
     setCorsHeaders(res);
     const targetUrl = urlObj.searchParams.get('url');
@@ -1163,8 +1203,9 @@ export function createProxyService(config = {}) {
       return;
     }
 
-    const referer = urlObj.searchParams.get('referer') || new URL(targetUrl).origin + '/';
-    const cacheKey = crypto.createHash('sha256').update(`${targetUrl}|${referer}`).digest('hex');
+    const effectiveUrl = resolveUpgradedImageUrl(targetUrl);
+    const referer = urlObj.searchParams.get('referer') || new URL(effectiveUrl).origin + '/';
+    const cacheKey = crypto.createHash('sha256').update(`${effectiveUrl}|${referer}`).digest('hex');
 
     // L1 memory hit
     const memHit = getMemImage(cacheKey);
@@ -1184,29 +1225,20 @@ export function createProxyService(config = {}) {
     let inflightPromise = imageInflight.get(cacheKey);
     if (!inflightPromise) {
       inflightPromise = (async () => {
-        const { upRes } = await requestUpstream(targetUrl, 'GET', {
-          'User-Agent': DEFAULT_USER_AGENT,
-          Referer: referer,
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        });
-        const status = upRes.statusCode || 502;
-        const contentType = String(upRes.headers['content-type'] || 'image/jpeg');
-        const chunks = [];
-        let total = 0;
-        let overflow = false;
-        for await (const chunk of upRes) {
-          total += chunk.length;
-          if (total > MAX_SINGLE_IMAGE_BYTES) {
-            overflow = true;
-            upRes.destroy();
-            break;
+        let fetched;
+        try {
+          fetched = await fetchImagePayload(effectiveUrl, referer);
+        } catch (err) {
+          if (effectiveUrl !== targetUrl) {
+            fetched = await fetchImagePayload(targetUrl, referer);
+          } else {
+            throw err;
           }
-          chunks.push(chunk);
         }
-        if (overflow) {
-          throw new Error('Image exceeds 4MB proxy cache limit');
+        if (effectiveUrl !== targetUrl && (fetched.status !== 200 || fetched.buf.length === 0)) {
+          fetched = await fetchImagePayload(targetUrl, referer);
         }
-        const buf = Buffer.concat(chunks);
+        const { status, buf, contentType } = fetched;
         const etag = `"${cacheKey.slice(0, 16)}-${buf.length}"`;
         if (status === 200 && buf.length > 0 && /^image\//i.test(contentType)) {
           const entry = { buf, contentType, etag, cachedAt: Date.now() };

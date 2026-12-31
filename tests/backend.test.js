@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAppServer } from '../src/server.js';
+import { upgradeBangumiCoverUrl } from '../src/services/bangumi.js';
 import { generateDandanSignature, parseBilibiliXml } from '../src/services/danmaku.js';
 
 async function startMockServer(handler) {
@@ -693,5 +694,21 @@ test('Animer end-to-end backend verification', async (t) => {
     });
     assert.equal(mpvOff.superResShader, null);
     assert.ok(!mpvOff.args.some((a) => a.includes('--glsl-shaders')));
+  });
+
+  await t.test('13. Bangumi cover URL normalizer upgrades blurry 150px legacy thumbnails to 800px Retina HD', () => {
+    assert.equal(
+      upgradeBangumiCoverUrl('http://lain.bgm.tv/pic/cover/c/fc/d2/449346_0ql6W.jpg'),
+      'https://lain.bgm.tv/r/800/pic/cover/l/fc/d2/449346_0ql6W.jpg'
+    );
+    assert.equal(
+      upgradeBangumiCoverUrl('http://lain.bgm.tv/pic/cover/l/fc/d2/449346_0ql6W.jpg'),
+      'https://lain.bgm.tv/r/800/pic/cover/l/fc/d2/449346_0ql6W.jpg'
+    );
+    assert.equal(
+      upgradeBangumiCoverUrl('https://lain.bgm.tv/r/400/pic/cover/l/13/c5/400602_ZI8Y9.jpg'),
+      'https://lain.bgm.tv/r/800/pic/cover/l/13/c5/400602_ZI8Y9.jpg'
+    );
+    assert.equal(upgradeBangumiCoverUrl('/demo-upstream/posters/frieren.svg'), '/demo-upstream/posters/frieren.svg');
   });
 });

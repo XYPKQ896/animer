@@ -224,23 +224,37 @@ const OFFLINE_CATALOG = [
   },
 ];
 
-function normalizeCoverUrl(images = {}, preferLarge = false) {
-  const raw = preferLarge
-    ? images?.large || images?.common || images?.medium || images?.grid || images?.small || ''
-    : images?.common || images?.large || images?.medium || images?.grid || images?.small || '';
+export function upgradeBangumiCoverUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/demo-upstream/')) return s;
+  // Normalize http -> https and upgrade legacy Bangumi thumbnails (e.g. /pic/cover/c/... which is only 150px!)
+  // or /r/100|/r/200|/r/400 to Bangumi's crisp 800px Retina HD resize tier (/r/800/pic/cover/l/...)
+  const httpsUrl = s.replace(/^http:\/\/(lain\.bgm\.tv\/)/i, 'https://$1');
+  const bgmMatch = /^(https:\/\/lain\.bgm\.tv)(?:\/r\/\d+)?\/pic\/cover\/[lcmsg]\/(.+)$/i.exec(httpsUrl);
+  if (bgmMatch) {
+    return `${bgmMatch[1]}/r/800/pic/cover/l/${bgmMatch[2]}`;
+  }
+  return httpsUrl;
+}
+
+function normalizeCoverUrl(images = {}) {
+  const raw = images?.large || images?.medium || images?.common || images?.grid || images?.small || '';
   if (!raw) return '';
   if (raw.startsWith('/demo-upstream/')) return raw;
-  return `/api/proxy/image?url=${encodeURIComponent(raw)}`;
+  const upgraded = upgradeBangumiCoverUrl(raw);
+  return `/api/proxy/image?url=${encodeURIComponent(upgraded)}`;
 }
 
 function normalizeSubjectCard(raw) {
+  const coverUrl = raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images);
   return {
     id: String(raw.id),
     title: raw.name || '',
     titleCn: raw.name_cn || raw.name || '',
-    cover: raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images, false),
-    coverLarge: raw.posterSlug ? `/demo-upstream/posters/${raw.posterSlug}.svg` : normalizeCoverUrl(raw.images, true),
-    rawCover: raw.images?.large || raw.images?.common || '',
+    cover: coverUrl,
+    coverLarge: coverUrl,
+    rawCover: upgradeBangumiCoverUrl(raw.images?.large || raw.images?.medium || raw.images?.common || ''),
     score: Number(raw.rating?.score ?? raw.score ?? 0),
     rank: raw.rating?.rank ?? raw.rank ?? null,
     ratingTotal: raw.rating?.total ?? 0,
@@ -328,7 +342,7 @@ export function createBangumiService(config, store) {
   }
 
   async function getCalendar(forceRefresh = false) {
-    const cacheKey = 'bgm:calendar';
+    const cacheKey = 'bgm:calendar:v2';
     if (!forceRefresh) {
       const entry = typeof store.getCacheEntry === 'function'
         ? store.getCacheEntry(cacheKey, { allowExpired: true })
@@ -357,7 +371,7 @@ export function createBangumiService(config, store) {
     const q = String(keyword || '').trim();
     if (!q) return { source: 'bangumi', offline: false, total: 0, items: [] };
 
-    const cacheKey = `bgm:search:${sort}:${limit}:${offset}:${q.toLowerCase()}`;
+    const cacheKey = `bgm:search:v2:${sort}:${limit}:${offset}:${q.toLowerCase()}`;
     const cached = store.getCache(cacheKey);
     if (cached) return cached;
 
@@ -462,7 +476,7 @@ export function createBangumiService(config, store) {
 
   async function getSubjectDetail(subjectId) {
     const id = String(subjectId).trim();
-    const cacheKey = `bgm:subject:${id}`;
+    const cacheKey = `bgm:subject:v2:${id}`;
     const entry = typeof store.getCacheEntry === 'function'
       ? store.getCacheEntry(cacheKey, { allowExpired: true })
       : (() => {
