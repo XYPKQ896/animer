@@ -40,7 +40,7 @@ export function createConfig(overrides = {}) {
 
   return {
     appName: 'Animer',
-    version: '1.8.13',
+    version: '1.8.14',
     host,
     port,
     apiToken: overrides.apiToken || process.env.ANIMER_API_TOKEN || crypto.randomBytes(24).toString('hex'),
@@ -56,11 +56,13 @@ export function createConfig(overrides = {}) {
     dataDir,
     dbPath: path.join(dataDir, 'animer.db'),
     jsonFallbackPath: path.join(dataDir, 'animer-store.json'),
+    keychainService: overrides.keychainService || process.env.ANIMER_KEYCHAIN_SERVICE || 'com.xypkq.animer',
+    icloudBackupDir: overrides.icloudBackupDir || process.env.ANIMER_ICLOUD_DIR || '',
     appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
     parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: overrides.bangumiBaseUrl || process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
     githubApiBase: overrides.githubApiBase || 'https://api.github.com',
-    bangumiUserAgent: 'XYPKQ896/animer/1.8.13 (https://github.com/XYPKQ896/animer)',
+    bangumiUserAgent: 'XYPKQ896/animer/1.8.14 (https://github.com/XYPKQ896/animer)',
     dandanplayBaseUrl: overrides.dandanplayBaseUrl || process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     bilibiliApiBase: overrides.bilibiliApiBase || process.env.BILIBILI_API_BASE || 'https://api.bilibili.com',
     bilibiliCommentBase: overrides.bilibiliCommentBase || process.env.BILIBILI_COMMENT_BASE || 'https://comment.bilibili.com',

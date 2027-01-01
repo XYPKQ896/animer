@@ -240,7 +240,7 @@ test('Modular CSS integrity: all @import modules exist, balance braces, and serv
   const entryContent = fs.readFileSync(entryPath, 'utf8');
 
   const imports = [...entryContent.matchAll(/@import\s+url\(['"]\.\/([^'"]+\.css)['"]\);/g)].map((m) => m[1]);
-  assert.equal(imports.length, 9, `Expected 9 modular CSS imports, got ${imports.length}`);
+  assert.equal(imports.length, 10, `Expected 10 modular CSS imports, got ${imports.length}`);
 
   for (const file of imports) {
     const abs = path.join(cssDir, file);

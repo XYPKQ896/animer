@@ -9,9 +9,12 @@ import { createBangumiSyncService } from './services/bangumiSync.js';
 import { createDanmakuService } from './services/danmaku.js';
 import { handleDemoUpstream } from './services/demoUpstream.js';
 import { createExternalPlayerService } from './services/externalPlayer.js';
+import { createICloudSyncService } from './services/icloudSync.js';
+import { createKeychainService } from './services/keychain.js';
 import { createProxyService } from './services/proxy.js';
 import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
+import { createStatsService } from './services/stats.js';
 import { createUpdaterService } from './services/updater.js';
 import { createLogger } from './utils/logger.js';
 import {
@@ -121,6 +124,8 @@ export async function createAppServer(overrides = {}) {
   const config = createConfig(overrides);
   const logger = createLogger({ dataDir: config.dataDir });
   const store = createStore(config);
+  const keychainService = createKeychainService(config, logger, overrides.keychainDeps || {});
+  store.attachSecretStore(keychainService);
 
   let actualOrigin = `http://${config.host}:${config.port}`;
   let boundPort = config.port;
@@ -137,6 +142,8 @@ export async function createAppServer(overrides = {}) {
   const danmakuService = createDanmakuService(config, store);
   const externalPlayerService = createExternalPlayerService(store, config);
   const updaterService = createUpdaterService(config, store);
+  const statsService = createStatsService(config, store, bangumiService, logger);
+  const icloudSyncService = createICloudSyncService(config, store, sourceManager, logger);
 
   await sourceManager.reload();
 
@@ -625,6 +632,7 @@ export async function createAppServer(overrides = {}) {
       }
       const saved = store.upsertFavorite(body);
       bangumiSyncService.maybeAutoPushFavorite(saved.anime_id, saved.status);
+      icloudSyncService.scheduleAutoBackup('favorite-updated');
       sendJson(res, 200, { item: saved });
       return true;
     }
@@ -657,6 +665,7 @@ export async function createAppServer(overrides = {}) {
       if (Number(saved.duration_sec || 0) > 30 && Number(saved.position_sec || 0) / Number(saved.duration_sec) >= 0.85) {
         bangumiSyncService.maybeAutoPushEpisode(saved.anime_id, saved.episode_number);
       }
+      icloudSyncService.scheduleAutoBackup('progress-updated');
       sendJson(res, 200, { item: saved });
       return true;
     }
@@ -687,7 +696,59 @@ export async function createAppServer(overrides = {}) {
     if (pathname === '/api/settings' && method === 'PATCH') {
       const body = await readJsonBody(req);
       const updated = store.updateSettings(body);
+      icloudSyncService.scheduleAutoBackup('settings-updated');
       sendJson(res, 200, { settings: updated });
+      return true;
+    }
+
+    // ---- Watch Statistics (Anime Wrapped) ----
+    if (pathname === '/api/stats' && method === 'GET') {
+      const range = searchParams.get('range') || 'year';
+      const enrich = searchParams.get('enrich') === '1';
+      const data = await statsService.getWatchStats({ range, enrich });
+      sendJson(res, 200, data);
+      return true;
+    }
+
+    // ---- macOS Keychain Credential Protection ----
+    if (pathname === '/api/security/keychain' && method === 'GET') {
+      sendJson(res, 200, keychainService.getStatus(store));
+      return true;
+    }
+    if (pathname === '/api/security/keychain' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const status = keychainService.setEnabled(store, Boolean(body.enabled));
+      sendJson(res, 200, { ok: true, ...status });
+      return true;
+    }
+
+    // ---- iCloud Drive Backup & Cross-Mac Sync ----
+    if (pathname === '/api/icloud/status' && method === 'GET') {
+      sendJson(res, 200, icloudSyncService.getStatus());
+      return true;
+    }
+    if (pathname === '/api/icloud/backup' && method === 'POST') {
+      const result = icloudSyncService.backupNow({ reason: 'manual' });
+      sendJson(res, 200, result);
+      return true;
+    }
+    if (pathname === '/api/icloud/restore' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await icloudSyncService.restoreBackup({
+        snapshotName: body.snapshotName || '',
+        mode: body.mode || 'merge',
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+    if (pathname === '/api/icloud/open-dir' && method === 'POST') {
+      const target = icloudSyncService.resolveSyncTarget();
+      if (!target.available) {
+        sendError(res, 400, target.reason || 'iCloud 同步目录不可用');
+        return true;
+      }
+      fs.mkdirSync(target.syncDir, { recursive: true });
+      sendJson(res, 200, externalPlayerService.revealDirectory(target.syncDir));
       return true;
     }
     if (pathname === '/api/cache/clear' && method === 'POST') {
@@ -885,6 +946,7 @@ export async function createAppServer(overrides = {}) {
         server.closeAllConnections();
       }
     });
+    icloudSyncService.close();
     proxyService.close();
     store.close();
   }
@@ -901,6 +963,9 @@ export async function createAppServer(overrides = {}) {
     sourceManager,
     danmakuService,
     externalPlayerService,
+    statsService,
+    keychainService,
+    icloudSyncService,
     start,
     stop,
     getOrigin: getServerOrigin,

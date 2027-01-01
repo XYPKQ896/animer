@@ -10,11 +10,13 @@ import { renderScheduleView } from './views/scheduleView.js';
 import { renderSearchView } from './views/searchView.js';
 import { renderSettingsView } from './views/settingsView.js';
 import { renderSourcesView } from './views/sourcesView.js';
+import { renderStatsView } from './views/statsView.js';
 
 const ROUTE_TITLES = {
   schedule: '今日放送',
   search: '搜索发现',
   library: '我的追番',
+  stats: '观影报告',
   sources: '动漫源管理',
   settings: '设置',
   detail: '番剧详情',
@@ -108,6 +110,8 @@ const app = {
       await renderSearchView(viewport, this, params);
     } else if (route === 'library') {
       await renderLibraryView(viewport, this, params);
+    } else if (route === 'stats') {
+      await renderStatsView(viewport, this, params);
     } else if (route === 'sources') {
       await renderSourcesView(viewport, this, params);
     } else if (route === 'settings') {

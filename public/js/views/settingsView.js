@@ -12,17 +12,42 @@ function formatBytes(bytes) {
 }
 
 export async function renderSettingsView(container) {
-  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus, initialDiag, initialBgmMe] = await Promise.all([
+  const [
+    { settings, dataDir, dbPath, storageEngine },
+    extInfo,
+    initialUpdateStatus,
+    initialDiag,
+    initialBgmMe,
+    initialKeychain,
+    initialICloud,
+  ] = await Promise.all([
     api.getSettings(),
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.13',
+      currentVersion: '1.8.14',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
     api.getDiagnostics(160).catch(() => null),
     api.getBangumiMe(false).catch(() => ({ configured: false, connected: false, user: null })),
+    api.getKeychainStatus().catch(() => ({
+      supported: false,
+      enabled: false,
+      service: 'com.xypkq.animer',
+      storedKeys: [],
+      sqlitePlaintextKeys: [],
+    })),
+    api.getICloudStatus().catch(() => ({
+      available: false,
+      syncDir: '',
+      isCustomDir: false,
+      reason: '无法读取同步状态',
+      autoBackup: false,
+      includeCustomSources: true,
+      latestBackup: null,
+      snapshots: [],
+    })),
   ]);
 
   const iina = extInfo.players?.iina || {};
@@ -30,7 +55,76 @@ export async function renderSettingsView(container) {
   let updateState = initialUpdateStatus;
   let diagState = initialDiag;
   let bgmMeState = initialBgmMe;
+  let keychainState = initialKeychain;
+  let icloudState = initialICloud;
   let shieldRules = Array.isArray(settings.danmakuShieldRules) ? [...settings.danmakuShieldRules] : [];
+
+  const formatKeychainBadge = (kc) => {
+    if (!kc?.supported) return { cls: '', text: '非 macOS 环境不可用' };
+    if (kc.enabled) {
+      return {
+        cls: 'tag-ok',
+        text: kc.storedKeys?.length
+          ? `已启用 · 托管 ${kc.storedKeys.length} 项密钥（SQLite 无明文）`
+          : '已启用 · 钥匙串托管就绪',
+      };
+    }
+    return { cls: 'tag-blue', text: 'macOS 钥匙串就绪（当前存于本地 SQLite）' };
+  };
+
+  const formatKeychainHint = (kc) => {
+    if (!kc?.supported) {
+      return '仅 macOS 系统支持通过系统钥匙串（Keychain）加密托管 Bangumi Token 与弹弹play AppSecret';
+    }
+    if (kc.enabled) {
+      const labels = (kc.storedKeys || []).map((k) => kc.managedKeyLabels?.[k] || k);
+      const listText = labels.length > 0 ? `已加密托管：${labels.join('、')}` : '填写 Bangumi Token 或弹弹play Secret 后将自动写入系统钥匙串';
+      return `${listText}（服务标识：${kc.service || 'com.xypkq.animer'}，SQLite 中不保留明文）`;
+    }
+    return '开启后将自动把 Bangumi Token 与弹弹play AppSecret 迁移至 macOS 登录钥匙串加密存储，并清除数据库明文';
+  };
+
+  const formatICloudBadge = (ic) => {
+    if (!ic?.available) return { cls: 'tag-gold', text: '未就绪' };
+    return {
+      cls: 'tag-ok',
+      text: ic.isCustomDir ? '自定义同步目录已就绪' : 'iCloud Drive 已就绪',
+    };
+  };
+
+  const formatICloudSummary = (ic) => {
+    if (!ic?.available) {
+      return ic?.reason || '未检测到可写的 iCloud Drive 目录，请在下方填写自定义同步文件夹';
+    }
+    const latest = ic.latestBackup;
+    if (!latest) {
+      return `同步目录：${ic.syncDir}（尚无云端备份，点击「立即备份到 iCloud」即可创建首份快照）`;
+    }
+    const ts = latest.exportedAt ? formatRelativeTime(Date.parse(latest.exportedAt)) : '刚刚';
+    const sz = latest.sizeBytes ? formatBytes(latest.sizeBytes) : '';
+    const c = latest.counts || {};
+    return `最近备份：${ts} · 来自 ${latest.deviceName || '本机'} · 追番 ${c.favorites || 0} 部 / 历史 ${c.watchHistory || 0} 条 / 插件 ${c.customSources || 0} 个${sz ? ` (${sz})` : ''}`;
+  };
+
+  const renderSnapshotOptions = (ic) => {
+    const opts = [];
+    if (ic?.latestBackup) {
+      opts.push(
+        `<option value="">最新备份（${escapeHtml(ic.latestBackup.deviceName || '本机')} · ${escapeHtml(
+          String(ic.latestBackup.exportedAt || '').slice(0, 16).replace('T', ' ')
+        )}）</option>`
+      );
+    } else {
+      opts.push(`<option value="">暂无云端快照</option>`);
+    }
+    for (const snap of ic?.snapshots || []) {
+      const ts = String(snap.exportedAt || '').slice(0, 16).replace('T', ' ');
+      opts.push(
+        `<option value="${escapeHtml(snap.fileName)}">${escapeHtml(ts)} · ${escapeHtml(snap.deviceName || 'Mac')} (${snap.counts?.favorites || 0}部)</option>`
+      );
+    }
+    return opts.join('');
+  };
 
   const formatBgmAccountStatus = (me) => {
     if (me?.connected && me?.user) {
@@ -76,7 +170,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.13')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.14')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -625,6 +719,89 @@ export async function renderSettingsView(container) {
         </div>
       </section>
 
+      <!-- Native macOS Keychain & iCloud Drive Sync -->
+      <section class="settings-group">
+        <h2 class="settings-group-title">原生安全与 iCloud 同步（macOS 钥匙串 & 跨 Mac 备份）</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">
+                使用 macOS 钥匙串（Keychain）加密托管敏感密钥
+                <span class="tag ${formatKeychainBadge(keychainState).cls}" id="keychain-status-badge" style="margin-left:8px;font-weight:500">${escapeHtml(formatKeychainBadge(keychainState).text)}</span>
+              </div>
+              <div class="settings-hint" id="keychain-status-hint">${escapeHtml(formatKeychainHint(keychainState))}</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-use-keychain" ${keychainState?.enabled ? 'checked' : ''} ${!keychainState?.supported ? 'disabled' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px">
+              <div class="settings-label">
+                iCloud Drive 跨设备备份与同步
+                <span class="tag ${formatICloudBadge(icloudState).cls}" id="icloud-status-badge" style="margin-left:8px;font-weight:500">${escapeHtml(formatICloudBadge(icloudState).text)}</span>
+              </div>
+              <div class="settings-hint selectable" id="icloud-status-summary">${escapeHtml(formatICloudSummary(icloudState))}</div>
+            </div>
+            <div class="settings-control" style="flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" id="btn-icloud-backup" ${!icloudState?.available ? 'disabled' : ''}>立即备份到 iCloud</button>
+              <button class="btn btn-sm" id="btn-icloud-open-dir" ${!icloudState?.available ? 'disabled' : ''}>在 Finder 中打开</button>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">自动备份到 iCloud Drive</div>
+              <div class="settings-hint">追番列表、观看进度或设置变化后后台防抖自动写入云端（严格脱敏 API 密钥，最多保留最近 10 份滚动快照）</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-icloud-auto" ${settings.icloudAutoBackup ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">一并同步自定义动漫源插件（<code>.js</code>）</div>
+              <div class="settings-hint">备份和恢复时同步用户目录下的自定义源脚本，换新 Mac 一键恢复全部源</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-icloud-sources" ${settings.icloudSyncCustomSources !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">自定义云盘同步目录（可选）</div>
+              <div class="settings-hint">留空默认使用 <code>~/Library/Mobile Documents/com~apple~CloudDocs/Animer</code>，也可指定 Dropbox / OneDrive 绝对路径</div>
+            </div>
+            <div class="settings-control">
+              <input type="text" id="set-icloud-dir" class="input" placeholder="留空自动使用 macOS iCloud Drive" value="${escapeHtml(settings.icloudBackupDir || '')}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">从 iCloud 快照智能合并恢复</div>
+              <div class="settings-hint">按最新时间戳智能合并追番、观影热力图、历史进度与插件，保留本机密钥与路径，并先自动生成回滚快照</div>
+            </div>
+            <div class="settings-control" style="flex-wrap:wrap">
+              <select id="set-icloud-snapshot" class="select" style="max-width:240px">${renderSnapshotOptions(icloudState)}</select>
+              <button class="btn btn-sm" id="btn-icloud-restore" ${!icloudState?.available || !icloudState?.latestBackup ? 'disabled' : ''}>智能合并恢复</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Local Data & Backup -->
       <section class="settings-group">
         <h2 class="settings-group-title">本地数据管理</h2>
@@ -975,7 +1152,17 @@ export async function renderSettingsView(container) {
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),
         bangumiAutoSync: Boolean(container.querySelector('#set-bgm-auto-sync')?.checked),
         bangumiSyncEpisodes: container.querySelector('#set-bgm-sync-eps')?.checked !== false,
+        icloudAutoBackup: Boolean(container.querySelector('#set-icloud-auto')?.checked),
+        icloudSyncCustomSources: container.querySelector('#set-icloud-sources')?.checked !== false,
+        icloudBackupDir: container.querySelector('#set-icloud-dir')?.value.trim() || '',
       });
+      // Refresh Keychain & iCloud status indicators after settings save
+      const [nextKc, nextIc] = await Promise.all([
+        api.getKeychainStatus().catch(() => keychainState),
+        api.getICloudStatus().catch(() => icloudState),
+      ]);
+      updateKeychainUI(nextKc);
+      updateICloudUI(nextIc);
       showToast('设置已保存至本地数据库');
     } catch (err) {
       showToast(`保存失败：${err.message}`);
@@ -1010,6 +1197,118 @@ export async function renderSettingsView(container) {
       badge.textContent = formatBgmAccountStatus(me);
     }
   };
+
+  const updateKeychainUI = (kc) => {
+    keychainState = kc;
+    const badge = container.querySelector('#keychain-status-badge');
+    const hint = container.querySelector('#keychain-status-hint');
+    const chk = container.querySelector('#set-use-keychain');
+    const meta = formatKeychainBadge(kc);
+    if (badge) {
+      badge.className = `tag ${meta.cls}`;
+      badge.textContent = meta.text;
+    }
+    if (hint) hint.textContent = formatKeychainHint(kc);
+    if (chk) {
+      chk.checked = Boolean(kc?.enabled);
+      chk.disabled = !kc?.supported;
+    }
+  };
+
+  const updateICloudUI = (ic) => {
+    icloudState = ic;
+    const badge = container.querySelector('#icloud-status-badge');
+    const summary = container.querySelector('#icloud-status-summary');
+    const sel = container.querySelector('#set-icloud-snapshot');
+    const btnBackup = container.querySelector('#btn-icloud-backup');
+    const btnOpen = container.querySelector('#btn-icloud-open-dir');
+    const btnRestore = container.querySelector('#btn-icloud-restore');
+    const meta = formatICloudBadge(ic);
+    if (badge) {
+      badge.className = `tag ${meta.cls}`;
+      badge.textContent = meta.text;
+    }
+    if (summary) summary.textContent = formatICloudSummary(ic);
+    if (sel) sel.innerHTML = renderSnapshotOptions(ic);
+    if (btnBackup) btnBackup.disabled = !ic?.available;
+    if (btnOpen) btnOpen.disabled = !ic?.available;
+    if (btnRestore) btnRestore.disabled = !ic?.available || !ic?.latestBackup;
+  };
+
+  container.querySelector('#set-use-keychain')?.addEventListener('change', async (e) => {
+    const chk = e.currentTarget;
+    const want = chk.checked;
+    chk.disabled = true;
+    try {
+      const next = await api.setKeychainEnabled(want);
+      updateKeychainUI(next);
+      showToast(
+        next.enabled
+          ? `已启用 macOS 钥匙串托管${next.storedKeys?.length ? `（已迁移 ${next.storedKeys.length} 项密钥，SQLite 明文已清除）` : ''}`
+          : '已关闭钥匙串托管，敏感密钥已安全回迁至本地数据库',
+        { duration: 4200 }
+      );
+    } catch (err) {
+      chk.checked = !want;
+      showToast(`切换钥匙串托管失败：${err.message}`, { duration: 4800 });
+    } finally {
+      chk.disabled = !keychainState?.supported;
+    }
+  });
+
+  container.querySelector('#btn-icloud-backup')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '备份中…';
+    try {
+      await api.updateSettings({
+        icloudAutoBackup: Boolean(container.querySelector('#set-icloud-auto')?.checked),
+        icloudSyncCustomSources: container.querySelector('#set-icloud-sources')?.checked !== false,
+        icloudBackupDir: container.querySelector('#set-icloud-dir')?.value.trim() || '',
+      });
+      const res = await api.backupToICloud();
+      if (res.status) updateICloudUI(res.status);
+      showToast(
+        `iCloud 备份完成：追番 ${res.counts?.favorites || 0} 部、历史 ${res.counts?.watchHistory || 0} 条、插件 ${res.counts?.customSources || 0} 个`,
+        { duration: 4600 }
+      );
+    } catch (err) {
+      showToast(`iCloud 备份失败：${err.message}`, { duration: 4800 });
+    } finally {
+      btn.textContent = '立即备份到 iCloud';
+      btn.disabled = !icloudState?.available;
+    }
+  });
+
+  container.querySelector('#btn-icloud-restore')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const snapName = container.querySelector('#set-icloud-snapshot')?.value || '';
+    btn.disabled = true;
+    btn.textContent = '恢复中…';
+    try {
+      const res = await api.restoreFromICloud({ snapshotName: snapName, mode: 'merge' });
+      if (res.status) updateICloudUI(res.status);
+      const r = res.restored || {};
+      showToast(
+        `已从 ${res.deviceName || '云端'} 智能合并恢复：更新追番 ${r.favorites || 0} 部、进度 ${r.watchHistory || 0} 条、插件 ${r.customSources || 0} 个`,
+        { duration: 5000 }
+      );
+    } catch (err) {
+      showToast(`iCloud 恢复失败：${err.message}`, { duration: 5000 });
+    } finally {
+      btn.textContent = '智能合并恢复';
+      btn.disabled = !icloudState?.available || !icloudState?.latestBackup;
+    }
+  });
+
+  container.querySelector('#btn-icloud-open-dir')?.addEventListener('click', async () => {
+    try {
+      const res = await api.openICloudDir();
+      if (!res.ok) showToast(res.message || '无法打开同步目录');
+    } catch (err) {
+      showToast(`打开目录失败：${err.message}`);
+    }
+  });
 
   container.querySelector('#test-bgm-btn').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -1114,7 +1413,7 @@ export async function renderSettingsView(container) {
         </div>
         <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
           <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)">
-            <span class="tag">v${escapeHtml(diag.version || '1.8.13')}</span>
+            <span class="tag">v${escapeHtml(diag.version || '1.8.14')}</span>
             <span class="tag">${escapeHtml(diag.platform || '')} / ${escapeHtml(diag.arch || '')}</span>
             <span class="tag tabular">内存 ${diag.memoryRssMb || 0} MB</span>
             <span class="tag tabular">运行时长 ${diag.uptimeSec || 0}s</span>

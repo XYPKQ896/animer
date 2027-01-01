@@ -386,13 +386,36 @@ export const api = {
   syncBangumi: (direction = 'both') =>
     invalidateAfter(
       request('/api/bangumi/sync', { method: 'POST', body: JSON.stringify({ direction }) }),
-      ['favorites:', 'history:', 'settings']
+      ['favorites:', 'history:', 'settings', 'stats:']
     ),
   syncBangumiEpisode: (animeId, episodeNumber) =>
     request('/api/bangumi/sync/episode', {
       method: 'POST',
       body: JSON.stringify({ animeId, episodeNumber }),
     }),
+
+  // Watch Statistics (Anime Wrapped)
+  getStats: (range = 'year', enrich = false) =>
+    enrich
+      ? invalidateAfter(request(`/api/stats?range=${encodeURIComponent(range)}&enrich=1`), ['stats:'])
+      : cachedRequest(`stats:${range}`, `/api/stats?range=${encodeURIComponent(range)}`, 20 * 1000),
+
+  // macOS Keychain & iCloud Drive Sync
+  getKeychainStatus: () => request('/api/security/keychain'),
+  setKeychainEnabled: (enabled) =>
+    invalidateAfter(
+      request('/api/security/keychain', { method: 'POST', body: JSON.stringify({ enabled: Boolean(enabled) }) }),
+      ['settings']
+    ),
+  getICloudStatus: () => request('/api/icloud/status'),
+  backupToICloud: () =>
+    invalidateAfter(request('/api/icloud/backup', { method: 'POST' }), ['settings']),
+  restoreFromICloud: (payload = {}) =>
+    invalidateAfter(
+      request('/api/icloud/restore', { method: 'POST', body: JSON.stringify(payload) }),
+      ['']
+    ),
+  openICloudDir: () => request('/api/icloud/open-dir', { method: 'POST' }),
 
   // External Players (IINA / mpv)
   getExternalPlayers: () => cachedRequest('extPlayers', '/api/external-players', 5 * 60 * 1000),
@@ -403,9 +426,9 @@ export const api = {
   listFavorites: (status = 'all') =>
     cachedRequest(`favorites:${status}`, `/api/favorites?status=${encodeURIComponent(status)}`, 60 * 1000),
   upsertFavorite: (item) =>
-    invalidateAfter(request('/api/favorites', { method: 'POST', body: JSON.stringify(item) }), ['favorites:']),
+    invalidateAfter(request('/api/favorites', { method: 'POST', body: JSON.stringify(item) }), ['favorites:', 'stats:']),
   deleteFavorite: (animeId) =>
-    invalidateAfter(request(`/api/favorites/${encodeURIComponent(animeId)}`, { method: 'DELETE' }), ['favorites:']),
+    invalidateAfter(request(`/api/favorites/${encodeURIComponent(animeId)}`, { method: 'DELETE' }), ['favorites:', 'stats:']),
 
   // History & Resume Playback
   listHistory: (limit = 60, latestPerAnime = false) =>
@@ -417,9 +440,10 @@ export const api = {
   getAnimeHistory: (animeId) =>
     cachedRequest(`history:anime:${animeId}`, `/api/history/${encodeURIComponent(animeId)}`, 30 * 1000),
   saveProgress: (entry) =>
-    invalidateAfter(request('/api/history/progress', { method: 'POST', body: JSON.stringify(entry) }), ['history:']),
+    invalidateAfter(request('/api/history/progress', { method: 'POST', body: JSON.stringify(entry) }), ['history:', 'stats:']),
   saveProgressBeacon: (entry) => {
     invalidateCache('history:');
+    invalidateCache('stats:');
     const token = getApiToken();
     const payload = JSON.stringify(entry);
     try {
@@ -450,9 +474,9 @@ export const api = {
         `/api/history/${encodeURIComponent(animeId)}${episode !== null ? `?episode=${encodeURIComponent(episode)}` : ''}`,
         { method: 'DELETE' }
       ),
-      ['history:']
+      ['history:', 'stats:']
     ),
-  clearHistory: () => invalidateAfter(request('/api/history', { method: 'DELETE' }), ['history:']),
+  clearHistory: () => invalidateAfter(request('/api/history', { method: 'DELETE' }), ['history:', 'stats:']),
 
   // Settings & Data Management
   getSettings: () => cachedRequest('settings', '/api/settings', 60 * 1000),
