@@ -13,6 +13,59 @@
  *    originPlatform toggles (BiliBili/Gamer/DanDan/Other), and keyword/regex shield rules.
  */
 
+/**
+ * O(N) ReDoS guard for user-entered danmaku shield regexes:
+ * rejects empty / overly long patterns, backreferences, excessive quantifiers,
+ * and nested quantifiers on parenthesized groups (e.g. `(a+)+`, `(\w*)*`, `(.+){2,}`).
+ */
+export function isSafeShieldRegex(pattern = '') {
+  const src = String(pattern || '');
+  if (!src || src.length > 128) return false;
+  if (/\\[1-9]/.test(src)) return false;
+
+  let inCharClass = false;
+  const groupHasQuantifier = [];
+  let totalQuantifiers = 0;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupHasQuantifier.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const innerHadQuant = groupHasQuantifier.pop() || false;
+      const next = src[i + 1];
+      const groupQuantified = next === '+' || next === '*' || next === '{';
+      if (innerHadQuant && groupQuantified) return false;
+      if ((innerHadQuant || groupQuantified) && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{') {
+      totalQuantifiers++;
+      if (totalQuantifiers > 10) return false;
+      if (groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+    }
+  }
+  return true;
+}
+
 export function compileShieldRules(rules = []) {
   const matchers = [];
   for (const raw of rules || []) {
@@ -22,12 +75,14 @@ export function compileShieldRules(rules = []) {
       const lastSlash = rule.lastIndexOf('/');
       const pattern = rule.slice(1, lastSlash);
       const flags = rule.slice(lastSlash + 1).replace(/[^gimsuy]/g, '') || 'i';
-      try {
-        const re = new RegExp(pattern, flags);
-        matchers.push((text) => re.test(text));
-        continue;
-      } catch {
-        // invalid regex falls back to substring
+      if (isSafeShieldRegex(pattern)) {
+        try {
+          const re = new RegExp(pattern, flags);
+          matchers.push((text) => re.test(text));
+          continue;
+        } catch {
+          // invalid regex falls back to substring
+        }
       }
     }
     const lower = rule.toLowerCase();

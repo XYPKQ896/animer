@@ -17,7 +17,7 @@ export async function renderSettingsView(container) {
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.11',
+      currentVersion: '1.8.12',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
@@ -60,7 +60,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.11')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.12')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -941,7 +941,7 @@ export async function renderSettingsView(container) {
         </div>
         <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
           <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)">
-            <span class="tag">v${escapeHtml(diag.version || '1.8.11')}</span>
+            <span class="tag">v${escapeHtml(diag.version || '1.8.12')}</span>
             <span class="tag">${escapeHtml(diag.platform || '')} / ${escapeHtml(diag.arch || '')}</span>
             <span class="tag tabular">内存 ${diag.memoryRssMb || 0} MB</span>
             <span class="tag tabular">运行时长 ${diag.uptimeSec || 0}s</span>
