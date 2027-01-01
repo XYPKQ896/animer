@@ -1,7 +1,7 @@
 import { api, escapeHtml } from '../../api.js';
 import { openModal } from '../../components/modals.js';
 import { showToast } from '../../components/toast.js';
-import { formatImgCacheHint, formatLogHint } from './settingsSections.js';
+import { formatApiCacheHint, formatImgCacheHint, formatLogHint } from './settingsSections.js';
 
 export function bindDataDiagnosticsController({ container, initialDiag, fallbackVersion, onReloadView }) {
   let diagState = initialDiag;
@@ -11,7 +11,9 @@ export function bindDataDiagnosticsController({ container, initialDiag, fallback
     diagState = await api.getDiagnostics(160).catch(() => diagState);
     const imgDesc = container.querySelector('#diag-img-cache-desc');
     if (imgDesc) imgDesc.textContent = formatImgCacheHint(diagState);
-    showToast('已清空 Bangumi、弹幕与封面缓存');
+    const apiDesc = container.querySelector('#diag-api-cache-desc');
+    if (apiDesc) apiDesc.textContent = formatApiCacheHint(diagState);
+    showToast('已清空 Bangumi、弹幕与封面缓存（观影报告题材数据已保留）');
   });
 
   container.querySelector('#clear-img-cache-btn')?.addEventListener('click', async () => {

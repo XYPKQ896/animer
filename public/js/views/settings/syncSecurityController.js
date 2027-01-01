@@ -141,9 +141,11 @@ export function bindSyncSecurityController({
       const res = await api.restoreFromICloud({ snapshotName: snapName, mode: 'merge' });
       if (res.status) updateICloudUI(res.status);
       const r = res.restored || {};
+      const skippedScripts = Array.isArray(r.skippedScriptSources) ? r.skippedScriptSources.length : 0;
+      const skipNote = skippedScripts > 0 ? `（已安全跳过 ${skippedScripts} 个未授权脚本源）` : '';
       showToast(
-        `已从 ${res.deviceName || '云端'} 智能合并恢复：更新追番 ${r.favorites || 0} 部、进度 ${r.watchHistory || 0} 条、插件 ${r.customSources || 0} 个`,
-        { duration: 5000 }
+        `已从 ${res.deviceName || '云端'} 智能合并恢复：更新追番 ${r.favorites || 0} 部、进度 ${r.watchHistory || 0} 条、插件 ${r.customSources || 0} 个${skipNote}`,
+        { duration: 5400 }
       );
     } catch (err) {
       showToast(`iCloud 恢复失败：${err.message}`, { duration: 5000 });

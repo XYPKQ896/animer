@@ -1,6 +1,7 @@
 import dns from 'node:dns';
 import net from 'node:net';
 import { URL } from 'node:url';
+import { fetchWithTimeout } from './http.js';
 
 const DNS_CACHE_TTL_MS = 60 * 1000;
 const DNS_CACHE_MAX = 500;
@@ -181,4 +182,90 @@ export async function assertSafeUpstreamUrl(urlStr, options = {}) {
     }
   }
   return parsed;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Performs an HTTP(S) fetch with SSRF validation on the initial URL AND every redirect hop.
+ * Prevents redirect-based SSRF (e.g. public URL -> 302 -> http://127.0.0.1 or cloud metadata).
+ */
+export async function fetchSafeUpstream(url, options = {}, timeoutMs = 12000, ssrfOpts = {}) {
+  const maxRedirects = Number.isInteger(ssrfOpts.maxRedirects) ? ssrfOpts.maxRedirects : 5;
+  let currentUrl = String(url || '');
+  let currentOpts = {
+    ...options,
+    headers: options?.headers ? { ...options.headers } : {},
+  };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const parsedCurrent = await assertSafeUpstreamUrl(currentUrl, ssrfOpts);
+    const resp = await fetchWithTimeout(
+      parsedCurrent.toString(),
+      { ...currentOpts, redirect: 'manual' },
+      timeoutMs
+    );
+
+    if (!REDIRECT_STATUSES.has(resp.status)) {
+      return resp;
+    }
+
+    const location = resp.headers.get('location');
+    if (!location) {
+      return resp;
+    }
+
+    if (hop >= maxRedirects) {
+      throw makeHttpError(400, '上游重定向次数过多（超过安全限制）');
+    }
+
+    // Drain/cancel redirect body so socket is released cleanly
+    try {
+      await resp.body?.cancel?.();
+    } catch {
+      // ignore body cancel errors
+    }
+
+    let nextUrl;
+    try {
+      nextUrl = new URL(location, parsedCurrent.toString());
+    } catch {
+      throw makeHttpError(400, '上游返回了无效的重定向地址');
+    }
+
+    const nextHeaders = { ...(currentOpts.headers || {}) };
+    if (nextUrl.origin !== parsedCurrent.origin) {
+      for (const key of Object.keys(nextHeaders)) {
+        const low = key.toLowerCase();
+        if (low === 'authorization' || low === 'cookie') {
+          delete nextHeaders[key];
+        }
+      }
+    }
+
+    let nextMethod = String(currentOpts.method || 'GET').toUpperCase();
+    let nextBody = currentOpts.body;
+    if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && nextMethod === 'POST')) {
+      nextMethod = 'GET';
+      nextBody = undefined;
+      for (const key of Object.keys(nextHeaders)) {
+        if (key.toLowerCase() === 'content-type' || key.toLowerCase() === 'content-length') {
+          delete nextHeaders[key];
+        }
+      }
+    }
+
+    currentUrl = nextUrl.toString();
+    currentOpts = {
+      ...currentOpts,
+      method: nextMethod,
+      headers: nextHeaders,
+      ...(nextBody !== undefined ? { body: nextBody } : {}),
+    };
+    if (nextBody === undefined) {
+      delete currentOpts.body;
+    }
+  }
+
+  throw makeHttpError(400, '上游重定向次数过多（超过安全限制）');
 }

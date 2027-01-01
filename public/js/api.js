@@ -192,9 +192,12 @@ export const api = {
       ['sources:', 'sourceSearch:', 'smartMatch:']
     ),
   getSourceCode: (id) => request(`/api/sources/${encodeURIComponent(id)}/code`),
-  saveCustomSource: (fileName, content) =>
+  saveCustomSource: (fileName, content, { confirmScriptRisk = false } = {}) =>
     invalidateAfter(
-      request('/api/sources/custom', { method: 'POST', body: JSON.stringify({ fileName, content }) }),
+      request('/api/sources/custom', {
+        method: 'POST',
+        body: JSON.stringify({ fileName, content, confirmScriptRisk: Boolean(confirmScriptRisk) }),
+      }),
       ['sources:', 'sourceSearch:', 'smartMatch:', 'sourceDetail:', 'stream:']
     ),
   previewRuleImport: ({ rawText = '', subscriptionUrl = '' }) =>
@@ -484,6 +487,7 @@ export const api = {
     invalidateAfter(request('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }), [
       'settings',
       'extPlayers',
+      'sources:',
     ]),
   clearCache: (prefix = '') =>
     invalidateAfter(request('/api/cache/clear', { method: 'POST', body: JSON.stringify({ prefix }) }), ['']),

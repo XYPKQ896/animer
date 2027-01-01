@@ -12,6 +12,21 @@ const MAX_CUSTOM_SOURCES = 50;
 const AUTO_BACKUP_DEBOUNCE_MS = 5 * 60 * 1000;
 const AUTO_BACKUP_MIN_INTERVAL_MS = 30 * 60 * 1000;
 const FORBIDDEN_DIRS = new Set(['/', '/System', '/usr', '/bin', '/sbin', '/etc', '/private', '/var']);
+const ALLOWED_CUSTOM_SOURCE_EXTS = ['.source.json', '.json', '.source.mjs', '.js'];
+
+export function isSyncableCustomSourceFile(fileName) {
+  const name = String(fileName || '').trim();
+  if (!name || path.basename(name) !== name) return false;
+  if (name.startsWith('.') || name.startsWith('_') || name.endsWith('.example')) return false;
+  if (name.includes('/') || name.includes('\\') || name.includes('\0')) return false;
+  const lower = name.toLowerCase();
+  return ALLOWED_CUSTOM_SOURCE_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+export function isScriptSourceFile(fileName) {
+  const lower = String(fileName || '').trim().toLowerCase();
+  return lower.endsWith('.source.mjs') || lower.endsWith('.mjs') || lower.endsWith('.js');
+}
 
 function formatSnapshotTimestamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -173,10 +188,11 @@ export function createICloudSyncService(config, store, sourceManager = null, log
     const dir = config?.userSourcesDir;
     if (!dir || !fs.existsSync(dir)) return [];
     const out = [];
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (!ent.isFile() || !ent.name.endsWith('.js')) continue;
-      if (path.basename(ent.name) !== ent.name) continue;
+      if (!ent.isFile() || !isSyncableCustomSourceFile(ent.name)) continue;
       const abs = path.join(dir, ent.name);
       try {
         const st = fs.statSync(abs);
@@ -329,7 +345,7 @@ export function createICloudSyncService(config, store, sourceManager = null, log
     };
   }
 
-  async function restoreBackup({ snapshotName = '', mode = 'merge' } = {}) {
+  async function restoreBackup({ snapshotName = '', mode = 'merge', allowScriptSources = null } = {}) {
     const target = resolveSyncTarget();
     if (!target.available) {
       const err = new Error(target.reason || '同步目录不可用');
@@ -402,7 +418,11 @@ export function createICloudSyncService(config, store, sourceManager = null, log
     }
 
     let restoredSources = 0;
+    const skippedScriptSources = [];
     const settings = store.getSettings();
+    const allowScripts =
+      allowScriptSources !== null ? Boolean(allowScriptSources) : Boolean(settings.allowScriptPlugins);
+
     if (
       settings.icloudSyncCustomSources !== false &&
       Array.isArray(payload.custom_sources) &&
@@ -412,8 +432,24 @@ export function createICloudSyncService(config, store, sourceManager = null, log
       for (const src of payload.custom_sources.slice(0, MAX_CUSTOM_SOURCES)) {
         const name = String(src?.fileName || '').trim();
         const content = String(src?.content || '');
-        if (!name || !name.endsWith('.js') || path.basename(name) !== name) continue;
+        if (!isSyncableCustomSourceFile(name)) continue;
         if (Buffer.byteLength(content, 'utf8') > MAX_CUSTOM_SOURCE_BYTES) continue;
+
+        if (isScriptSourceFile(name)) {
+          if (!allowScripts) {
+            skippedScriptSources.push(name);
+            continue;
+          }
+        } else {
+          // Validate JSON rules before writing to disk
+          try {
+            const parsedRule = JSON.parse(content);
+            if (!parsedRule || typeof parsedRule !== 'object') continue;
+          } catch {
+            continue;
+          }
+        }
+
         const dest = path.join(config.userSourcesDir, name);
         if (restoreMode === 'overwrite' || !fs.existsSync(dest)) {
           fs.writeFileSync(dest, content, 'utf8');
@@ -429,7 +465,7 @@ export function createICloudSyncService(config, store, sourceManager = null, log
     store.updateSettings({ icloudLastRestoreAt: restoredAt });
     logger?.info(
       'icloud',
-      `Restored backup (${restoreMode}) from ${path.basename(targetFile)}: +${mergedCounts.favorites} favs, +${mergedCounts.watchHistory} history, +${restoredSources} sources`
+      `Restored backup (${restoreMode}) from ${path.basename(targetFile)}: +${mergedCounts.favorites} favs, +${mergedCounts.watchHistory} history, +${restoredSources} sources${skippedScriptSources.length ? `, skipped ${skippedScriptSources.length} script(s)` : ''}`
     );
 
     return {
@@ -441,6 +477,7 @@ export function createICloudSyncService(config, store, sourceManager = null, log
       restored: {
         ...mergedCounts,
         customSources: restoredSources,
+        skippedScriptSources,
       },
       restoredAt,
       status: getStatus(),

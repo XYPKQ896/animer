@@ -1,6 +1,6 @@
 {
   "name": "animer",
-  "version": "1.8.15",
+  "version": "1.8.16",
   "description": "Lightweight, modern macOS (Apple Silicon) local anime viewer with Bangumi metadata, plugin sources, community rule importer, local streaming proxy, danmaku, and IINA/mpv integration.",
   "type": "module",
   "main": "src/server.js",

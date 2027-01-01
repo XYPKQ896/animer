@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from '../utils/http.js';
+import { extractStudiosFromInfobox } from '../utils/subjectMeta.js';
 
 const WEEKDAYS = [
   { id: 1, en: 'Mon', cn: '星期一', ja: '月曜日' },
@@ -590,6 +591,25 @@ export function createBangumiService(config, store) {
     }
   }
 
+  function persistSubjectMeta(detail) {
+    if (!detail || !detail.id || typeof store.upsertSubjectMeta !== 'function') return;
+    try {
+      store.upsertSubjectMeta({
+        anime_id: detail.id,
+        title: detail.title || '',
+        title_cn: detail.titleCn || detail.title || '',
+        cover: detail.cover || '',
+        score: Number(detail.score || 0),
+        total_eps: Number(detail.totalEpisodes || 0),
+        air_date: detail.airDate || '',
+        tags: Array.isArray(detail.tags) ? detail.tags : [],
+        studios: extractStudiosFromInfobox(detail.infobox || []),
+      });
+    } catch {
+      // ignore non-fatal metadata persistence errors
+    }
+  }
+
   async function fetchFreshSubjectDetail(id, cacheKey) {
     const [subResp, epResp] = await Promise.all([
       fetchWithTimeout(`${config.bangumiBaseUrl}/v0/subjects/${encodeURIComponent(id)}`, {
@@ -628,6 +648,7 @@ export function createBangumiService(config, store) {
       episodes,
     };
     store.setCache(cacheKey, detail, 3 * 60 * 60 * 1000);
+    persistSubjectMeta(detail);
     return detail;
   }
 
@@ -640,8 +661,16 @@ export function createBangumiService(config, store) {
           const p = store.getCache(cacheKey);
           return p ? { payload: p, expired: false, updatedAt: Date.now() } : null;
         })();
-    if (entry && !entry.expired) return entry.payload;
+    if (entry && !entry.expired) {
+      if (typeof store.getSubjectMeta === 'function' && !store.getSubjectMeta(id)) {
+        persistSubjectMeta(entry.payload);
+      }
+      return entry.payload;
+    }
     if (entry && entry.expired && Date.now() - Number(entry.updatedAt || 0) <= STALE_GRACE_MS) {
+      if (typeof store.getSubjectMeta === 'function' && !store.getSubjectMeta(id)) {
+        persistSubjectMeta(entry.payload);
+      }
       dedupe(cacheKey, () => fetchFreshSubjectDetail(id, cacheKey)).catch(() => {});
       return entry.payload;
     }
@@ -651,7 +680,7 @@ export function createBangumiService(config, store) {
     } catch (err) {
       const local = OFFLINE_CATALOG.find((x) => String(x.id) === id);
       if (local) {
-        return {
+        const offlineDetail = {
           ...normalizeSubjectCard(local),
           source: 'offline-demo',
           offline: true,
@@ -670,6 +699,8 @@ export function createBangumiService(config, store) {
             desc: '',
           })),
         };
+        persistSubjectMeta(offlineDetail);
+        return offlineDetail;
       }
       throw new Error(`无法获取番剧详情 (${err.message})`);
     }

@@ -1,34 +1,11 @@
 import { toLocalDateKey } from '../db/store.js';
+import {
+  extractStudiosFromInfobox,
+  filterMeaningfulTags,
+  normalizeSubjectMetaRecord,
+} from '../utils/subjectMeta.js';
 
-export { toLocalDateKey };
-
-const GENERIC_NOISE_TAGS = new Set([
-  'TV',
-  'OVA',
-  'OAD',
-  'WEB',
-  '剧场版',
-  '动画',
-  '日本',
-  '日本动画',
-  '动漫',
-  '番剧',
-  '漫改',
-  '漫画改',
-  '轻小说改',
-  '轻改',
-  '游戏改',
-  '小说改',
-  '原创',
-  '原创动画',
-  '续作',
-  '未确定',
-  '新番',
-  '国漫',
-  '国产',
-  '中国',
-  '欧美',
-]);
+export { extractStudiosFromInfobox, filterMeaningfulTags, toLocalDateKey };
 
 const TIME_SLOTS = [
   { id: 'dawn', label: '凌晨', sub: '00–05', hours: [0, 1, 2, 3, 4, 5] },
@@ -87,57 +64,6 @@ export function computeStreaks(activeDateKeys, todayKey = toLocalDateKey(Date.no
     longestStreak: longest,
     activeDays: uniqueSorted.length,
   };
-}
-
-/**
- * Filters generic format/year/country tags out of Bangumi tag lists so real genres shine.
- */
-export function filterMeaningfulTags(tags = []) {
-  if (!Array.isArray(tags)) return [];
-  const rawClean = [];
-  const seen = new Set();
-  for (const item of tags) {
-    const t = typeof item === 'string' ? item.trim() : String(item?.name || '').trim();
-    if (!t || t.length > 18) continue;
-    const low = t.toLowerCase();
-    if (seen.has(low)) continue;
-    seen.add(low);
-    rawClean.push(t);
-  }
-
-  const filtered = rawClean.filter((t) => {
-    if (GENERIC_NOISE_TAGS.has(t)) return false;
-    if (/^(19|20)\d{2}(年(\d{1,2}月)?)?$/.test(t)) return false;
-    if (/^\d{1,2}月$/.test(t)) return false;
-    return true;
-  });
-
-  return filtered.length > 0 ? filtered : rawClean;
-}
-
-/**
- * Extracts animation studio names from Bangumi infobox rows.
- */
-export function extractStudiosFromInfobox(infobox = []) {
-  if (!Array.isArray(infobox)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const row of infobox) {
-    const key = String(row?.key || '').trim();
-    if (!/^(动画制作|制作公司|制作)$/.test(key)) continue;
-    const parts = String(row?.value || '')
-      .replace(/\([^)]*\)|（[^）]*）/g, '')
-      .split(/[、/×,，&\n]+/);
-    for (const p of parts) {
-      const clean = p.trim();
-      if (clean.length < 2 || clean.length > 32) continue;
-      const low = clean.toLowerCase();
-      if (seen.has(low)) continue;
-      seen.add(low);
-      out.push(clean);
-    }
-  }
-  return out;
 }
 
 /**
@@ -245,24 +171,64 @@ function getRangeWindow(range, nowMs = Date.now()) {
 }
 
 export function createStatsService(config, store, bangumiService = null, logger = null) {
-  function readCachedSubjectsMap() {
+  function loadPersistentSubjectMetaMap() {
+    const map = new Map();
+    if (typeof store.listSubjectMeta === 'function') {
+      for (const row of store.listSubjectMeta()) {
+        if (row?.anime_id) {
+          map.set(String(row.anime_id), row);
+        }
+      }
+    }
+
+    // Passively backfill any legacy cached Bangumi subjects into persistent subject_meta
+    // so subsequent "清空 API 缓存" or expired-row pruning never wipes Anime Wrapped charts.
     const entries =
       typeof store.listCacheEntriesByPrefix === 'function'
         ? store.listCacheEntriesByPrefix('bgm:subject:v2:')
         : [];
-    const map = new Map();
     for (const entry of entries) {
       const id = String(entry.cacheKey || '').replace(/^bgm:subject:v2:/, '');
-      if (id && entry.payload && typeof entry.payload === 'object') {
-        map.set(id, entry.payload);
+      const payload = entry.payload;
+      if (!id || !payload || typeof payload !== 'object') continue;
+      const existing = map.get(id);
+      const needsBackfill =
+        !existing ||
+        ((existing.tags?.length || 0) === 0 && Array.isArray(payload.tags) && payload.tags.length > 0) ||
+        ((existing.studios?.length || 0) === 0 && Array.isArray(payload.infobox) && payload.infobox.length > 0);
+      if (needsBackfill) {
+        const normalized = normalizeSubjectMetaRecord({
+          anime_id: id,
+          title: payload.title || '',
+          title_cn: payload.titleCn || payload.title || '',
+          cover: payload.cover || '',
+          score: payload.score || 0,
+          total_eps: payload.totalEpisodes || 0,
+          air_date: payload.airDate || '',
+          tags: payload.tags || [],
+          infobox: payload.infobox || [],
+          updated_at: entry.updatedAt || Date.now(),
+        });
+        if (typeof store.upsertSubjectMeta === 'function') {
+          const saved = store.upsertSubjectMeta({ ...normalized, _preserveUpdatedAt: true });
+          if (saved) map.set(id, saved);
+          else map.set(id, normalized);
+        } else {
+          map.set(id, normalized);
+        }
       }
     }
     return map;
   }
 
-  async function enrichMissingSubjectMetadata(animeIds, cachedMap, maxFetch = 10) {
+  function hasMeaningfulMeta(meta) {
+    if (!meta) return false;
+    return (Array.isArray(meta.tags) && meta.tags.length > 0) || (Array.isArray(meta.studios) && meta.studios.length > 0);
+  }
+
+  async function enrichMissingSubjectMetadata(animeIds, metaMap, maxFetch = 10) {
     if (!bangumiService || typeof bangumiService.getSubjectDetail !== 'function') return 0;
-    const missing = animeIds.filter((id) => /^\d+$/.test(id) && !cachedMap.has(id)).slice(0, maxFetch);
+    const missing = animeIds.filter((id) => /^\d+$/.test(id) && !hasMeaningfulMeta(metaMap.get(id))).slice(0, maxFetch);
     if (missing.length === 0) return 0;
 
     let fetched = 0;
@@ -275,7 +241,14 @@ export function createStatsService(config, store, bangumiService = null, logger 
         try {
           const detail = await bangumiService.getSubjectDetail(id);
           if (detail) {
-            cachedMap.set(id, detail);
+            const stored = typeof store.getSubjectMeta === 'function' ? store.getSubjectMeta(id) : null;
+            if (stored) {
+              metaMap.set(id, stored);
+            } else {
+              const norm = normalizeSubjectMetaRecord({ ...detail, anime_id: id });
+              const saved = typeof store.upsertSubjectMeta === 'function' ? store.upsertSubjectMeta(norm) : norm;
+              metaMap.set(id, saved || norm);
+            }
             fetched += 1;
           }
         } catch {
@@ -306,11 +279,11 @@ export function createStatsService(config, store, bangumiService = null, logger 
       trackedIdSet.add(String(row.anime_id));
     }
 
-    const cachedSubjects = readCachedSubjectsMap();
+    const cachedSubjects = loadPersistentSubjectMetaMap();
     if (enrich) {
       const enrichedCount = await enrichMissingSubjectMetadata([...trackedIdSet], cachedSubjects, 10);
       if (enrichedCount > 0) {
-        logger?.info('stats', `Enriched ${enrichedCount} cached Bangumi subjects for watch stats`);
+        logger?.info('stats', `Enriched ${enrichedCount} persistent Bangumi subject metadata records for watch stats`);
       }
     }
 
@@ -543,21 +516,24 @@ export function createStatsService(config, store, bangumiService = null, logger 
     });
     const peakSlot = [...timeOfDaySlots].sort((a, b) => b.watchedSec - a.watchedSec)[0] || timeOfDaySlots[0];
 
-    // 5. Genre Tags & Animation Studios (from cached Bangumi subject metadata)
+    // 5. Genre Tags & Animation Studios (from persistent subject_meta)
     const tagCounts = new Map();
     const studioCounts = new Map();
     let cachedMetadataCount = 0;
 
     for (const id of trackedIdSet) {
       const sub = cachedSubjects.get(id);
-      if (!sub) continue;
+      if (!sub || !hasMeaningfulMeta(sub)) continue;
       cachedMetadataCount += 1;
       const weight = favById.get(id)?.status === 'completed' ? 2 : 1;
       const tags = filterMeaningfulTags(sub.tags || []).slice(0, 6);
       for (const t of tags) {
         tagCounts.set(t, (tagCounts.get(t) || 0) + weight);
       }
-      const studios = extractStudiosFromInfobox(sub.infobox || []);
+      const studios =
+        Array.isArray(sub.studios) && sub.studios.length > 0
+          ? sub.studios
+          : extractStudiosFromInfobox(sub.infobox || []);
       for (const st of studios) {
         studioCounts.set(st, (studioCounts.get(st) || 0) + 1);
       }
@@ -635,12 +611,12 @@ export function createStatsService(config, store, bangumiService = null, logger 
         const sub = cachedSubjects.get(agg.animeId);
         return {
           animeId: agg.animeId,
-          title: fav?.title_cn || fav?.title || agg.title || sub?.titleCn || sub?.title || `番剧 #${agg.animeId}`,
+          title: fav?.title_cn || fav?.title || agg.title || sub?.title_cn || sub?.titleCn || sub?.title || `番剧 #${agg.animeId}`,
           cover: fav?.cover || agg.cover || sub?.cover || '/demo-upstream/posters/frieren.svg',
           score: Number(fav?.score || sub?.score || 0),
           status: fav?.status || '',
           watchedEpisodes: agg.episodes.size,
-          totalEpisodes: Number(fav?.total_eps || sub?.totalEpisodes || 0),
+          totalEpisodes: Number(fav?.total_eps || sub?.total_eps || sub?.totalEpisodes || 0),
           watchedSec: Math.round(agg.watchedSec),
           watchedMinutes: Math.round(agg.watchedSec / 60),
           lastWatchedAt: agg.lastWatchedAt,
@@ -660,7 +636,7 @@ export function createStatsService(config, store, bangumiService = null, logger 
       longestStreak: streakInfo.longestStreak,
     });
 
-    const uncachedAnimeCount = [...trackedIdSet].filter((id) => /^\d+$/.test(id) && !cachedSubjects.has(id)).length;
+    const uncachedAnimeCount = [...trackedIdSet].filter((id) => /^\d+$/.test(id) && !hasMeaningfulMeta(cachedSubjects.get(id))).length;
 
     return {
       summary: {

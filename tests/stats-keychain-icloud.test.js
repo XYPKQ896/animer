@@ -231,6 +231,22 @@ test('Watch activity delta clamping, retroactive history merge, /api/stats & Jso
   assert.ok(stats.sourceBreakdown.some((x) => x.sourceName === '测试源A'));
   assert.equal(stats.topAnime.length, 2);
 
+  // Clearing volatile api_cache MUST NOT erase persistent subject_meta genre tags & studios!
+  const clrCacheRes = await fetch(`${origin}/api/cache/clear`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({}),
+  });
+  assert.equal(clrCacheRes.status, 200);
+  assert.equal(app.store.listCacheEntriesByPrefix('bgm:subject:v2:').length, 0);
+  assert.ok(app.store.listSubjectMeta().length >= 2);
+
+  const statsAfterClear = await (
+    await fetch(`${origin}/api/stats?range=30d`, { headers: { 'X-Animer-Token': app.apiToken } })
+  ).json();
+  assert.ok(statsAfterClear.topTags.some((x) => x.tag === '奇幻'), 'Genre tags must survive api_cache clear');
+  assert.ok(statsAfterClear.topStudios.some((x) => x.studio === 'MADHOUSE'), 'Studios must survive api_cache clear');
+
   // Also verify range=all and range=year both return HTTP 200 cleanly (even on Jan 1 boundary!)
   const resAll = await fetch(`${origin}/api/stats?range=all`, { headers: { 'X-Animer-Token': app.apiToken } });
   assert.equal(resAll.status, 200);
@@ -252,12 +268,27 @@ test('Watch activity delta clamping, retroactive history merge, /api/stats & Jso
   assert.equal(jsonStore.listWatchActivity()[0].watched_sec, 105);
   jsonStore.setCache('bgm:subject:v2:10', { tags: ['科幻'] }, 1000);
   assert.equal(jsonStore.listCacheEntriesByPrefix('bgm:subject:v2:').length, 1);
+  jsonStore.upsertSubjectMeta({
+    anime_id: '10',
+    title_cn: '测试番',
+    tags: ['科幻', '机战'],
+    studios: ['SUNRISE'],
+  });
+  assert.equal(jsonStore.getSubjectMeta('10').studios[0], 'SUNRISE');
+  assert.equal(jsonStore.listSubjectMeta().length, 1);
+  jsonStore.setCache('expired:old', { v: 1 }, -5000);
+  const prunedJson = jsonStore.pruneExpiredCache({ graceMs: 0, maxRows: 10 });
+  assert.equal(prunedJson.deletedExpired, 1);
+  assert.equal(jsonStore.getCacheStats().totalRows, 1);
   const mergeRes = jsonStore.mergeAll({
     favorites: [{ anime_id: '99', title: 'Test', status: 'watching', updated_at: Date.now() }],
     watch_activity: [{ date_key: '2026-01-01', anime_id: '10', episode_number: 1, watched_sec: 300, hour_bucket: 20, updated_at: Date.now() }],
+    subject_meta: [{ anime_id: '99', title_cn: 'Merged', tags: ['治愈'], studios: ['Kyoto Animation'], updated_at: Date.now() }],
   });
   assert.equal(mergeRes.favorites, 1);
   assert.equal(mergeRes.watchActivity, 1);
+  assert.equal(mergeRes.subjectMeta, 1);
+  assert.equal(jsonStore.getSubjectMeta('99').studios[0], 'Kyoto Animation');
 });
 
 test('macOS Keychain service: stdin hex write (no argv leak), SQLite scrub, transparent reads & clean rollback', async (t) => {
@@ -369,11 +400,12 @@ test('iCloud Drive sync: atomic backup, secret redaction, snapshot pruning, tamp
 
   const headersA = { 'Content-Type': 'application/json', 'X-Animer-Token': appA.apiToken };
 
-  // Seed Mac A with favorites, progress, activity, secret token, and a custom plugin .js
+  // Seed Mac A with favorites, progress, activity, secret token, allowScriptPlugins=true,
+  // and real custom sources: .source.json, raw Kazumi .json, .source.mjs, plus ignored _template.source.json
   await fetch(`${originA}/api/settings`, {
     method: 'PATCH',
     headers: headersA,
-    body: JSON.stringify({ bangumiToken: 'mac-a-private-token', skipOpSeconds: 95 }),
+    body: JSON.stringify({ bangumiToken: 'mac-a-private-token', skipOpSeconds: 95, allowScriptPlugins: true }),
   });
   await fetch(`${originA}/api/favorites`, {
     method: 'POST',
@@ -387,9 +419,45 @@ test('iCloud Drive sync: atomic backup, secret redaction, snapshot pruning, tamp
     position_sec: 110,
     duration_sec: 1440,
   });
+  appA.store.upsertSubjectMeta({
+    anime_id: '400602',
+    title_cn: '葬送的芙莉莲',
+    tags: ['奇幻', '治愈'],
+    studios: ['MADHOUSE'],
+  });
   fs.writeFileSync(
-    path.join(macAData, 'sources', 'my-custom-source.js'),
-    'export default { id: "my-custom-source", name: "自定义测试源", async search() { return []; }, async getDetail() { return { routes: [] }; }, async resolveStream() { return { url: "" }; } };\n',
+    path.join(macAData, 'sources', 'my-kazumi.source.json'),
+    JSON.stringify({
+      id: 'kz-cloud-sync-test',
+      name: '云同步测试规则',
+      type: 'static',
+      items: [{ id: '1', title: '葬送的芙莉莲', routes: [] }],
+    }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(macAData, 'sources', 'raw-kz.json'),
+    JSON.stringify({
+      name: 'RawKazumiCloud',
+      version: '1.0',
+      baseURL: 'https://example.com/',
+      searchURL: 'https://example.com/s?q=@keyword',
+      searchList: '//div',
+      searchName: '//a/text()',
+      searchResult: '//a',
+      chapterRoads: '//ul',
+      chapterResult: '//li/a',
+    }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(macAData, 'sources', 'my-custom-script.source.mjs'),
+    'export const manifest = { id: "my-custom-script", name: "自定义脚本测试源" };\nexport async function search() { return []; }\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(macAData, 'sources', '_template-ignored.source.json'),
+    '{"id":"ignored","name":"Ignored","type":"static"}',
     'utf8'
   );
 
@@ -409,15 +477,18 @@ test('iCloud Drive sync: atomic backup, secret redaction, snapshot pruning, tamp
   const snaps = fs.readdirSync(path.join(cloudDir, 'snapshots')).filter((f) => f.endsWith('.json'));
   assert.equal(snaps.length, 10, 'Snapshots must be pruned to at most 10');
 
-  // Verify cloud JSON strictly redacts secrets and embeds SHA-256
+  // Verify cloud JSON strictly redacts secrets, embeds SHA-256, and captures .source.json / .json / .source.mjs (skipping _template)
   const latestRaw = fs.readFileSync(path.join(cloudDir, 'animer-sync-latest.json'), 'utf8');
   assert.ok(!latestRaw.includes('mac-a-private-token'), 'iCloud backup must NEVER contain plaintext secrets');
   const latestJson = JSON.parse(latestRaw);
   assert.ok(latestJson.meta.sha256 && latestJson.meta.sha256.length === 64);
-  assert.equal(latestJson.payload.custom_sources.length, 1);
+  assert.equal(latestJson.payload.custom_sources.length, 3);
+  const backedUpNames = latestJson.payload.custom_sources.map((s) => s.fileName);
+  assert.deepEqual(backedUpNames, ['my-custom-script.source.mjs', 'my-kazumi.source.json', 'raw-kz.json']);
   assert.equal(latestJson.payload.watch_activity.length, 1);
+  assert.equal(latestJson.payload.subject_meta.length, 1);
 
-  // Boot Mac B (clean instance with its OWN local secret & local favorite)
+  // Boot Mac B (clean instance with its OWN local secret, local favorite & default allowScriptPlugins=false)
   const appB = await createAppServer({
     port: 0,
     host: '127.0.0.1',
@@ -450,7 +521,7 @@ test('iCloud Drive sync: atomic backup, secret redaction, snapshot pruning, tamp
   });
   assert.equal(badTrav.status, 400);
 
-  // Smart merge restore on Mac B
+  // Smart merge restore on Mac B (default safe mode: restores 2 JSON rules, SKIPS .source.mjs, preserves local allowScriptPlugins=false!)
   const restoreRes = await (
     await fetch(`${originB}/api/icloud/restore`, {
       method: 'POST',
@@ -461,15 +532,40 @@ test('iCloud Drive sync: atomic backup, secret redaction, snapshot pruning, tamp
   assert.equal(restoreRes.ok, true);
   assert.equal(restoreRes.restored.favorites, 1);
   assert.equal(restoreRes.restored.watchHistory, 1);
-  assert.equal(restoreRes.restored.customSources, 1);
+  assert.equal(restoreRes.restored.customSources, 2);
+  assert.deepEqual(restoreRes.restored.skippedScriptSources, ['my-custom-script.source.mjs']);
 
-  // Verify Mac B kept its own favorite + secret, gained Mac A's favorite/activity/settings/custom plugin, and saved rollback file
+  // Verify Mac B kept its own favorite + secret + allowScriptPlugins=false, gained JSON sources (loaded in sourceManager!), subject_meta, and rollback file
   assert.equal(appB.store.listFavorites('all').length, 2);
   assert.equal(appB.store.getSettings().bangumiToken, 'mac-b-local-secret');
+  assert.equal(appB.store.getSettings().allowScriptPlugins, false, 'Cloud merge must NEVER silently enable allowScriptPlugins');
   assert.equal(appB.store.getSettings().skipOpSeconds, 95);
   assert.equal(appB.store.listWatchActivity().length, 1);
-  assert.ok(fs.existsSync(path.join(macBData, 'sources', 'my-custom-source.js')));
+  assert.equal(appB.store.getSubjectMeta('400602')?.studios?.[0], 'MADHOUSE');
+  assert.ok(fs.existsSync(path.join(macBData, 'sources', 'my-kazumi.source.json')));
+  assert.ok(fs.existsSync(path.join(macBData, 'sources', 'raw-kz.json')));
+  assert.ok(!fs.existsSync(path.join(macBData, 'sources', 'my-custom-script.source.mjs')));
+  assert.ok(appB.sourceManager.listSources().some((s) => s.id === 'kz-cloud-sync-test'));
   assert.ok(fs.existsSync(path.join(macBData, 'pre-restore-backup.json')));
+
+  // After explicitly enabling allowScriptPlugins on Mac B, restoring also brings in .source.mjs and loads it!
+  await fetch(`${originB}/api/settings`, {
+    method: 'PATCH',
+    headers: headersB,
+    body: JSON.stringify({ allowScriptPlugins: true }),
+  });
+  const restoreWithScripts = await (
+    await fetch(`${originB}/api/icloud/restore`, {
+      method: 'POST',
+      headers: headersB,
+      body: JSON.stringify({ mode: 'merge' }),
+    })
+  ).json();
+  assert.equal(restoreWithScripts.ok, true);
+  assert.equal(restoreWithScripts.restored.customSources, 1);
+  assert.deepEqual(restoreWithScripts.restored.skippedScriptSources, []);
+  assert.ok(fs.existsSync(path.join(macBData, 'sources', 'my-custom-script.source.mjs')));
+  assert.ok(appB.sourceManager.listSources().some((s) => s.id === 'my-custom-script'));
 
   // Tampering with latest backup fails SHA-256 verification cleanly with 400
   const tampered = JSON.parse(fs.readFileSync(path.join(cloudDir, 'animer-sync-latest.json'), 'utf8'));

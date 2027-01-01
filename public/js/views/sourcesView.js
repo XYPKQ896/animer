@@ -259,11 +259,24 @@ export async function renderSourcesView(container, app) {
   async function loadSources() {
     const res = await api.listSources();
     sourcesData = res.sources || [];
-    container.querySelector('#sources-dir-info').innerHTML = `
+    const blocked = Array.isArray(res.blockedScripts) ? res.blockedScripts : [];
+    const blockedHtml =
+      blocked.length > 0
+        ? `<div class="banner" style="margin:10px 0 0;font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+             <span>安全策略已拦截 ${blocked.length} 个未授权的自定义 JS 脚本源（<code>${escapeHtml(blocked.map((b) => b.fileName).join('、'))}</code>）。如需加载，请在设置中确认并开启脚本源权限。</span>
+             <button class="btn btn-sm" id="btn-open-script-policy">前往安全设置</button>
+           </div>`
+        : '';
+    const infoSlot = container.querySelector('#sources-dir-info');
+    infoSlot.innerHTML = `
       <div class="banner banner-info" style="margin:0;font-size:12.5px">
         <span>自定义插件目录：<code class="selectable">${escapeHtml(res.userDir)}</code>（也自动扫描内置模板目录 <code class="selectable">${escapeHtml(res.builtinDir)}</code>）</span>
       </div>
+      ${blockedHtml}
     `;
+    infoSlot.querySelector('#btn-open-script-policy')?.addEventListener('click', () => {
+      app.navigate('settings', { section: 'sync' });
+    });
     renderSourceList();
   }
 

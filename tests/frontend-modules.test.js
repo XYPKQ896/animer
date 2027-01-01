@@ -299,6 +299,7 @@ test('Frontend settingsSections: category registry, query filter & landmark cont
     'set-iina-path',
     'set-bgm-token',
     'set-use-keychain',
+    'set-allow-script-plugins',
     'btn-icloud-backup',
     'view-logs-btn',
     'btn-check-update',
@@ -427,4 +428,12 @@ test('Modular CSS integrity: all @import modules exist, balance braces, and serv
     const body = await resp.text();
     assert.ok(body.length > 0, `Empty HTTP body for /css/${file}`);
   }
+
+  // Verify index.html injects animer-hls-vendor meta tag matching disk presence
+  const hasVendor = fs.existsSync(path.resolve(process.cwd(), 'public', 'vendor', 'hls.min.js'));
+  const htmlText = await (await fetch(`${origin}/`)).text();
+  assert.ok(
+    htmlText.includes(`<meta name="animer-hls-vendor" content="${hasVendor ? '1' : '0'}" />`),
+    'index.html must inject accurate animer-hls-vendor meta flag'
+  );
 });

@@ -488,7 +488,7 @@ export async function renderStatsView(container, app, params = {}) {
         <div class="stats-heatmap-foot tabular">
           <span>区间内活跃：<strong>${summary.scopedActiveDays} 天</strong></span>
           <span>最肝的一天：<strong>${escapeHtml(busiestLabel)}</strong></span>
-          <span>本地已缓存元数据：<strong>${meta.cachedMetadataCount}/${meta.totalTrackedAnime} 部</strong></span>
+          <span>本地已保存题材元数据：<strong>${meta.cachedMetadataCount}/${meta.totalTrackedAnime} 部</strong></span>
         </div>
       </section>
 

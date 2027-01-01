@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAppServer } from '../src/server.js';
-import { assertSafeUrlSync, isBlockedHostname, isPrivateIp } from '../src/utils/ssrf.js';
+import { assertSafeUrlSync, fetchSafeUpstream, isBlockedHostname, isPrivateIp } from '../src/utils/ssrf.js';
 
 function rawHttpRequest({ port, method = 'GET', reqPath = '/', headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
@@ -416,5 +416,150 @@ test('Security hardening: API token, same-origin CORS, Host guard, SSRF, secret 
     const scriptText = fs.readFileSync(dry.helperPath, 'utf8');
     assert.ok(scriptText.includes('on run argv'), 'osascript should pass script path via argv');
     assert.ok(!scriptText.includes('do shell script \\"rm -rf'), 'osascript must not interpolate shell paths');
+  });
+
+  await t.test('8. Source manager SSRF guard (including redirect-to-private block) & .source.mjs safe mode', async () => {
+    const authHeaders = { 'Content-Type': 'application/json', 'X-Animer-Token': app.apiToken };
+
+    // A. Malicious MacCMS rule targeting local loopback API is blocked by SSRF guard
+    const saveEvilMac = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        fileName: 'evil-loopback.source.json',
+        content: JSON.stringify({
+          id: 'evil-loopback',
+          name: 'Evil Loopback Probe',
+          type: 'maccms',
+          apiUrl: `${origin}/api/health`,
+        }),
+      }),
+    });
+    assert.equal(saveEvilMac.status, 200);
+    const evilSearch = await fetch(`${origin}/api/sources/evil-loopback/search?q=test`, {
+      headers: { 'X-Animer-Token': app.apiToken },
+    });
+    assert.equal(evilSearch.status, 403);
+
+    // B. Malicious Kazumi rule targeting cloud metadata IP is blocked by SSRF guard
+    const saveEvilKz = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        fileName: 'evil-meta.source.json',
+        content: JSON.stringify({
+          id: 'evil-meta',
+          name: 'Evil Metadata Probe',
+          type: 'kazumi',
+          kazumi: {
+            name: 'Evil Metadata Probe',
+            baseURL: 'http://169.254.169.254/',
+            searchURL: 'http://169.254.169.254/latest/meta-data/?q=@keyword',
+            searchList: '//div',
+            searchName: '//a/text()',
+            searchResult: '//a',
+            chapterRoads: '//ul',
+            chapterResult: '//a',
+          },
+        }),
+      }),
+    });
+    assert.equal(saveEvilKz.status, 200);
+    const evilKzSearch = await fetch(`${origin}/api/sources/evil-meta/search?q=test`, {
+      headers: { 'X-Animer-Token': app.apiToken },
+    });
+    assert.equal(evilKzSearch.status, 403);
+
+    // C. Built-in demo healthCheck (hitting allowed /demo-upstream/) still succeeds under hardened SSRF!
+    const demoHealth = await (
+      await fetch(`${origin}/api/sources/animer-builtin-demo/health`, {
+        method: 'POST',
+        headers: { 'X-Animer-Token': app.apiToken },
+      })
+    ).json();
+    assert.equal(demoHealth.ok, true);
+
+    // D. fetchSafeUpstream blocks 302 redirect from an allowed prefix to a blocked loopback API endpoint!
+    const redirectSrv = http.createServer((req, res) => {
+      if (req.url === '/allowed-entry') {
+        res.writeHead(302, { Location: `${origin}/api/health` });
+        res.end();
+        return;
+      }
+      res.writeHead(200);
+      res.end('ok');
+    });
+    await new Promise((resolve) => redirectSrv.listen(0, '127.0.0.1', resolve));
+    const redOrigin = `http://127.0.0.1:${redirectSrv.address().port}`;
+    try {
+      await assert.rejects(
+        () =>
+          fetchSafeUpstream(`${redOrigin}/allowed-entry`, {}, 4000, {
+            allowPrivate: false,
+            allowedLocalPrefixes: [`${redOrigin}/allowed-entry`],
+          }),
+        (err) => err && err.statusCode === 403
+      );
+    } finally {
+      await new Promise((resolve) => redirectSrv.close(resolve));
+    }
+
+    // E. .source.mjs safe mode: blocked by default (403 on save; skipped & reported on reload)
+    const sampleScript = `
+      export const manifest = { id: 'sec-test-script', name: '安全测试脚本源' };
+      export async function search() { return []; }
+    `;
+    const blockedSave = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fileName: 'sec-test.source.mjs', content: sampleScript, confirmScriptRisk: true }),
+    });
+    assert.equal(blockedSave.status, 403);
+
+    // Dropping a .source.mjs directly on disk does NOT execute it while allowScriptPlugins=false
+    const droppedPath = path.join(tmpDir, 'user-sources', 'dropped-script.source.mjs');
+    fs.writeFileSync(
+      droppedPath,
+      'export const manifest = { id: "dropped-script", name: "Dropped" };\nexport async function search() { return []; }\n',
+      'utf8'
+    );
+    const reloadBlocked = await (
+      await fetch(`${origin}/api/sources/reload`, { method: 'POST', headers: { 'X-Animer-Token': app.apiToken } })
+    ).json();
+    assert.equal(reloadBlocked.allowScriptPlugins, false);
+    assert.ok(reloadBlocked.blockedScripts.some((b) => b.fileName === 'dropped-script.source.mjs'));
+    assert.ok(!reloadBlocked.sources.some((s) => s.id === 'dropped-script'));
+
+    // Enabling allowScriptPlugins via PATCH /api/settings immediately reloads and activates dropped-script
+    const enableScripts = await fetch(`${origin}/api/settings`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ allowScriptPlugins: true }),
+    });
+    assert.equal(enableScripts.status, 200);
+    const listAfterEnable = await (
+      await fetch(`${origin}/api/sources`, { headers: { 'X-Animer-Token': app.apiToken } })
+    ).json();
+    assert.equal(listAfterEnable.allowScriptPlugins, true);
+    assert.equal(listAfterEnable.blockedScripts.length, 0);
+    assert.ok(listAfterEnable.sources.some((s) => s.id === 'dropped-script'));
+
+    // Even when enabled, saving .source.mjs without confirmScriptRisk: true returns 400
+    const noConfirm = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fileName: 'sec-test.source.mjs', content: sampleScript }),
+    });
+    assert.equal(noConfirm.status, 400);
+
+    // With explicit confirmScriptRisk: true, saving succeeds
+    const withConfirm = await fetch(`${origin}/api/sources/custom`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ fileName: 'sec-test.source.mjs', content: sampleScript, confirmScriptRisk: true }),
+    });
+    assert.equal(withConfirm.status, 200);
+    const withConfirmJson = await withConfirm.json();
+    assert.ok(withConfirmJson.sources.some((s) => s.id === 'sec-test-script'));
   });
 });

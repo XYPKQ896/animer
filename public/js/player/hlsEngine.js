@@ -37,9 +37,15 @@ async function tryLoadHlsJs(allowCdn = true) {
     });
 
   hlsScriptPromise = (async () => {
-    // 1. Prefer locally vendored hls.min.js (zero external requests)
-    if (await loadScript('/vendor/hls.min.js', 2000)) {
-      return window.Hls?.isSupported?.() ? window.Hls : null;
+    // 1. Prefer locally vendored hls.min.js (skip noisy 404 probe when backend signals vendor file is absent)
+    const vendorMeta =
+      typeof document !== 'undefined'
+        ? document.querySelector('meta[name="animer-hls-vendor"]')?.getAttribute('content')
+        : null;
+    if (vendorMeta !== '0') {
+      if (await loadScript('/vendor/hls.min.js', 2000)) {
+        return window.Hls?.isSupported?.() ? window.Hls : null;
+      }
     }
     // 2. Optional CDN fallback for non-Safari browsers when online
     if (allowCdn) {

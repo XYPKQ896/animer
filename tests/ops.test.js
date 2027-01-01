@@ -157,5 +157,47 @@ test('Stability & Ops: rotating persistent logger, bounded disk image cache LRU/
     ).json();
     assert.equal(afterClr.recentLogs.length, 1);
     assert.ok(afterClr.recentLogs[0].includes('Log files cleared'));
+    assert.ok(diag.apiCache && typeof diag.apiCache.totalRows === 'number');
+  });
+
+  await t.test('4. SQLite api_cache expired-row auto-pruning, maxRows cap, getCacheStats & PRAGMA optimize', async () => {
+    const cacheDir = path.join(tmpDir, 'sqlite-cache-prune');
+    const app = await createAppServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir: cacheDir,
+      userSourcesDir: path.join(tmpDir, 'sqlite-cache-sources'),
+    });
+    const { origin } = await app.start();
+    t.after(async () => app.stop());
+
+    // Seed 3 expired entries and 6 fresh entries
+    for (let i = 1; i <= 3; i++) {
+      app.store.setCache(`expired:key:${i}`, { i }, -10_000);
+    }
+    for (let i = 1; i <= 6; i++) {
+      app.store.setCache(`fresh:key:${i}`, { i, pad: 'x'.repeat(64) }, 600_000);
+    }
+
+    const beforeStats = app.store.getCacheStats();
+    assert.equal(beforeStats.totalRows, 9);
+    assert.equal(beforeStats.expiredRows, 3);
+    assert.ok(beforeStats.approxBytes > 0);
+
+    // Prune expired (graceMs: 0) and enforce maxRows: 4
+    const pruned = app.store.pruneExpiredCache({ graceMs: 0, maxRows: 4 });
+    assert.equal(pruned.deletedExpired, 3);
+    assert.equal(pruned.deletedOverflow, 2);
+    assert.equal(pruned.remaining, 4);
+
+    // PRAGMA optimize runs cleanly without throwing
+    app.store.optimize();
+
+    // Diagnostics API exposes live apiCache stats
+    const diag = await (
+      await fetch(`${origin}/api/diagnostics`, { headers: { 'X-Animer-Token': app.apiToken } })
+    ).json();
+    assert.equal(diag.apiCache.totalRows, 4);
+    assert.equal(diag.apiCache.expiredRows, 0);
   });
 });

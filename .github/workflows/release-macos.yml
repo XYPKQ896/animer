@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.8.15)"
+        description: "Release version (e.g. 1.8.16)"
         required: false
-        default: "1.8.15"
+        default: "1.8.16"
   push:
     tags:
       - "v*"
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.8.15' }}"
+            VER="${{ github.event.inputs.version || '1.8.16' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -145,9 +145,20 @@ jobs:
           INDEX_HEADERS="$(curl -sD - http://127.0.0.1:14820/)"
           echo "$INDEX_HEADERS" | grep -qi 'X-Frame-Options: DENY' || { echo "::error::Index missing X-Frame-Options: DENY"; exit 1; }
           echo "$INDEX_HEADERS" | grep -q 'meta name="animer-token"' || { echo "::error::Index missing animer-token meta tag"; exit 1; }
+          echo "$INDEX_HEADERS" | grep -q 'meta name="animer-hls-vendor" content="1"' || { echo "::error::Index missing animer-hls-vendor=1 meta tag"; exit 1; }
+          SMOKE_TOKEN="$(echo "$INDEX_HEADERS" | sed -n 's/.*name="animer-token" content="\([a-f0-9]*\)".*/\1/p' | head -n 1)"
+          test -n "$SMOKE_TOKEN" || { echo "::error::Failed to extract animer-token from index.html"; exit 1; }
           UNAUTH_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/api/settings)"
           echo "==> Unauthenticated /api/settings HTTP status: $UNAUTH_HTTP"
           test "$UNAUTH_HTTP" = "401" || { echo "::error::Expected 401 for unauthenticated /api/settings, got $UNAUTH_HTTP"; exit 1; }
+          for EP in /api/settings /api/sources /api/stats /api/diagnostics; do
+            EP_HTTP="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Animer-Token: $SMOKE_TOKEN" "http://127.0.0.1:14820${EP}")"
+            echo "==> Authenticated ${EP} HTTP status: $EP_HTTP"
+            test "$EP_HTTP" = "200" || { echo "::error::Expected 200 for ${EP}, got $EP_HTTP"; exit 1; }
+          done
+          HLS_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/vendor/hls.min.js)"
+          echo "==> Vendored /vendor/hls.min.js HTTP status: $HLS_HTTP"
+          test "$HLS_HTTP" = "200" || { echo "::error::Expected 200 for /vendor/hls.min.js, got $HLS_HTTP"; exit 1; }
           kill -TERM "$SERVER_PID"
           EXITED=0
           for _ in $(seq 1 15); do

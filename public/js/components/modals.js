@@ -356,7 +356,19 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
         <label style="font-size:12.5px;color:var(--text-secondary)">规则 / 插件源码</label>
         <textarea id="src-editor-content" class="textarea" rows="18" spellcheck="false" ${readOnly ? 'readonly' : ''}>${escapeHtml(initialContent)}</textarea>
       </div>
-      ${readOnly ? `<div class="banner banner-info" style="margin:0">内置演示源为只读参考，可复制代码并另存为自定义插件文件。</div>` : ''}
+      ${
+        readOnly
+          ? `<div class="banner banner-info" style="margin:0">内置演示源为只读参考，可复制代码并另存为自定义插件文件。</div>`
+          : `<div id="src-script-risk-box" class="banner ${initialFile.endsWith('.source.mjs') ? '' : 'hidden'}" style="margin:0;display:flex;flex-direction:column;gap:8px">
+               <div style="font-size:12.5px;line-height:1.5">
+                 <strong>高权限脚本安全提示：</strong><code>.source.mjs</code> 将在本地 Node 进程中直接执行，拥有完整文件与网络访问权限（需先在「设置 → 账号与云同步」开启脚本源开关）。
+               </div>
+               <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+                 <input type="checkbox" id="src-editor-risk-confirm" />
+                 <span>我已审阅脚本源码，确认其来源可信并了解 .source.mjs 具有本机进程权限</span>
+               </label>
+             </div>`
+      }
     </div>
     <div class="modal-footer">
       <button class="btn" data-close-modal>取消</button>
@@ -368,6 +380,17 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
       onMount(root) {
         const nameInput = root.querySelector('#src-editor-filename');
         const codeInput = root.querySelector('#src-editor-content');
+        const riskBox = root.querySelector('#src-script-risk-box');
+        const riskChk = root.querySelector('#src-editor-risk-confirm');
+
+        const syncRiskBox = ({ resetCheck = false } = {}) => {
+          if (!riskBox) return;
+          const isScript = String(nameInput?.value || '').trim().toLowerCase().endsWith('.source.mjs');
+          riskBox.classList.toggle('hidden', !isScript);
+          if (resetCheck && riskChk) riskChk.checked = false;
+        };
+
+        nameInput?.addEventListener('input', () => syncRiskBox({ resetCheck: false }));
 
         root.querySelectorAll('[data-tpl]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -375,15 +398,24 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
             if (!tpl) return;
             nameInput.value = tpl.fileName;
             codeInput.value = tpl.content;
+            syncRiskBox({ resetCheck: true });
           });
         });
 
         const saveBtn = root.querySelector('#src-editor-save');
         if (saveBtn) {
           saveBtn.addEventListener('click', async () => {
+            const fileNameVal = nameInput.value.trim();
+            const isScript = fileNameVal.toLowerCase().endsWith('.source.mjs');
+            if (isScript && !riskChk?.checked) {
+              showToast('请先勾选下方的脚本安全风险确认框再保存 .source.mjs', { duration: 4200 });
+              return;
+            }
             saveBtn.disabled = true;
             try {
-              const res = await api.saveCustomSource(nameInput.value.trim(), codeInput.value);
+              const res = await api.saveCustomSource(fileNameVal, codeInput.value, {
+                confirmScriptRisk: Boolean(riskChk?.checked),
+              });
               const errs = res.reloadResult?.errors || [];
               if (errs.length > 0) {
                 showToast(`已保存，但加载时有警告：${errs[0].error}`, { duration: 4500 });
@@ -393,7 +425,7 @@ export function openSourceEditorModal({ fileName = '', content = '', readOnly = 
               closeModal();
               if (typeof onSaved === 'function') onSaved(res.sources);
             } catch (err) {
-              showToast(`保存失败：${err.message}`, { duration: 4200 });
+              showToast(`保存失败：${err.message}`, { duration: 4600 });
             } finally {
               saveBtn.disabled = false;
             }

@@ -9,8 +9,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fetchWithTimeout, isHttpUrl, sanitizeHeaderMap } from '../utils/http.js';
-import { assertSafeUpstreamUrl } from '../utils/ssrf.js';
+import { isHttpUrl, sanitizeHeaderMap } from '../utils/http.js';
+import { fetchSafeUpstream } from '../utils/ssrf.js';
 
 function slugifyId(name, fallbackPrefix = 'src') {
   const ascii = String(name || '')
@@ -224,8 +224,7 @@ async function fetchKazumiIndexRules(indexEntries, subscriptionUrl, ssrfOpts = {
       const fileSlug = entry.file || `${entry.name}.json`;
       const targetUrl = new URL(encodeURIComponent(fileSlug).replace(/%2F/g, '/'), baseUrl).toString();
       try {
-        await assertSafeUpstreamUrl(targetUrl, ssrfOpts);
-        const resp = await fetchWithTimeout(targetUrl, {}, 8000);
+        const resp = await fetchSafeUpstream(targetUrl, {}, 8000, ssrfOpts);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const obj = await resp.json();
         if (isKazumiRule(obj)) {
@@ -254,8 +253,7 @@ export function createRuleImporter(config, sourceManager) {
       if (!isHttpUrl(cleanUrl)) {
         throw new Error('订阅地址必须以 http:// 或 https:// 开头');
       }
-      await assertSafeUpstreamUrl(cleanUrl, ssrfOpts);
-      const resp = await fetchWithTimeout(cleanUrl, {}, 12000);
+      const resp = await fetchSafeUpstream(cleanUrl, {}, 12000, ssrfOpts);
       if (!resp.ok) throw new Error(`获取订阅链接失败 (HTTP ${resp.status})`);
       sourceText = await resp.text();
       fetchedFromUrl = cleanUrl;

@@ -19,7 +19,7 @@ import {
 import { bindSyncSecurityController } from './settings/syncSecurityController.js';
 import { bindUpdateController } from './settings/updateController.js';
 
-export const FALLBACK_APP_VERSION = '1.8.15';
+export const FALLBACK_APP_VERSION = '1.8.16';
 
 export async function renderSettingsView(container, app = null, params = {}) {
   const navToken = app?.navSeq ?? 0;
@@ -422,6 +422,7 @@ export async function renderSettingsView(container, app = null, params = {}) {
       bangumiToken: container.querySelector('#set-bgm-token')?.value.trim() || '',
       bangumiAutoSync: Boolean(container.querySelector('#set-bgm-auto-sync')?.checked),
       bangumiSyncEpisodes: container.querySelector('#set-bgm-sync-eps')?.checked !== false,
+      allowScriptPlugins: Boolean(container.querySelector('#set-allow-script-plugins')?.checked),
       icloudAutoBackup: Boolean(container.querySelector('#set-icloud-auto')?.checked),
       icloudSyncCustomSources: container.querySelector('#set-icloud-sources')?.checked !== false,
       icloudBackupDir: container.querySelector('#set-icloud-dir')?.value.trim() || '',

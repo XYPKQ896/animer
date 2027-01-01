@@ -125,6 +125,15 @@ export function formatImgCacheHint(diag) {
   return `当前已缓存 ${ic.diskItems || 0} 张封面（${used} / ${max} 上限 · 保留 ${ic.ttlDays || 7} 天 · 超额自动 LRU 清理）`;
 }
 
+export function formatApiCacheHint(diag) {
+  const ac = diag?.apiCache;
+  if (!ac) {
+    return '可随时导出追番列表、观看历史与源状态为 JSON 文件（自动脱敏敏感密钥），或清空 API 缓存（不影响观影报告题材标签）';
+  }
+  const sz = ac.approxBytes > 0 ? formatBytes(ac.approxBytes) : '0 KB';
+  return `当前 API 缓存 ${ac.totalRows || 0} 条（约 ${sz} · 过期项开机及每小时自动瘦身）；清空缓存不会影响观影报告的题材与制作公司数据`;
+}
+
 export function formatLogHint(diag) {
   if (!diag?.logPath) return '持久化运行日志自动轮转（单文件上限 2 MB）';
   const sz = diag.logFileSize ? formatBytes(diag.logFileSize) : '0 KB';
@@ -657,6 +666,19 @@ export function buildSyncSecuritySectionHtml({ settings, bgmMeState, keychainSta
           </div>
         </div>
 
+        <div class="settings-row" data-keywords="脚本 插件 安全 隔离 source mjs 风险 script">
+          <div>
+            <div class="settings-label">允许执行自定义 JS 脚本动漫源（<code>.source.mjs</code>）</div>
+            <div class="settings-hint">默认关闭（仅允许声明式 JSON 规则，推荐）。<code>.source.mjs</code> 脚本在本地 Node 进程内运行，拥有完整读写与网络权限，仅在你完全信任源码时开启</div>
+          </div>
+          <div class="settings-control">
+            <label class="switch">
+              <input type="checkbox" id="set-allow-script-plugins" ${settings.allowScriptPlugins ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
         <div class="settings-row" data-keywords="icloud drive 云盘 备份 跨设备 finder" style="align-items:flex-start;flex-wrap:wrap">
           <div style="flex:1;min-width:240px">
             <div class="settings-label">
@@ -684,10 +706,10 @@ export function buildSyncSecuritySectionHtml({ settings, bgmMeState, keychainSta
           </div>
         </div>
 
-        <div class="settings-row" data-keywords="icloud 插件 动漫源 js 同步">
+        <div class="settings-row" data-keywords="icloud 插件 动漫源 json mjs 规则 同步">
           <div>
-            <div class="settings-label">一并同步自定义动漫源插件（<code>.js</code>）</div>
-            <div class="settings-hint">备份和恢复时同步用户目录下的自定义源脚本，换新 Mac 一键恢复全部源</div>
+            <div class="settings-label">一并同步自定义动漫源规则与插件（<code>.source.json</code> / <code>.source.mjs</code>）</div>
+            <div class="settings-hint">声明式 JSON 规则将自动备份与恢复；<code>.source.mjs</code> 脚本源仅在上方「允许执行自定义 JS 脚本动漫源」开启时恢复，防止云端静默引入可执行脚本</div>
           </div>
           <div class="settings-control">
             <label class="switch">
@@ -734,10 +756,10 @@ export function buildDataSectionHtml({ storageEngine, dbPath, diagState }) {
           </div>
         </div>
 
-        <div class="settings-row" data-keywords="缓存 备份 导出 导入 json api cache">
+        <div class="settings-row" data-keywords="缓存 备份 导出 导入 json api cache 瘦身">
           <div>
             <div class="settings-label">接口缓存与数据备份</div>
-            <div class="settings-hint">可随时导出追番列表、观看历史与源状态为 JSON 文件（自动脱敏敏感密钥），或清空 API 缓存</div>
+            <div class="settings-hint tabular" id="diag-api-cache-desc">${escapeHtml(formatApiCacheHint(diagState))}</div>
           </div>
           <div class="settings-control" style="flex-wrap:wrap">
             <button class="btn btn-sm" id="clear-cache-btn">清空 API 缓存</button>
