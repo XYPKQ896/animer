@@ -1,4 +1,10 @@
 import { api, escapeHtml, formatTime } from '../../api.js';
+import {
+  buildEpisodeGroups,
+  findEpisodeByJumpQuery,
+  findGroupIndexForEpisode,
+  renderEpisodeNavigatorHtml,
+} from '../../components/episodeNavigator.js';
 import { applyStagger, initSlidingIndicator, replayAnimation } from '../../components/motion.js';
 import { showToast } from '../../components/toast.js';
 import { getDanmakuSourceShortLabel, makeRouteKey } from './playerTemplate.js';
@@ -157,21 +163,45 @@ export function createSidePanelController(ctx) {
   }
 
   function renderEpisodesTab(eps, tabChanged) {
+    const order = state.sideEpOrder === 'desc' ? 'desc' : 'asc';
+    const groups = buildEpisodeGroups(eps, { pageSize: 40, order });
+    const curEpNum = Number(state.currentEpisode?.number || 0);
+
+    if (
+      state.sideEpGroupIdx === undefined ||
+      state.sideEpGroupIdx === null ||
+      state.sideEpGroupIdx >= groups.length ||
+      state.sideEpAutoSyncEpNum !== curEpNum
+    ) {
+      state.sideEpGroupIdx = findGroupIndexForEpisode(groups, curEpNum);
+      state.sideEpAutoSyncEpNum = curEpNum;
+    }
+    const activeGroup = groups[state.sideEpGroupIdx] || groups[0] || { items: [] };
+
     sideBody.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
-        <span style="font-size:12.5px;color:var(--text-secondary)">共 ${eps.length} 集</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <span style="font-size:12.5px;color:var(--text-secondary)" class="tabular">共 ${eps.length} 集</span>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer">
           <input type="checkbox" id="toggle-auto-next" ${state.autoPlayNext ? 'checked' : ''} /> 自动连播
         </label>
       </div>
+      ${renderEpisodeNavigatorHtml({
+        totalCount: eps.length,
+        groups,
+        activeGroupIdx: state.sideEpGroupIdx,
+        order,
+        compact: true,
+        hasTarget: curEpNum > 0,
+        idPrefix: 'side-ep',
+      })}
       <div class="episode-grid" style="grid-template-columns:repeat(2, 1fr)">
-        ${eps
-          .map((ep, idx) => {
-            const isCur = Number(ep.number) === Number(state.currentEpisode?.number);
+        ${activeGroup.items
+          .map(({ ep, origIndex }) => {
+            const isCur = Number(ep.number) === curEpNum;
             const prog = progressMap.get(Number(ep.number));
             const pct = prog && prog.duration_sec > 0 ? Math.min(100, Math.round((prog.position_sec / prog.duration_sec) * 100)) : 0;
             return `
-              <button class="episode-btn ${isCur ? 'active' : ''}" data-side-ep="${idx}" title="${escapeHtml(ep.title)}">
+              <button class="episode-btn ${isCur ? 'active' : ''}" data-side-ep="${origIndex}" title="${escapeHtml(ep.title)}">
                 <span class="episode-btn-title">${escapeHtml(ep.title)}</span>
                 <span class="episode-btn-sub">${isCur ? '正在播放' : prog ? formatTime(prog.position_sec) : `EP ${ep.number}`}</span>
                 ${pct > 0 ? `<span class="episode-btn-bar" style="width:${pct}%"></span>` : ''}
@@ -182,9 +212,64 @@ export function createSidePanelController(ctx) {
       </div>
     `;
 
+    const pulseEpisodeButton = (origIdx) => {
+      const targetBtn = sideBody.querySelector(`[data-side-ep="${origIdx}"]`);
+      if (!targetBtn) return;
+      targetBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      targetBtn.classList.remove('is-jump-highlight');
+      void targetBtn.offsetWidth;
+      targetBtn.classList.add('is-jump-highlight');
+    };
+
     sideBody.querySelector('#toggle-auto-next')?.addEventListener('change', (e) => {
       state.autoPlayNext = e.target.checked;
       api.updateSettings({ autoPlayNext: state.autoPlayNext }).catch(() => {});
+    });
+
+    sideBody.querySelector('#side-ep-order-btn')?.addEventListener('click', () => {
+      state.sideEpOrder = order === 'desc' ? 'asc' : 'desc';
+      const nextGroups = buildEpisodeGroups(eps, { pageSize: 40, order: state.sideEpOrder });
+      state.sideEpGroupIdx = findGroupIndexForEpisode(nextGroups, curEpNum);
+      renderEpisodesTab(eps, false);
+    });
+
+    sideBody.querySelector('#side-ep-locate-btn')?.addEventListener('click', () => {
+      state.sideEpGroupIdx = findGroupIndexForEpisode(groups, curEpNum);
+      renderEpisodesTab(eps, false);
+      const curOrigIdx = eps.findIndex((x) => Number(x.number) === curEpNum);
+      if (curOrigIdx >= 0) requestAnimationFrame(() => pulseEpisodeButton(curOrigIdx));
+    });
+
+    sideBody.querySelectorAll('#side-ep-group-tabs [data-ep-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.sideEpGroupIdx = Number(btn.getAttribute('data-ep-group') || 0);
+        renderEpisodesTab(eps, false);
+      });
+    });
+
+    const runSideJump = (playDirect = false) => {
+      const input = sideBody.querySelector('#side-ep-jump-input');
+      const query = input?.value || '';
+      const found = findEpisodeByJumpQuery(eps, query);
+      if (!found) {
+        if (query.trim()) showToast(`未找到匹配「${query.trim()}」的剧集`);
+        return;
+      }
+      if (playDirect) {
+        ctx.streamFailover?.loadEpisodeStream(found.ep);
+        return;
+      }
+      state.sideEpGroupIdx = findGroupIndexForEpisode(groups, found.ep.number);
+      renderEpisodesTab(eps, false);
+      requestAnimationFrame(() => pulseEpisodeButton(found.origIndex));
+    };
+
+    sideBody.querySelector('#side-ep-jump-btn')?.addEventListener('click', () => runSideJump(false));
+    sideBody.querySelector('#side-ep-jump-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runSideJump(e.shiftKey);
+      }
     });
 
     sideBody.querySelectorAll('[data-side-ep]').forEach((btn) => {
@@ -192,7 +277,7 @@ export function createSidePanelController(ctx) {
       btn.addEventListener('click', () => {
         if (ep) ctx.streamFailover?.loadEpisodeStream(ep);
       });
-      if (ep && Number(ep.number) !== Number(state.currentEpisode?.number)) {
+      if (ep && Number(ep.number) !== curEpNum) {
         const scheduleSidePrefetch = () => {
           clearTimeout(hoverPrefetchTimer);
           hoverPrefetchTimer = setTimeout(() => {
@@ -207,6 +292,9 @@ export function createSidePanelController(ctx) {
     });
     if (tabChanged) {
       applyStagger(sideBody, '.episode-btn', { stepMs: 12, maxItems: 14, className: 'stagger-row' });
+      requestAnimationFrame(() => {
+        sideBody.querySelector('.episode-btn.active')?.scrollIntoView({ block: 'nearest' });
+      });
     }
   }
 

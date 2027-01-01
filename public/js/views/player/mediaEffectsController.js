@@ -113,13 +113,7 @@ export function createMediaEffectsController(ctx) {
   updateSuperResUI(superResEngine.getDebugState());
 
   function fitAudioPopoverHeight() {
-    if (!audioPopover || !stage || !ctrlAudioBtn) return;
-    const stageRect = stage.getBoundingClientRect();
-    const anchorRect = ctrlAudioBtn.getBoundingClientRect();
-    if (!stageRect.height || !anchorRect.height) return;
-    const popoverBottomY = anchorRect.bottom - 44;
-    const available = Math.max(160, Math.floor(popoverBottomY - stageRect.top - 8));
-    audioPopover.style.maxHeight = `${Math.min(390, available)}px`;
+    ctx.popovers?.fit('audio');
   }
 
   function stopAudioSpectrumLoop() {
@@ -344,34 +338,36 @@ export function createMediaEffectsController(ctx) {
     }
   }
 
+  ctx.popovers?.register('superres', {
+    popoverEl: superResPopover,
+    anchorEl: ctrlSuperResBtn,
+    cap: 352,
+    onOpen: () => updateSuperResUI(superResEngine?.getDebugState()),
+  });
+
+  ctx.popovers?.register('audio', {
+    popoverEl: audioPopover,
+    anchorEl: ctrlAudioBtn,
+    cap: 390,
+    onOpen: () => {
+      updateAudioUI(audioEngine?.getDebugState());
+      requestAnimationFrame(() => audioTabsIndicator.sync(false));
+      if (activeAudioTab === 'eq') startAudioSpectrumLoop();
+    },
+    onClose: () => stopAudioSpectrumLoop(),
+  });
+
   function openSuperResPopover() {
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    audioPopover.classList.add('hidden');
-    ctx.subtitles?.closePopover();
-    stopAudioSpectrumLoop();
-    stage.classList.remove('controls-hidden');
-    superResPopover.classList.remove('hidden');
-    updateSuperResUI(superResEngine?.getDebugState());
+    ctx.popovers?.open('superres');
   }
 
   function openAudioPopover() {
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    superResPopover.classList.add('hidden');
-    ctx.subtitles?.closePopover();
-    stage.classList.remove('controls-hidden');
-    fitAudioPopoverHeight();
-    audioPopover.classList.remove('hidden');
-    updateAudioUI(audioEngine?.getDebugState());
-    requestAnimationFrame(() => audioTabsIndicator.sync(false));
-    if (activeAudioTab === 'eq') startAudioSpectrumLoop();
+    ctx.popovers?.open('audio');
   }
 
   function closePopovers() {
-    superResPopover.classList.add('hidden');
-    audioPopover.classList.add('hidden');
-    stopAudioSpectrumLoop();
+    ctx.popovers?.close('superres');
+    ctx.popovers?.close('audio');
   }
 
   function setStreamEngine(engine) {
@@ -386,33 +382,12 @@ export function createMediaEffectsController(ctx) {
   // ---- Wire Super-Res & Audio Popover Controls ----
   ctrlSuperResBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    audioPopover.classList.add('hidden');
-    ctx.subtitles?.closePopover();
-    stopAudioSpectrumLoop();
-    superResPopover.classList.toggle('hidden');
-    if (!superResPopover.classList.contains('hidden')) {
-      updateSuperResUI(superResEngine?.getDebugState());
-    }
+    ctx.popovers?.toggle('superres');
   });
 
   ctrlAudioBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    superResPopover.classList.add('hidden');
-    ctx.subtitles?.closePopover();
-    const willOpen = audioPopover.classList.contains('hidden');
-    if (willOpen) fitAudioPopoverHeight();
-    audioPopover.classList.toggle('hidden', !willOpen);
-    if (willOpen) {
-      updateAudioUI(audioEngine?.getDebugState());
-      requestAnimationFrame(() => audioTabsIndicator.sync(false));
-      if (activeAudioTab === 'eq') startAudioSpectrumLoop();
-    } else {
-      stopAudioSpectrumLoop();
-    }
+    ctx.popovers?.toggle('audio');
   });
 
   audioPopover.querySelectorAll('[data-audio-pop-tab]').forEach((tabBtn) => {
@@ -603,19 +578,8 @@ export function createMediaEffectsController(ctx) {
   srCompareDivider.addEventListener('click', (e) => e.stopPropagation());
   srCompareDivider.addEventListener('dblclick', (e) => e.stopPropagation());
 
-  const stageResizeObserver =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver(() => {
-          if (!state.isDestroyed && !audioPopover.classList.contains('hidden')) {
-            fitAudioPopoverHeight();
-          }
-        })
-      : null;
-  stageResizeObserver?.observe(stage);
-
   function destroy() {
     stopAudioSpectrumLoop();
-    stageResizeObserver?.disconnect();
     audioTabsIndicator.destroy();
     superResEngine?.destroy();
     if (window.__ANIMER_SUPERRES_ENGINE__ === superResEngine) {

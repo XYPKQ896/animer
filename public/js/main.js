@@ -28,6 +28,7 @@ const app = {
     route: 'schedule',
     params: {},
     historyStack: [],
+    forwardStack: [],
     selectedWeekday: null,
     lastSearchQuery: '',
     activePlaySession: null,
@@ -68,6 +69,7 @@ const app = {
     if (pushHistory && this.state.route && (this.state.route !== route || JSON.stringify(this.state.params) !== JSON.stringify(params))) {
       this.state.historyStack.push({ route: this.state.route, params: this.state.params });
       if (this.state.historyStack.length > 30) this.state.historyStack.shift();
+      this.state.forwardStack = [];
     }
 
     this.state.route = route;
@@ -115,7 +117,7 @@ const app = {
     } else if (route === 'sources') {
       await renderSourcesView(viewport, this, params);
     } else if (route === 'settings') {
-      await renderSettingsView(viewport, this, params);
+      teardown = await renderSettingsView(viewport, this, params);
     } else if (route === 'detail') {
       await renderDetailView(viewport, this, params);
     } else if (route === 'player') {
@@ -138,14 +140,32 @@ const app = {
   goBack() {
     if (this.state.historyStack.length > 0) {
       const prev = this.state.historyStack.pop();
+      if (this.state.route) {
+        this.state.forwardStack.push({ route: this.state.route, params: this.state.params });
+        if (this.state.forwardStack.length > 30) this.state.forwardStack.shift();
+      }
       this.navigate(prev.route, prev.params, { pushHistory: false });
       return;
     }
     if (this.state.route === 'player' && this.state.params?.id) {
+      this.state.forwardStack.push({ route: this.state.route, params: this.state.params });
       this.navigate('detail', { id: this.state.params.id }, { pushHistory: false });
       return;
     }
-    this.navigate('schedule', {}, { pushHistory: false });
+    if (this.state.route !== 'schedule') {
+      this.state.forwardStack.push({ route: this.state.route, params: this.state.params });
+      this.navigate('schedule', {}, { pushHistory: false });
+    }
+  },
+
+  goForward() {
+    if (this.state.forwardStack.length === 0) return;
+    const next = this.state.forwardStack.pop();
+    if (this.state.route) {
+      this.state.historyStack.push({ route: this.state.route, params: this.state.params });
+      if (this.state.historyStack.length > 30) this.state.historyStack.shift();
+    }
+    this.navigate(next.route, next.params, { pushHistory: false });
   },
 };
 
@@ -211,18 +231,55 @@ async function bootstrap() {
     });
   }
 
-  // Native macOS backend crash auto-recovery notification hook
+  // Native macOS backend crash auto-recovery & system wake hooks
   window.__ANIMER_ON_BACKEND_RECOVERY__ = (phase, attempt = 1) => {
     if (phase === 'restarting') {
       showToast(`本地服务意外中断，正在自动恢复（第 ${attempt} 次尝试）…`, { duration: 4000 });
     }
   };
+  window.__ANIMER_OPEN_SETTINGS__ = () => {
+    closeModal();
+    app.navigate('settings', {}, { pushHistory: true });
+  };
+  window.__ANIMER_NAV_BACK__ = () => app.goBack();
+  window.__ANIMER_NAV_FORWARD__ = () => app.goForward();
+  window.__ANIMER_ON_SYSTEM_WAKE__ = (phase) => {
+    if (phase !== 'healthy') return;
+    api
+      .health()
+      .then((health) => {
+        app.updateSourcesCountBadge(health.sourcesCount || 0);
+        const dot = document.getElementById('server-status-dot');
+        const txt = document.getElementById('server-status-text');
+        if (dot) dot.className = 'status-dot ok';
+        if (txt) txt.textContent = `代理就绪 · ${health.storageEngine === 'sqlite' ? 'SQLite' : 'JSON'}`;
+      })
+      .catch(() => {});
+  };
 
-  // Global macOS shortcuts: Cmd+K / Ctrl+K for quick search, Esc to close modal
+  // Global macOS & Web shortcuts: Cmd+K search, Cmd+, settings, Cmd+[/] back/forward, Esc close modal
   document.addEventListener('keydown', (e) => {
+    const tag = document.activeElement?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openQuickSearchModal((r, p) => app.navigate(r, p));
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      e.preventDefault();
+      window.__ANIMER_OPEN_SETTINGS__();
+      return;
+    }
+    if (!isTyping && ((e.metaKey && e.key === '[') || (e.altKey && e.key === 'ArrowLeft'))) {
+      e.preventDefault();
+      app.goBack();
+      return;
+    }
+    if (!isTyping && ((e.metaKey && e.key === ']') || (e.altKey && e.key === 'ArrowRight'))) {
+      e.preventDefault();
+      app.goForward();
       return;
     }
     if (e.key === 'Escape') {
@@ -231,6 +288,26 @@ async function bootstrap() {
         closeModal();
       }
     }
+  });
+
+  // Mouse side buttons (Back / Forward)
+  document.addEventListener('mouseup', (e) => {
+    if (e.button === 3) {
+      e.preventDefault();
+      app.goBack();
+    } else if (e.button === 4) {
+      e.preventDefault();
+      app.goForward();
+    }
+  });
+
+  // Live hashchange support for direct URL / deep-link navigation
+  window.addEventListener('hashchange', () => {
+    const parsed = parseInitialHash();
+    if (parsed.route === app.state.route && JSON.stringify(parsed.params) === JSON.stringify(app.state.params)) {
+      return;
+    }
+    app.navigate(parsed.route, parsed.params, { pushHistory: true });
   });
 
   // Run backend health check and initial route render in parallel for faster startup
@@ -278,7 +355,7 @@ async function bootstrap() {
           actionLabel: '前往更新',
           onAction: () => {
             app.state.historyStack = [];
-            app.navigate('settings', {}, { pushHistory: false });
+            app.navigate('settings', { section: 'update' }, { pushHistory: false });
           },
         });
       } else if (badge) {

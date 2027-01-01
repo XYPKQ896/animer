@@ -93,15 +93,7 @@ export function bindPlayerControls(ctx) {
     clearTimeout(hideControlsTimer);
     if (!video.paused && !state.isScrubbing) {
       hideControlsTimer = setTimeout(() => {
-        if (
-          !video.paused &&
-          !state.isScrubbing &&
-          speedPopover.classList.contains('hidden') &&
-          dmkPopover.classList.contains('hidden') &&
-          superResPopover.classList.contains('hidden') &&
-          audioPopover.classList.contains('hidden') &&
-          (!subPopover || subPopover.classList.contains('hidden'))
-        ) {
+        if (!video.paused && !state.isScrubbing && !ctx.popovers?.isAnyOpen()) {
           stage.classList.add('controls-hidden');
         }
       }, 2800);
@@ -588,30 +580,33 @@ export function bindPlayerControls(ctx) {
     persistVolumeState(true);
   });
 
-  // Speed & Danmaku Settings Popovers
+  // Speed & Danmaku Settings Popovers (managed by unified ctx.popovers)
+  ctx.popovers?.register('speed', {
+    popoverEl: speedPopover,
+    anchorEl: ctrlSpeedBtn,
+    cap: 280,
+  });
+  ctx.popovers?.register('danmaku', {
+    popoverEl: dmkPopover,
+    anchorEl: ctrlDmkSettings,
+    cap: 440,
+    onOpen: () => requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false)),
+  });
+
   ctrlSpeedBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    dmkPopover.classList.add('hidden');
-    ctx.mediaEffects?.closePopovers();
-    ctx.subtitles?.closePopover();
-    speedPopover.classList.toggle('hidden');
+    ctx.popovers?.toggle('speed');
   });
   speedPopover.querySelectorAll('.speed-option').forEach((btn) => {
     btn.addEventListener('click', () => {
       setSpeed(Number(btn.getAttribute('data-speed')));
-      speedPopover.classList.add('hidden');
+      ctx.popovers?.close('speed');
     });
   });
 
   ctrlDmkSettings.addEventListener('click', (e) => {
     e.stopPropagation();
-    speedPopover.classList.add('hidden');
-    ctx.mediaEffects?.closePopovers();
-    ctx.subtitles?.closePopover();
-    dmkPopover.classList.toggle('hidden');
-    if (!dmkPopover.classList.contains('hidden')) {
-      requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false));
-    }
+    ctx.popovers?.toggle('danmaku');
   });
 
   // Popover tab switch (外观与速度 / 过滤与来源)
@@ -688,7 +683,7 @@ export function bindPlayerControls(ctx) {
   });
 
   dmkPopover.querySelector('#dmk-open-shield-panel')?.addEventListener('click', () => {
-    dmkPopover.classList.add('hidden');
+    ctx.popovers?.close('danmaku');
     ctx.sidePanel?.openDanmakuSideTab();
     setTimeout(() => sideBody.querySelector('#dmk-shield-input')?.focus(), 40);
   });
@@ -706,16 +701,6 @@ export function bindPlayerControls(ctx) {
   container.querySelector('#player-back-detail-btn').addEventListener('click', () => {
     app.navigate('detail', { id: animeId });
   });
-
-  const onDocClick = (e) => {
-    if (!e.target.closest('.popover-anchor')) {
-      speedPopover.classList.add('hidden');
-      dmkPopover.classList.add('hidden');
-      ctx.mediaEffects?.closePopovers();
-      ctx.subtitles?.closePopover();
-    }
-  };
-  document.addEventListener('click', onDocClick);
 
   // ---- Comprehensive Player Keyboard Shortcuts ----
   const onKeyDown = (e) => {
@@ -902,7 +887,6 @@ export function bindPlayerControls(ctx) {
     document.removeEventListener('keydown', onKeyDown);
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
-    document.removeEventListener('click', onDocClick);
     dmkPopoverTabsIndicator.destroy();
   }
 

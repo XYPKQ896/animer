@@ -21,6 +21,8 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var lastCrashTime: Date?
     private var pendingRestartWork: DispatchWorkItem?
     private var healthWatchdogTimer: DispatchSourceTimer?
+    private var swipeMonitor: Any?
+    private var isWakeProbeInFlight: Bool = false
     private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var portRetryCount: Int = 0
@@ -48,6 +50,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         )
         setupMenuBar()
         setupWindow()
+        setupNativeGesturesAndWakeObserver()
         startBackendAndLoad()
     }
 
@@ -68,6 +71,11 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         pendingRestartWork?.cancel()
         pendingRestartWork = nil
         stopHealthWatchdog()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        if let monitor = swipeMonitor {
+            NSEvent.removeMonitor(monitor)
+            swipeMonitor = nil
+        }
         appendNativeLog(level: "INFO", message: "Animer.app terminating gracefully")
         if let token = activityToken {
             ProcessInfo.processInfo.endActivity(token)
@@ -171,6 +179,10 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let appMenu = NSMenu(title: "Animer")
         appMenu.addItem(withTitle: "关于 Animer", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsMenu), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 Animer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "退出 Animer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -191,6 +203,13 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "显示")
+        let backItem = NSMenuItem(title: "返回上一页", action: #selector(navigateBackMenu), keyEquivalent: "[")
+        backItem.target = self
+        viewMenu.addItem(backItem)
+        let forwardItem = NSMenuItem(title: "前进下一页", action: #selector(navigateForwardMenu), keyEquivalent: "]")
+        forwardItem.target = self
+        viewMenu.addItem(forwardItem)
+        viewMenu.addItem(.separator())
         let reloadItem = NSMenuItem(title: "重新加载界面", action: #selector(reloadWebView), keyEquivalent: "r")
         reloadItem.target = self
         viewMenu.addItem(reloadItem)
@@ -233,7 +252,9 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         window.isMovableByWindowBackground = true
         window.backgroundColor = NSColor(red: 0.055, green: 0.059, blue: 0.071, alpha: 1.0)
         window.minSize = NSSize(width: 940, height: 620)
-        window.center()
+        if !window.setFrameUsingName("AnimerMainWindow") {
+            window.center()
+        }
         window.setFrameAutosaveName("AnimerMainWindow")
 
         let config = WKWebViewConfiguration()
@@ -774,6 +795,83 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     @objc private func reloadWebView() {
         webView.reloadFromOrigin()
+    }
+
+    @objc private func openSettingsMenu() {
+        webView?.evaluateJavaScript(
+            "if (typeof window.__ANIMER_OPEN_SETTINGS__ === 'function') window.__ANIMER_OPEN_SETTINGS__();",
+            completionHandler: nil
+        )
+    }
+
+    @objc private func navigateBackMenu() {
+        webView?.evaluateJavaScript(
+            "if (typeof window.__ANIMER_NAV_BACK__ === 'function') window.__ANIMER_NAV_BACK__();",
+            completionHandler: nil
+        )
+    }
+
+    @objc private func navigateForwardMenu() {
+        webView?.evaluateJavaScript(
+            "if (typeof window.__ANIMER_NAV_FORWARD__ === 'function') window.__ANIMER_NAV_FORWARD__();",
+            completionHandler: nil
+        )
+    }
+
+    private func setupNativeGesturesAndWakeObserver() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemDidWake(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+
+        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .swipe) { [weak self] event in
+            guard let self = self, self.hasLoadedMainUI else { return event }
+            if event.deltaX > 0 {
+                self.navigateBackMenu()
+                return nil
+            } else if event.deltaX < 0 {
+                self.navigateForwardMenu()
+                return nil
+            }
+            return event
+        }
+    }
+
+    @objc private func handleSystemDidWake(_ notification: Notification) {
+        if isShuttingDown || !hasLoadedMainUI || isWakeProbeInFlight { return }
+        appendNativeLog(level: "INFO", message: "System woke from sleep; verifying local backend health")
+
+        guard let proc = serverProcess, proc.isRunning else {
+            appendNativeLog(level: "WARN", message: "Backend process was not running after wake; triggering recovery")
+            handleUnexpectedBackendExit(exitCode: -1)
+            return
+        }
+
+        isWakeProbeInFlight = true
+        let currentPort = port
+        guard let healthUrl = URL(string: "http://127.0.0.1:\(currentPort)/api/health") else {
+            isWakeProbeInFlight = false
+            return
+        }
+        let task = localSession.dataTask(with: healthUrl) { [weak self] _, response, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isWakeProbeInFlight = false
+                if self.isShuttingDown { return }
+                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                    self.webView?.evaluateJavaScript(
+                        "if (typeof window.__ANIMER_ON_SYSTEM_WAKE__ === 'function') window.__ANIMER_ON_SYSTEM_WAKE__('healthy');",
+                        completionHandler: nil
+                    )
+                } else {
+                    self.appendNativeLog(level: "WARN", message: "Post-wake backend health check failed (\(err?.localizedDescription ?? "non-200")); recovering")
+                    self.handleUnexpectedBackendExit(exitCode: -2)
+                }
+            }
+        }
+        task.resume()
     }
 
     @objc private func restartBackendManually() {

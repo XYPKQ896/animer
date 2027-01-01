@@ -13,6 +13,25 @@ import {
 } from '../public/js/player/danmakuEngine.js';
 import { SUPER_RES_MODES, SUPER_RES_MODE_MAP } from '../public/js/player/superResEngine.js';
 import {
+  buildEpisodeGroups,
+  findEpisodeByJumpQuery,
+  findGroupIndexForEpisode,
+  renderEpisodeNavigatorHtml,
+} from '../public/js/components/episodeNavigator.js';
+import { computePopoverMaxHeight } from '../public/js/views/player/popoverManager.js';
+import {
+  SETTINGS_CATEGORIES,
+  buildDanmakuSectionHtml,
+  buildDataSectionHtml,
+  buildExternalSectionHtml,
+  buildMediaSectionHtml,
+  buildPlaybackSectionHtml,
+  buildSyncSecuritySectionHtml,
+  buildUpdateSectionHtml,
+  matchesSettingsQuery,
+  normalizeSettingsSection,
+} from '../public/js/views/settings/settingsSections.js';
+import {
   buildPlayerShellHtml,
   createInitialConfigs,
   extractAliasesFromInfobox,
@@ -232,6 +251,144 @@ test('Frontend audioEngine & superResEngine: preset and mode registry invariants
     assert.equal(SUPER_RES_MODE_MAP[mode.id], mode);
   }
   assert.ok(SUPER_RES_MODE_MAP.off);
+});
+
+test('Frontend settingsSections: category registry, query filter & landmark control markup', () => {
+  assert.equal(SETTINGS_CATEGORIES.length, 7);
+  const ids = SETTINGS_CATEGORIES.map((c) => c.id);
+  assert.deepEqual(ids, ['playback', 'media', 'danmaku', 'external', 'sync', 'data', 'update']);
+
+  assert.equal(normalizeSettingsSection('sync'), 'sync');
+  assert.equal(normalizeSettingsSection('UPDATE'), 'update');
+  assert.equal(normalizeSettingsSection('unknown-section'), 'playback');
+  assert.equal(normalizeSettingsSection(''), 'playback');
+
+  assert.equal(matchesSettingsQuery('iCloud Drive 跨设备备份与同步', 'icloud 备份'), true);
+  assert.equal(matchesSettingsQuery('默认超分辨率模式 Anime4K', 'anime4k'), true);
+  assert.equal(matchesSettingsQuery('外置播放器 IINA mpv', 'keychain'), false);
+
+  const settings = {
+    autoSourceFailover: true,
+    superResMode: 'anime4k-fast',
+    audioMode: 'anime',
+    danmakuProvider: 'auto',
+    bangumiToken: '',
+    icloudSyncCustomSources: true,
+  };
+  const allHtml = [
+    buildPlaybackSectionHtml({ settings }),
+    buildMediaSectionHtml({ settings }),
+    buildDanmakuSectionHtml({ settings }),
+    buildExternalSectionHtml({ settings, extInfo: { players: {} } }),
+    buildSyncSecuritySectionHtml({
+      settings,
+      bgmMeState: { configured: false, connected: false },
+      keychainState: { supported: true, enabled: false, storedKeys: [] },
+      icloudState: { available: false, snapshots: [] },
+    }),
+    buildDataSectionHtml({ storageEngine: 'sqlite', dbPath: '/tmp/animer.db', diagState: null }),
+    buildUpdateSectionHtml({ settings, updateState: { currentVersion: '1.8.14' }, fallbackVersion: '1.8.14' }),
+  ].join('\n');
+
+  for (const id of [
+    'set-auto-failover',
+    'set-show-skip-op-pill',
+    'set-sr-mode',
+    'set-audio-mode',
+    'set-danmaku-provider',
+    'set-iina-path',
+    'set-bgm-token',
+    'set-use-keychain',
+    'btn-icloud-backup',
+    'view-logs-btn',
+    'btn-check-update',
+  ]) {
+    assert.ok(allHtml.includes(`id="${id}"`), `Settings HTML must include id="${id}"`);
+  }
+  assert.ok(
+    /id="set-use-keychain"[^>]*data-no-autosave="1"/.test(allHtml),
+    '#set-use-keychain must carry data-no-autosave="1"'
+  );
+});
+
+test('Frontend popoverManager & episodeNavigator: small-stage clamping and long-series chunking/jump', () => {
+  // Small 1200x860 viewport stage (#video-stage height=340, top=74, anchorBottom=404)
+  const dmkMaxH = computePopoverMaxHeight({
+    stageTop: 74,
+    stageHeight: 340,
+    anchorBottom: 404,
+    cap: 440,
+  });
+  assert.equal(dmkMaxH, 278); // 404 - 44 - 74 - 8 = 278 <= 340 - 44 - 16 = 280 -> never clips stage top!
+
+  const tallStageH = computePopoverMaxHeight({
+    stageTop: 74,
+    stageHeight: 720,
+    anchorBottom: 780,
+    cap: 440,
+  });
+  assert.equal(tallStageH, 440);
+
+  const tinyStageH = computePopoverMaxHeight({
+    stageTop: 74,
+    stageHeight: 120,
+    anchorBottom: 180,
+    cap: 360,
+    minHeight: 140,
+  });
+  assert.equal(tinyStageH, 140);
+
+  // Short 12-ep anime stays uncluttered (no toolbar/chunk tabs)
+  const shortEps = Array.from({ length: 12 }, (_, i) => ({ number: i + 1, title: `第 ${i + 1} 话` }));
+  const shortGroups = buildEpisodeGroups(shortEps, { pageSize: 50, order: 'asc' });
+  assert.equal(shortGroups.length, 1);
+  assert.equal(
+    renderEpisodeNavigatorHtml({ totalCount: 12, groups: shortGroups, activeGroupIdx: 0, order: 'asc' }),
+    ''
+  );
+
+  // Long 180-ep anime splits cleanly into 4 groups (1-50, 51-100, 101-150, 151-180)
+  const longEps = Array.from({ length: 180 }, (_, i) => ({
+    number: i + 1,
+    title: i === 124 ? '第125话 决战之夜' : `第 ${i + 1} 话`,
+  }));
+  const ascGroups = buildEpisodeGroups(longEps, { pageSize: 50, order: 'asc' });
+  assert.equal(ascGroups.length, 4);
+  assert.deepEqual(
+    ascGroups.map((g) => g.label),
+    ['1–50', '51–100', '101–150', '151–180']
+  );
+  assert.equal(findGroupIndexForEpisode(ascGroups, 125), 2);
+  assert.equal(ascGroups[2].items[24].origIndex, 124);
+
+  // Descending order preserves original indices accurately!
+  const descGroups = buildEpisodeGroups(longEps, { pageSize: 50, order: 'desc' });
+  assert.deepEqual(
+    descGroups.map((g) => g.label),
+    ['180–131', '130–81', '80–31', '30–1']
+  );
+  assert.equal(findGroupIndexForEpisode(descGroups, 125), 1);
+  const foundInDesc = descGroups[1].items.find((x) => x.ep.number === 125);
+  assert.equal(foundInDesc.origIndex, 124);
+
+  // Jump query parsing: pure number, "第125话", and title substring
+  assert.equal(findEpisodeByJumpQuery(longEps, '125')?.origIndex, 124);
+  assert.equal(findEpisodeByJumpQuery(longEps, '第 125 话')?.origIndex, 124);
+  assert.equal(findEpisodeByJumpQuery(longEps, '决战之夜')?.origIndex, 124);
+  assert.equal(findEpisodeByJumpQuery(longEps, '不存在的集数'), null);
+
+  const navHtml = renderEpisodeNavigatorHtml({
+    totalCount: 180,
+    groups: ascGroups,
+    activeGroupIdx: 2,
+    order: 'asc',
+    hasTarget: true,
+    idPrefix: 'detail-ep',
+  });
+  assert.ok(navHtml.includes('id="detail-ep-order-btn"'));
+  assert.ok(navHtml.includes('id="detail-ep-locate-btn"'));
+  assert.ok(navHtml.includes('id="detail-ep-jump-input"'));
+  assert.ok(navHtml.includes('101–150'));
 });
 
 test('Modular CSS integrity: all @import modules exist, balance braces, and serve HTTP 200 text/css', async (t) => {

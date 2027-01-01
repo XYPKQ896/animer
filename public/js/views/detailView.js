@@ -1,4 +1,10 @@
 import { api, escapeHtml, formatTime } from '../api.js';
+import {
+  buildEpisodeGroups,
+  findEpisodeByJumpQuery,
+  findGroupIndexForEpisode,
+  renderEpisodeNavigatorHtml,
+} from '../components/episodeNavigator.js';
 import { icon } from '../components/icons.js';
 import { applyStagger, enhanceImageFade } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
@@ -125,6 +131,9 @@ export async function renderDetailView(container, app, params = {}) {
   let selectedCandidateIdx = 0;
   let selectedRouteIdx = 0;
   let preferredRouteName = '';
+  let epOrder = 'asc';
+  let activeEpGroupIdx = null;
+  let lastEpGroupRouteKey = '';
   let loadedDetailCache = new Map();
   let progressByEp = new Map();
   let latestProgress = null;
@@ -249,6 +258,18 @@ export async function renderDetailView(container, app, params = {}) {
     if (selectedRouteIdx >= routes.length) selectedRouteIdx = 0;
     const currentRoute = routes[selectedRouteIdx];
     const episodes = currentRoute?.episodes || [];
+    const routeGroupKey = `${currentSource?.sourceId || ''}::${currentCandidate?.id || ''}::${currentRoute?.name || ''}::${episodes.length}`;
+    const epGroups = buildEpisodeGroups(episodes, { pageSize: 50, order: epOrder });
+    const latestEpNum = Number(latestProgress?.episode_number || 0);
+    if (
+      activeEpGroupIdx === null ||
+      routeGroupKey !== lastEpGroupRouteKey ||
+      activeEpGroupIdx >= epGroups.length
+    ) {
+      activeEpGroupIdx = findGroupIndexForEpisode(epGroups, latestEpNum);
+      lastEpGroupRouteKey = routeGroupKey;
+    }
+    const activeEpGroup = epGroups[activeEpGroupIdx] || epGroups[0] || { items: [] };
 
     if (saveBindingAfter && currentSource && currentCandidate) {
       await persistManualBinding(currentSource, currentCandidate, currentRoute?.name || '');
@@ -365,13 +386,24 @@ export async function renderDetailView(container, app, params = {}) {
                         </div>
                       </div>
 
+                      ${renderEpisodeNavigatorHtml({
+                        totalCount: episodes.length,
+                        groups: epGroups,
+                        activeGroupIdx: activeEpGroupIdx,
+                        order: epOrder,
+                        compact: false,
+                        hasTarget: latestEpNum > 0,
+                        idPrefix: 'detail-ep',
+                      })}
+
                       <div class="episode-grid" id="detail-episode-grid">
-                        ${episodes
-                          .map((ep, eIdx) => {
+                        ${activeEpGroup.items
+                          .map(({ ep, origIndex }) => {
                             const prog = progressByEp.get(Number(ep.number));
+                            const isLatest = latestEpNum > 0 && Number(ep.number) === latestEpNum;
                             const pct = prog && prog.duration_sec > 0 ? Math.min(100, Math.round((prog.position_sec / prog.duration_sec) * 100)) : 0;
                             return `
-                              <button class="episode-btn" data-ep-idx="${eIdx}" title="${escapeHtml(ep.title)}">
+                              <button class="episode-btn${isLatest ? ' is-current-progress' : ''}" data-ep-idx="${origIndex}" title="${escapeHtml(ep.title)}">
                                 <span class="episode-btn-title">${escapeHtml(ep.title)}</span>
                                 <span class="episode-btn-sub">${prog ? `已看 ${formatTime(prog.position_sec)}` : ep.type === 'hls' ? 'HLS .m3u8' : '直链视频'}</span>
                                 ${pct > 0 ? `<span class="episode-btn-bar" style="width:${pct}%"></span>` : ''}
@@ -427,8 +459,76 @@ export async function renderDetailView(container, app, params = {}) {
         userManualSelection = true;
         selectedRouteIdx = nextRoute;
         preferredRouteName = '';
+        activeEpGroupIdx = null;
         renderMatchedSourcePanel({ saveBindingAfter: true });
       });
+    });
+
+    const pulseDetailEpBtn = (origIdx) => {
+      const targetBtn = body.querySelector(`#detail-episode-grid [data-ep-idx="${origIdx}"]`);
+      if (!targetBtn) return;
+      targetBtn.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      targetBtn.classList.remove('is-jump-highlight');
+      void targetBtn.offsetWidth;
+      targetBtn.classList.add('is-jump-highlight');
+    };
+
+    body.querySelector('#detail-ep-order-btn')?.addEventListener('click', () => {
+      epOrder = epOrder === 'desc' ? 'asc' : 'desc';
+      const nextGroups = buildEpisodeGroups(episodes, { pageSize: 50, order: epOrder });
+      activeEpGroupIdx = findGroupIndexForEpisode(nextGroups, latestEpNum);
+      renderMatchedSourcePanel({ saveBindingAfter: false });
+    });
+
+    body.querySelector('#detail-ep-locate-btn')?.addEventListener('click', () => {
+      const targetGroup = findGroupIndexForEpisode(epGroups, latestEpNum);
+      const targetOrigIdx = episodes.findIndex((x) => Number(x.number) === latestEpNum);
+      if (targetGroup !== activeEpGroupIdx) {
+        activeEpGroupIdx = targetGroup;
+        renderMatchedSourcePanel({ saveBindingAfter: false }).then(() => {
+          if (targetOrigIdx >= 0) requestAnimationFrame(() => pulseDetailEpBtn(targetOrigIdx));
+        });
+      } else if (targetOrigIdx >= 0) {
+        pulseDetailEpBtn(targetOrigIdx);
+      }
+    });
+
+    body.querySelectorAll('#detail-ep-group-tabs [data-ep-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeEpGroupIdx = Number(btn.getAttribute('data-ep-group') || 0);
+        renderMatchedSourcePanel({ saveBindingAfter: false });
+      });
+    });
+
+    const runDetailJump = (playDirect = false) => {
+      const input = body.querySelector('#detail-ep-jump-input');
+      const query = input?.value || '';
+      const found = findEpisodeByJumpQuery(episodes, query);
+      if (!found) {
+        if (query.trim()) showToast(`未找到匹配「${query.trim()}」的剧集`);
+        return;
+      }
+      if (playDirect) {
+        launchPlayer(currentSource.sourceId, currentSource.sourceName, currentCandidate, routes, selectedRouteIdx, found.ep);
+        return;
+      }
+      const targetGroup = findGroupIndexForEpisode(epGroups, found.ep.number);
+      if (targetGroup !== activeEpGroupIdx) {
+        activeEpGroupIdx = targetGroup;
+        renderMatchedSourcePanel({ saveBindingAfter: false }).then(() => {
+          requestAnimationFrame(() => pulseDetailEpBtn(found.origIndex));
+        });
+      } else {
+        pulseDetailEpBtn(found.origIndex);
+      }
+    };
+
+    body.querySelector('#detail-ep-jump-btn')?.addEventListener('click', () => runDetailJump(false));
+    body.querySelector('#detail-ep-jump-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runDetailJump(e.shiftKey);
+      }
     });
 
     let streamHoverTimer = null;

@@ -30,15 +30,12 @@ export function createSubtitleController(ctx) {
   });
   window.__ANIMER_SUBTITLE_ENGINE__ = subtitleEngine;
 
-  function fitSubtitlePopoverHeight() {
-    if (!subPopover || !stage || !ctrlSubBtn) return;
-    const stageRect = stage.getBoundingClientRect();
-    const anchorRect = ctrlSubBtn.getBoundingClientRect();
-    if (!stageRect.height || !anchorRect.height) return;
-    const popoverBottomY = anchorRect.bottom - 44;
-    const available = Math.max(160, Math.floor(popoverBottomY - stageRect.top - 8));
-    subPopover.style.maxHeight = `${Math.min(390, available)}px`;
-  }
+  ctx.popovers?.register('subtitle', {
+    popoverEl: subPopover,
+    anchorEl: ctrlSubBtn,
+    cap: 390,
+    onOpen: () => updateSubtitleUI(),
+  });
 
   function updateSubtitleUI() {
     const dbg = subtitleEngine.getDebugState();
@@ -182,17 +179,11 @@ export function createSubtitleController(ctx) {
   }
 
   function openSubtitlePopover() {
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    ctx.mediaEffects?.closePopovers();
-    stage.classList.remove('controls-hidden');
-    fitSubtitlePopoverHeight();
-    subPopover.classList.remove('hidden');
-    updateSubtitleUI();
+    ctx.popovers?.open('subtitle');
   }
 
   function closePopover() {
-    subPopover?.classList.add('hidden');
+    ctx.popovers?.close('subtitle');
   }
 
   function getExternalSubtitlePayload() {
@@ -209,13 +200,7 @@ export function createSubtitleController(ctx) {
   // ---- Wire Popover & Drag-and-Drop Events ----
   ctrlSubBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    speedPopover.classList.add('hidden');
-    dmkPopover.classList.add('hidden');
-    ctx.mediaEffects?.closePopovers();
-    const willOpen = subPopover.classList.contains('hidden');
-    if (willOpen) fitSubtitlePopoverHeight();
-    subPopover.classList.toggle('hidden', !willOpen);
-    if (willOpen) updateSubtitleUI();
+    ctx.popovers?.toggle('subtitle');
   });
 
   container.querySelector('#sub-file-input')?.addEventListener('change', async (e) => {
@@ -312,16 +297,6 @@ export function createSubtitleController(ctx) {
   stage.addEventListener('dragleave', onDragLeave);
   stage.addEventListener('drop', onDrop);
 
-  const stageResizeObserver =
-    typeof ResizeObserver === 'function'
-      ? new ResizeObserver(() => {
-          if (!state.isDestroyed && subPopover && !subPopover.classList.contains('hidden')) {
-            fitSubtitlePopoverHeight();
-          }
-        })
-      : null;
-  stageResizeObserver?.observe(stage);
-
   updateSubtitleUI();
 
   function destroy() {
@@ -329,7 +304,6 @@ export function createSubtitleController(ctx) {
     stage.removeEventListener('dragover', onDragOver);
     stage.removeEventListener('dragleave', onDragLeave);
     stage.removeEventListener('drop', onDrop);
-    stageResizeObserver?.disconnect();
     subtitleEngine.destroy();
     if (window.__ANIMER_SUBTITLE_ENGINE__ === subtitleEngine) {
       delete window.__ANIMER_SUBTITLE_ENGINE__;

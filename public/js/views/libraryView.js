@@ -352,7 +352,7 @@ export async function renderLibraryView(container, app, params = {}) {
         ...(needsToken
           ? {
               actionLabel: '前往设置',
-              onAction: () => app.navigate('settings'),
+              onAction: () => app.navigate('settings', { section: 'sync' }),
             }
           : {}),
       });

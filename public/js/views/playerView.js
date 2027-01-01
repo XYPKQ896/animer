@@ -8,6 +8,7 @@ import {
   createInitialConfigs,
   resolveInitialPlaySession,
 } from './player/playerTemplate.js';
+import { createPopoverManager } from './player/popoverManager.js';
 import { createProgressFavoritesController } from './player/progressFavorites.js';
 import { createSidePanelController } from './player/sidePanelController.js';
 import { createStreamFailoverController } from './player/streamFailoverController.js';
@@ -195,6 +196,7 @@ export async function renderPlayerView(container, app, params = {}) {
     danmakuEngine,
     dom,
     state,
+    popovers: null,
     progressFav: null,
     mediaEffects: null,
     subtitles: null,
@@ -203,6 +205,7 @@ export async function renderPlayerView(container, app, params = {}) {
     controls: null,
   };
 
+  ctx.popovers = createPopoverManager(dom.stage);
   ctx.progressFav = createProgressFavoritesController(ctx);
   ctx.mediaEffects = createMediaEffectsController(ctx);
   ctx.subtitles = createSubtitleController(ctx);
@@ -233,6 +236,7 @@ export async function renderPlayerView(container, app, params = {}) {
     ctx.progressFav.persistProgressBeacon();
     window.removeEventListener('pagehide', onPageHide);
     ctx.controls.destroy();
+    ctx.popovers.destroy();
     ctx.mediaEffects.destroy();
     ctx.subtitles.destroy();
     ctx.sidePanel.destroy();
