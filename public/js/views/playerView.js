@@ -11,6 +11,7 @@ import {
 import { createProgressFavoritesController } from './player/progressFavorites.js';
 import { createSidePanelController } from './player/sidePanelController.js';
 import { createStreamFailoverController } from './player/streamFailoverController.js';
+import { createSubtitleController } from './player/subtitleController.js';
 
 export async function renderPlayerView(container, app, params = {}) {
   const animeId = String(params.id || '');
@@ -63,7 +64,7 @@ export async function renderPlayerView(container, app, params = {}) {
   const animeTitle = anime.titleCn || anime.title || `番剧 #${animeId}`;
   app.setTopbarTitle(`${animeTitle} · 第 ${session.episode?.number || 1} 话`);
 
-  const { dmkConfig, srConfig, audioConfig, playbackPrefs } = createInitialConfigs(settings);
+  const { dmkConfig, srConfig, audioConfig, subConfig, playbackPrefs } = createInitialConfigs(settings);
 
   const state = {
     playerFavRecord,
@@ -119,6 +120,7 @@ export async function renderPlayerView(container, app, params = {}) {
     dmkConfig,
     srConfig,
     audioConfig,
+    subConfig,
     currentPlaybackRate: state.currentPlaybackRate,
     initialVolume: playbackPrefs.initialVolume,
     initialMuted: playbackPrefs.initialMuted,
@@ -133,6 +135,8 @@ export async function renderPlayerView(container, app, params = {}) {
     srCanvas: container.querySelector('#superres-canvas'),
     srCompareOverlay: container.querySelector('#sr-compare-overlay'),
     srCompareDivider: container.querySelector('#sr-compare-divider'),
+    subtitleOverlay: container.querySelector('#subtitle-overlay'),
+    subtitleDropOverlay: container.querySelector('#subtitle-drop-overlay'),
     canvas: container.querySelector('#danmaku-canvas'),
     loadingOverlay: container.querySelector('#video-loading-overlay'),
     loadingText: container.querySelector('#video-loading-text'),
@@ -163,6 +167,10 @@ export async function renderPlayerView(container, app, params = {}) {
     ctrlDmkToggle: container.querySelector('#ctrl-danmaku-toggle'),
     ctrlDmkSettings: container.querySelector('#ctrl-danmaku-settings'),
     dmkPopover: container.querySelector('#danmaku-popover'),
+    ctrlSubBtn: container.querySelector('#ctrl-subtitle-btn'),
+    subPopover: container.querySelector('#subtitle-popover'),
+    subTrackList: container.querySelector('#sub-track-list'),
+    subStatusBadge: container.querySelector('#sub-status-badge'),
     sideBody: container.querySelector('#side-panel-body'),
   };
 
@@ -182,12 +190,14 @@ export async function renderPlayerView(container, app, params = {}) {
     dmkConfig,
     srConfig,
     audioConfig,
+    subConfig,
     playbackPrefs,
     danmakuEngine,
     dom,
     state,
     progressFav: null,
     mediaEffects: null,
+    subtitles: null,
     sidePanel: null,
     streamFailover: null,
     controls: null,
@@ -195,6 +205,7 @@ export async function renderPlayerView(container, app, params = {}) {
 
   ctx.progressFav = createProgressFavoritesController(ctx);
   ctx.mediaEffects = createMediaEffectsController(ctx);
+  ctx.subtitles = createSubtitleController(ctx);
   ctx.sidePanel = createSidePanelController(ctx);
   ctx.streamFailover = createStreamFailoverController(ctx);
   ctx.controls = bindPlayerControls(ctx);
@@ -223,6 +234,7 @@ export async function renderPlayerView(container, app, params = {}) {
     window.removeEventListener('pagehide', onPageHide);
     ctx.controls.destroy();
     ctx.mediaEffects.destroy();
+    ctx.subtitles.destroy();
     ctx.sidePanel.destroy();
     ctx.streamFailover.destroy();
     ctx.progressFav.destroy();

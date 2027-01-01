@@ -119,7 +119,17 @@ export function createInitialConfigs(settings = {}) {
     eqCustomized: Boolean(settings.audioEqCustomized),
   };
 
-  return { dmkConfig, srConfig, audioConfig, playbackPrefs };
+  const subConfig = {
+    enabled: settings.subtitleEnabled !== false,
+    fontSize: Math.max(16, Math.min(44, Number(settings.subtitleFontSize ?? 24) || 24)),
+    bottomOffset: Math.max(2, Math.min(25, Number(settings.subtitleBottomOffset ?? 7) || 7)),
+    bgOpacity: Math.max(0, Math.min(0.85, Number(settings.subtitleBgOpacity ?? 0.45))),
+    color: /^#[0-9a-f]{6}$/i.test(String(settings.subtitleColor || '')) ? String(settings.subtitleColor).toLowerCase() : '#ffffff',
+    respectAssStyle: settings.subtitleRespectAssStyle !== false,
+    offsetSec: 0,
+  };
+
+  return { dmkConfig, srConfig, audioConfig, subConfig, playbackPrefs };
 }
 
 export async function resolveInitialPlaySession(app, params = {}) {
@@ -217,6 +227,15 @@ export function buildPlayerShellHtml({
   dmkConfig,
   srConfig,
   audioConfig,
+  subConfig = {
+    enabled: true,
+    fontSize: 24,
+    bottomOffset: 7,
+    bgOpacity: 0.45,
+    color: '#ffffff',
+    respectAssStyle: true,
+    offsetSec: 0,
+  },
   currentPlaybackRate,
   initialVolume,
   initialMuted,
@@ -231,7 +250,15 @@ export function buildPlayerShellHtml({
         <div class="video-stage" id="video-stage">
           <video id="animer-video" playsinline preload="auto" crossorigin="anonymous"></video>
           <canvas id="superres-canvas" class="superres-canvas hidden" data-sr-mode="${escapeHtml(srConfig.mode)}" data-sr-status="off"></canvas>
+          <div class="subtitle-overlay" id="subtitle-overlay" aria-live="off"></div>
           <canvas id="danmaku-canvas" class="danmaku-canvas"></canvas>
+
+          <div class="subtitle-drop-overlay hidden" id="subtitle-drop-overlay">
+            <div class="subtitle-drop-card">
+              ${icon('subtitles')}
+              <div>松开鼠标加载外挂字幕（.ass / .ssa / .srt / .vtt）</div>
+            </div>
+          </div>
 
           <div class="sr-compare-overlay hidden" id="sr-compare-overlay">
             <div class="sr-compare-divider" id="sr-compare-divider" title="左右拖动对比原画与超分效果">
@@ -352,6 +379,76 @@ export function buildPlayerShellHtml({
                       <button type="button" class="btn btn-sm" id="dmk-open-shield-panel" style="width:100%">
                         管理关键词 / 正则屏蔽词 (${dmkConfig.shieldRules.length}) →
                       </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="popover-anchor">
+                  <button class="ctrl-btn" id="ctrl-subtitle-btn" title="外挂字幕 .ass / .srt / .vtt (C)" aria-label="外挂字幕">
+                    ${icon('subtitles')}
+                  </button>
+                  <div class="player-popover sub-popover hidden" id="subtitle-popover">
+                    <div class="sr-popover-header">
+                      <span class="sr-popover-title">外挂字幕</span>
+                      <span class="sr-metrics-bar" id="sub-status-badge">未加载</span>
+                    </div>
+
+                    <div style="display:flex;gap:6px;margin-bottom:8px">
+                      <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;justify-content:center">
+                        加载 .ass / .srt / .vtt
+                        <input type="file" id="sub-file-input" accept=".ass,.ssa,.srt,.vtt" multiple style="display:none" />
+                      </label>
+                      <button type="button" class="btn btn-sm" id="sub-toggle-btn" title="开关字幕 (C)">显示</button>
+                    </div>
+
+                    <div class="sub-track-list" id="sub-track-list">
+                      <div style="font-size:11.5px;color:var(--text-tertiary);padding:4px 2px">支持直接拖放 .ass / .srt / .vtt 字幕文件到视频画面上</div>
+                    </div>
+
+                    <div class="sr-divider-hr"></div>
+
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label">
+                        <span>时间轴偏移</span>
+                        <span class="tabular" id="sub-val-offset">0.0s</span>
+                      </div>
+                      <div class="sub-shift-row">
+                        <button type="button" class="btn btn-sm" data-sub-shift="-5">-5s</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="-0.5">-0.5</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="-0.1">-0.1</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="0">0</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="0.1">+0.1</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="0.5">+0.5</button>
+                        <button type="button" class="btn btn-sm" data-sub-shift="5">+5s</button>
+                      </div>
+                    </div>
+
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label"><span>字幕字号</span><span class="tabular" id="sub-val-size">${subConfig.fontSize}px</span></div>
+                      <input type="range" id="sub-font-size" class="range-slider" min="16" max="44" step="1" value="${subConfig.fontSize}" />
+                    </div>
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label"><span>底部边距</span><span class="tabular" id="sub-val-bottom">${subConfig.bottomOffset}%</span></div>
+                      <input type="range" id="sub-bottom-offset" class="range-slider" min="2" max="25" step="1" value="${subConfig.bottomOffset}" />
+                    </div>
+                    <div class="dmk-setting-row">
+                      <div class="dmk-setting-label"><span>背景不透明度</span><span class="tabular" id="sub-val-bg">${Math.round(subConfig.bgOpacity * 100)}%</span></div>
+                      <input type="range" id="sub-bg-opacity" class="range-slider" min="0" max="0.85" step="0.05" value="${subConfig.bgOpacity}" />
+                    </div>
+
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px">
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span style="font-size:11.5px;color:var(--text-secondary)">颜色</span>
+                        ${['#ffffff', '#ffe58f', '#a5f3fc']
+                          .map(
+                            (hex) =>
+                              `<button type="button" class="sub-color-swatch ${subConfig.color === hex ? 'active' : ''}" data-sub-color="${hex}" style="background:${hex}" title="${hex}" aria-label="字幕颜色 ${hex}"></button>`
+                          )
+                          .join('')}
+                      </div>
+                      <label class="dmk-check-item" style="margin:0">
+                        <input type="checkbox" id="sub-respect-ass" ${subConfig.respectAssStyle ? 'checked' : ''} /> 保留 ASS 样式
+                      </label>
                     </div>
                   </div>
                 </div>

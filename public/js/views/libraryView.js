@@ -31,9 +31,14 @@ export async function renderLibraryView(container, app, params = {}) {
           <h1 class="page-title">我的追番</h1>
           <p class="page-subtitle">自动同步观看进度与当日更新提醒，点击海报播放键即可一键续播</p>
         </div>
-        <div class="segmented" id="library-main-tabs">
-          <button class="segmented-btn ${activeTab === 'favorites' ? 'active' : ''}" data-tab="favorites">追番收藏</button>
-          <button class="segmented-btn ${activeTab === 'history' ? 'active' : ''}" data-tab="history">观看历史</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button class="btn btn-sm" id="library-bgm-sync-btn" title="与 Bangumi 账号双向同步收藏与点格子进度">
+            ${icon('sync')} <span>同步 Bangumi</span>
+          </button>
+          <div class="segmented" id="library-main-tabs">
+            <button class="segmented-btn ${activeTab === 'favorites' ? 'active' : ''}" data-tab="favorites">追番收藏</button>
+            <button class="segmented-btn ${activeTab === 'history' ? 'active' : ''}" data-tab="history">观看历史</button>
+          </div>
         </div>
       </div>
 
@@ -321,6 +326,40 @@ export async function renderLibraryView(container, app, params = {}) {
       tabIndicator.sync(true);
       renderTab();
     });
+  });
+
+  container.querySelector('#library-bgm-sync-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const labelEl = btn.querySelector('span');
+    btn.disabled = true;
+    if (labelEl) labelEl.textContent = '同步中…';
+    try {
+      const res = await api.syncBangumi('both');
+      const parts = [];
+      if (res.pulled > 0) parts.push(`新增 ${res.pulled} 部`);
+      if (res.updatedLocal > 0) parts.push(`更新 ${res.updatedLocal} 部`);
+      if (res.pushed > 0) parts.push(`推送 ${res.pushed} 部`);
+      if (res.pushedEpisodes > 0) parts.push(`点格子 ${res.pushedEpisodes} 集`);
+      const detail = parts.length > 0 ? parts.join('、') : '已是最新状态';
+      showToast(`Bangumi 同步完成（@${res.user?.nickname || res.user?.username || 'Bangumi'}）：${detail}`, {
+        duration: 4600,
+      });
+      await renderTab();
+    } catch (err) {
+      const needsToken = /Token/i.test(err.message || '');
+      showToast(err.message || 'Bangumi 同步失败', {
+        duration: 5000,
+        ...(needsToken
+          ? {
+              actionLabel: '前往设置',
+              onAction: () => app.navigate('settings'),
+            }
+          : {}),
+      });
+    } finally {
+      btn.disabled = false;
+      if (labelEl) labelEl.textContent = '同步 Bangumi';
+    }
   });
 
   await renderTab();

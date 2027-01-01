@@ -12,23 +12,39 @@ function formatBytes(bytes) {
 }
 
 export async function renderSettingsView(container) {
-  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus, initialDiag] = await Promise.all([
+  const [{ settings, dataDir, dbPath, storageEngine }, extInfo, initialUpdateStatus, initialDiag, initialBgmMe] = await Promise.all([
     api.getSettings(),
     api.getExternalPlayers(),
     api.getUpdateStatus().catch(() => ({
       status: 'idle',
-      currentVersion: '1.8.12',
+      currentVersion: '1.8.13',
       installMode: 'portable-dir',
       stagedReady: false,
     })),
     api.getDiagnostics(160).catch(() => null),
+    api.getBangumiMe(false).catch(() => ({ configured: false, connected: false, user: null })),
   ]);
 
   const iina = extInfo.players?.iina || {};
   const mpv = extInfo.players?.mpv || {};
   let updateState = initialUpdateStatus;
   let diagState = initialDiag;
+  let bgmMeState = initialBgmMe;
   let shieldRules = Array.isArray(settings.danmakuShieldRules) ? [...settings.danmakuShieldRules] : [];
+
+  const formatBgmAccountStatus = (me) => {
+    if (me?.connected && me?.user) {
+      return `已绑定：${me.user.nickname || me.user.username} (@${me.user.username})`;
+    }
+    if (me?.configured && me?.error) {
+      return `认证异常：${me.error}`;
+    }
+    return '未绑定 Bangumi 账号（公开番剧检索无需填写）';
+  };
+  const formatBgmLastSync = (ts, username) => {
+    if (!ts) return '尚未执行双向同步';
+    return `上次同步：${formatRelativeTime(ts)}${username ? ` · @${username}` : ''}`;
+  };
 
   const formatImgCacheHint = (diag) => {
     const ic = diag?.imageCache;
@@ -60,7 +76,7 @@ export async function renderSettingsView(container) {
           <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:260px">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.12')}</span>
+                <span class="settings-label">当前版本 v${escapeHtml(updateState.currentVersion || '1.8.13')}</span>
                 <span class="tag ${updateState.installMode === 'macos-app' ? 'tag-ok' : 'tag-blue'}">
                   ${updateState.installMode === 'macos-app' ? '原生 Animer.app（支持自替换重启）' : '开发目录模式（支持热替换核心文件）'}
                 </span>
@@ -518,12 +534,92 @@ export async function renderSettingsView(container) {
 
           <div class="settings-row">
             <div>
-              <div class="settings-label">Bangumi Access Token（可选）</div>
-              <div class="settings-hint">公开查询无需填写；如需访问受限条目可填入个人令牌</div>
+              <div class="settings-label">外挂字幕默认字号</div>
+              <div class="settings-hint">支持 <code>.ass</code> / <code>.ssa</code> / <code>.srt</code> / <code>.vtt</code> 拖放加载与 GB18030 自动转码，播放器内按 <code>C</code> 开关，当前 <strong class="tabular" id="set-sub-font-val">${Number(settings.subtitleFontSize ?? 24)}px</strong></div>
             </div>
             <div class="settings-control">
-              <input type="password" id="set-bgm-token" class="input" placeholder="可选" value="${escapeHtml(settings.bangumiToken || '')}" />
-              <button class="btn btn-sm" id="test-bgm-btn">测试</button>
+              <input type="range" id="set-sub-font-size" class="range-slider" style="width:140px" min="16" max="44" step="1" value="${Number(settings.subtitleFontSize ?? 24)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">外挂字幕默认背景不透明度</div>
+              <div class="settings-hint">设为 0% 呈现纯描边透明字幕，当前 <strong class="tabular" id="set-sub-bg-val">${Math.round(Number(settings.subtitleBgOpacity ?? 0.45) * 100)}%</strong></div>
+            </div>
+            <div class="settings-control">
+              <input type="range" id="set-sub-bg-opacity" class="range-slider" style="width:140px" min="0" max="0.85" step="0.05" value="${Number(settings.subtitleBgOpacity ?? 0.45)}" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">外置播放器（IINA / mpv）自动挂载当前外挂字幕</div>
+              <div class="settings-hint">调用本机 IINA 或 mpv 时自动同步当前加载的本地字幕与时间轴偏移（<code>--sub-file</code> / <code>--sub-delay</code>）</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-sub-ext-sync" ${settings.subtitleExternalSync !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bangumi Two-Way Account Sync -->
+      <section class="settings-group">
+        <h2 class="settings-group-title">Bangumi 账号双向同步</h2>
+        <div class="settings-card">
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">
+                Bangumi Personal Access Token
+                <span class="tag ${bgmMeState?.connected ? 'tag-ok' : bgmMeState?.configured ? 'tag-gold' : ''}" id="bgm-account-status" style="margin-left:8px;font-weight:500">${escapeHtml(formatBgmAccountStatus(bgmMeState))}</span>
+              </div>
+              <div class="settings-hint">在 <code>next.bgm.tv/demo/access-token</code> 生成个人令牌后填入，即可跨设备双向同步「想看 / 在看 / 看过 / 搁置」与每集点格子进度</div>
+            </div>
+            <div class="settings-control">
+              <input type="password" id="set-bgm-token" class="input" placeholder="填入个人 Access Token" value="${escapeHtml(settings.bangumiToken || '')}" />
+              <button class="btn btn-sm" id="test-bgm-btn">验证账号</button>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">追番变更时自动实时推送到 Bangumi</div>
+              <div class="settings-hint">在 Animer 中收藏或修改状态（想看 / 在看 / 看过 / 搁置）时，后台静默同步至 Bangumi 收藏</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-bgm-auto-sync" ${settings.bangumiAutoSync ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">播放达 85% 自动点亮 Bangumi 剧集进度（点格子）</div>
+              <div class="settings-hint">开启自动同步或手动同步时，将观看进度 ≥ 85% 的分集自动标记为 Bangumi「看过」</div>
+            </div>
+            <div class="settings-control">
+              <label class="switch">
+                <input type="checkbox" id="set-bgm-sync-eps" ${settings.bangumiSyncEpisodes !== false ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <div class="settings-label">手动双向同步</div>
+              <div class="settings-hint tabular" id="bgm-last-sync-hint">${escapeHtml(formatBgmLastSync(settings.bangumiLastSyncAt, bgmMeState?.user?.username || settings.bangumiUsername))}</div>
+            </div>
+            <div class="settings-control" style="flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" id="btn-bgm-sync-both">立即双向同步</button>
+              <button class="btn btn-sm" id="btn-bgm-sync-pull">仅从 Bangumi 拉取</button>
+              <button class="btn btn-sm" id="btn-bgm-sync-push">仅推送本地</button>
             </div>
           </div>
         </div>
@@ -812,6 +908,14 @@ export async function renderSettingsView(container) {
     const lbl = container.querySelector('#set-audio-spatial-val');
     if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
   });
+  container.querySelector('#set-sub-font-size')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-sub-font-val');
+    if (lbl) lbl.textContent = `${Number(e.target.value)}px`;
+  });
+  container.querySelector('#set-sub-bg-opacity')?.addEventListener('input', (e) => {
+    const lbl = container.querySelector('#set-sub-bg-val');
+    if (lbl) lbl.textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+  });
 
   // ---- Save Settings & Other Controls ----
   container.querySelector('#save-settings-btn').addEventListener('click', async () => {
@@ -865,7 +969,12 @@ export async function renderSettingsView(container) {
         showSkipOpPill: container.querySelector('#set-show-skip-op-pill').checked,
         autoSkipEdSeconds: Math.max(0, Math.min(240, Number(container.querySelector('#set-auto-skip-ed').value || 0))),
         useCdnHlsFallback: container.querySelector('#set-cdn-hls').checked,
+        subtitleFontSize: Number(container.querySelector('#set-sub-font-size')?.value ?? 24),
+        subtitleBgOpacity: Number(container.querySelector('#set-sub-bg-opacity')?.value ?? 0.45),
+        subtitleExternalSync: container.querySelector('#set-sub-ext-sync')?.checked !== false,
         bangumiToken: container.querySelector('#set-bgm-token').value.trim(),
+        bangumiAutoSync: Boolean(container.querySelector('#set-bgm-auto-sync')?.checked),
+        bangumiSyncEpisodes: container.querySelector('#set-bgm-sync-eps')?.checked !== false,
       });
       showToast('设置已保存至本地数据库');
     } catch (err) {
@@ -893,10 +1002,74 @@ export async function renderSettingsView(container) {
     }
   });
 
-  container.querySelector('#test-bgm-btn').addEventListener('click', async () => {
-    const res = await api.testBangumi();
-    showToast(`${res.ok ? '连接正常' : '连接异常'}：${res.message} (${res.latencyMs}ms)`);
+  const updateBgmStatusBadge = (me) => {
+    bgmMeState = me;
+    const badge = container.querySelector('#bgm-account-status');
+    if (badge) {
+      badge.className = `tag ${me?.connected ? 'tag-ok' : me?.configured ? 'tag-gold' : ''}`;
+      badge.textContent = formatBgmAccountStatus(me);
+    }
+  };
+
+  container.querySelector('#test-bgm-btn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const tokenVal = container.querySelector('#set-bgm-token').value.trim();
+      await api.updateSettings({ bangumiToken: tokenVal });
+      if (tokenVal) {
+        const me = await api.getBangumiMe(true);
+        updateBgmStatusBadge(me);
+        if (me.connected && me.user) {
+          showToast(`Bangumi 账号验证成功：${me.user.nickname || me.user.username} (@${me.user.username})`, { duration: 4000 });
+        } else {
+          showToast(me.error || 'Bangumi Token 验证失败', { duration: 4500 });
+        }
+      } else {
+        updateBgmStatusBadge({ configured: false, connected: false, user: null });
+        const res = await api.testBangumi();
+        showToast(`${res.ok ? '公开接口正常' : '连接异常'}：${res.message} (${res.latencyMs}ms)`);
+      }
+    } catch (err) {
+      showToast(`验证出错：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
   });
+
+  const runBgmSync = async (direction, btn) => {
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '同步中…';
+    try {
+      await api.updateSettings({
+        bangumiToken: container.querySelector('#set-bgm-token').value.trim(),
+        bangumiAutoSync: Boolean(container.querySelector('#set-bgm-auto-sync')?.checked),
+        bangumiSyncEpisodes: container.querySelector('#set-bgm-sync-eps')?.checked !== false,
+      });
+      const res = await api.syncBangumi(direction);
+      updateBgmStatusBadge({ configured: true, connected: true, user: res.user });
+      const hintEl = container.querySelector('#bgm-last-sync-hint');
+      if (hintEl) hintEl.textContent = formatBgmLastSync(res.syncedAt, res.user?.username);
+      const summary = [
+        res.pulled ? `新增 ${res.pulled} 部` : '',
+        res.updatedLocal ? `更新 ${res.updatedLocal} 部` : '',
+        res.pushed ? `推送 ${res.pushed} 部` : '',
+        res.pushedEpisodes ? `点格子 ${res.pushedEpisodes} 集` : '',
+      ]
+        .filter(Boolean)
+        .join('、') || '本地与 Bangumi 已完全一致';
+      showToast(`Bangumi 同步成功（@${res.user?.nickname || res.user?.username}）：${summary}`, { duration: 4800 });
+    } catch (err) {
+      showToast(`Bangumi 同步失败：${err.message}`, { duration: 5000 });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  };
+  container.querySelector('#btn-bgm-sync-both')?.addEventListener('click', (e) => runBgmSync('both', e.currentTarget));
+  container.querySelector('#btn-bgm-sync-pull')?.addEventListener('click', (e) => runBgmSync('pull', e.currentTarget));
+  container.querySelector('#btn-bgm-sync-push')?.addEventListener('click', (e) => runBgmSync('push', e.currentTarget));
 
   container.querySelector('#clear-cache-btn').addEventListener('click', async () => {
     await api.clearCache();
@@ -941,7 +1114,7 @@ export async function renderSettingsView(container) {
         </div>
         <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
           <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)">
-            <span class="tag">v${escapeHtml(diag.version || '1.8.12')}</span>
+            <span class="tag">v${escapeHtml(diag.version || '1.8.13')}</span>
             <span class="tag">${escapeHtml(diag.platform || '')} / ${escapeHtml(diag.arch || '')}</span>
             <span class="tag tabular">内存 ${diag.memoryRssMb || 0} MB</span>
             <span class="tag tabular">运行时长 ${diag.uptimeSec || 0}s</span>

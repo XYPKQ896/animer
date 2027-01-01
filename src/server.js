@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createConfig } from './config.js';
 import { createStore } from './db/store.js';
 import { createBangumiService } from './services/bangumi.js';
+import { createBangumiSyncService } from './services/bangumiSync.js';
 import { createDanmakuService } from './services/danmaku.js';
 import { handleDemoUpstream } from './services/demoUpstream.js';
 import { createExternalPlayerService } from './services/externalPlayer.js';
@@ -130,10 +131,11 @@ export async function createAppServer(overrides = {}) {
   });
 
   const bangumiService = createBangumiService(config, store);
+  const bangumiSyncService = createBangumiSyncService(config, store, logger);
   const sourceManager = createSourceManager(config, store, proxyService, getServerOrigin);
   const ruleImporter = createRuleImporter(config, sourceManager);
   const danmakuService = createDanmakuService(config, store);
-  const externalPlayerService = createExternalPlayerService(store);
+  const externalPlayerService = createExternalPlayerService(store, config);
   const updaterService = createUpdaterService(config, store);
 
   await sourceManager.reload();
@@ -268,6 +270,28 @@ export async function createAppServer(overrides = {}) {
     }
     if (pathname === '/api/bangumi/test' && method === 'POST') {
       const data = await bangumiService.testConnection();
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/bangumi/me' && method === 'GET') {
+      const refresh = searchParams.get('refresh') === '1';
+      const data = await bangumiSyncService.getAuthStatus({ forceRefresh: refresh });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/bangumi/sync' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await bangumiSyncService.syncCollections({ direction: body.direction || 'both' });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/bangumi/sync/episode' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.animeId || !body.episodeNumber) {
+        sendError(res, 400, '缺少 animeId 或 episodeNumber');
+        return true;
+      }
+      const data = await bangumiSyncService.pushEpisodeWatched(body.animeId, body.episodeNumber);
       sendJson(res, 200, data);
       return true;
     }
@@ -570,7 +594,7 @@ export async function createAppServer(overrides = {}) {
       return true;
     }
     if (pathname === '/api/external-players/launch' && method === 'POST') {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 5 * 1024 * 1024);
       const data = externalPlayerService.launch({
         player: body.player,
         proxyUrl: body.proxyUrl,
@@ -581,6 +605,7 @@ export async function createAppServer(overrides = {}) {
         mode: body.mode || null,
         superResMode: body.superResMode !== undefined ? body.superResMode : null,
         audioConfig: body.audioConfig !== undefined ? body.audioConfig : null,
+        subtitle: body.subtitle || null,
       });
       sendJson(res, data.ok ? 200 : 200, data);
       return true;
@@ -599,6 +624,7 @@ export async function createAppServer(overrides = {}) {
         return true;
       }
       const saved = store.upsertFavorite(body);
+      bangumiSyncService.maybeAutoPushFavorite(saved.anime_id, saved.status);
       sendJson(res, 200, { item: saved });
       return true;
     }
@@ -628,6 +654,9 @@ export async function createAppServer(overrides = {}) {
         return true;
       }
       const saved = store.upsertProgress(body);
+      if (Number(saved.duration_sec || 0) > 30 && Number(saved.position_sec || 0) / Number(saved.duration_sec) >= 0.85) {
+        bangumiSyncService.maybeAutoPushEpisode(saved.anime_id, saved.episode_number);
+      }
       sendJson(res, 200, { item: saved });
       return true;
     }
@@ -868,6 +897,7 @@ export async function createAppServer(overrides = {}) {
     store,
     proxyService,
     bangumiService,
+    bangumiSyncService,
     sourceManager,
     danmakuService,
     externalPlayerService,

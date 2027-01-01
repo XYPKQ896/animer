@@ -348,6 +348,7 @@ export function createMediaEffectsController(ctx) {
     speedPopover.classList.add('hidden');
     dmkPopover.classList.add('hidden');
     audioPopover.classList.add('hidden');
+    ctx.subtitles?.closePopover();
     stopAudioSpectrumLoop();
     stage.classList.remove('controls-hidden');
     superResPopover.classList.remove('hidden');
@@ -358,6 +359,7 @@ export function createMediaEffectsController(ctx) {
     speedPopover.classList.add('hidden');
     dmkPopover.classList.add('hidden');
     superResPopover.classList.add('hidden');
+    ctx.subtitles?.closePopover();
     stage.classList.remove('controls-hidden');
     fitAudioPopoverHeight();
     audioPopover.classList.remove('hidden');
@@ -387,6 +389,7 @@ export function createMediaEffectsController(ctx) {
     speedPopover.classList.add('hidden');
     dmkPopover.classList.add('hidden');
     audioPopover.classList.add('hidden');
+    ctx.subtitles?.closePopover();
     stopAudioSpectrumLoop();
     superResPopover.classList.toggle('hidden');
     if (!superResPopover.classList.contains('hidden')) {
@@ -399,6 +402,7 @@ export function createMediaEffectsController(ctx) {
     speedPopover.classList.add('hidden');
     dmkPopover.classList.add('hidden');
     superResPopover.classList.add('hidden');
+    ctx.subtitles?.closePopover();
     const willOpen = audioPopover.classList.contains('hidden');
     if (willOpen) fitAudioPopoverHeight();
     audioPopover.classList.toggle('hidden', !willOpen);

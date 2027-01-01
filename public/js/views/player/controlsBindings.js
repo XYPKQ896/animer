@@ -33,6 +33,7 @@ export function bindPlayerControls(ctx) {
     ctrlDmkToggle,
     ctrlDmkSettings,
     dmkPopover,
+    subPopover,
     sideBody,
   } = dom;
 
@@ -98,7 +99,8 @@ export function bindPlayerControls(ctx) {
           speedPopover.classList.contains('hidden') &&
           dmkPopover.classList.contains('hidden') &&
           superResPopover.classList.contains('hidden') &&
-          audioPopover.classList.contains('hidden')
+          audioPopover.classList.contains('hidden') &&
+          (!subPopover || subPopover.classList.contains('hidden'))
         ) {
           stage.classList.add('controls-hidden');
         }
@@ -591,6 +593,7 @@ export function bindPlayerControls(ctx) {
     e.stopPropagation();
     dmkPopover.classList.add('hidden');
     ctx.mediaEffects?.closePopovers();
+    ctx.subtitles?.closePopover();
     speedPopover.classList.toggle('hidden');
   });
   speedPopover.querySelectorAll('.speed-option').forEach((btn) => {
@@ -604,6 +607,7 @@ export function bindPlayerControls(ctx) {
     e.stopPropagation();
     speedPopover.classList.add('hidden');
     ctx.mediaEffects?.closePopovers();
+    ctx.subtitles?.closePopover();
     dmkPopover.classList.toggle('hidden');
     if (!dmkPopover.classList.contains('hidden')) {
       requestAnimationFrame(() => dmkPopoverTabsIndicator.sync(false));
@@ -708,6 +712,7 @@ export function bindPlayerControls(ctx) {
       speedPopover.classList.add('hidden');
       dmkPopover.classList.add('hidden');
       ctx.mediaEffects?.closePopovers();
+      ctx.subtitles?.closePopover();
     }
   };
   document.addEventListener('click', onDocClick);
@@ -792,6 +797,11 @@ export function bindPlayerControls(ctx) {
       case 'D':
         e.preventDefault();
         ctx.sidePanel?.toggleDanmaku();
+        break;
+      case 'c':
+      case 'C':
+        e.preventDefault();
+        ctx.subtitles?.toggleSubtitle();
         break;
       case 'u':
       case 'U': {

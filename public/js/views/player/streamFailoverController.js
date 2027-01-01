@@ -324,6 +324,7 @@ export function createStreamFailoverController(ctx) {
         ${isAutoFailover ? `<span class="tag tag-gold">自动容灾切换</span>` : ''}
         <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill" title="点击调整 GPU 实时超分辨率设置">超分</button>
         <button type="button" class="tag tag-teal audio-status-pill ${ctx.mediaEffects?.isEnhancementRequested() ? '' : 'hidden'}" id="player-audio-pill" title="点击调整实时音质增强与均衡器">音质</button>
+        <button type="button" class="tag tag-blue sub-status-pill hidden" id="player-subtitle-pill" title="点击调整外挂字幕轨道与时间轴偏移">字幕</button>
         <button type="button" class="tag dmk-status-pill" id="player-danmaku-pill" title="点击打开右侧弹幕面板与诊断">弹幕加载中…</button>
       `;
       metaEl.querySelector('#player-danmaku-pill')?.addEventListener('click', () => ctx.sidePanel?.openDanmakuSideTab());
@@ -335,9 +336,14 @@ export function createStreamFailoverController(ctx) {
         e.stopPropagation();
         ctx.mediaEffects?.openAudioPopover();
       });
+      metaEl.querySelector('#player-subtitle-pill')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctx.subtitles?.openSubtitlePopover();
+      });
       ctx.sidePanel?.updateDanmakuStatusPill();
       ctx.mediaEffects?.updateSuperResUI();
       ctx.mediaEffects?.updateAudioUI(ctx.mediaEffects?.audioEngine?.getDebugState());
+      ctx.subtitles?.updateSubtitleUI();
 
       const attached = await attachMediaStream(video, {
         url: resolved.proxyPath,
@@ -474,6 +480,7 @@ export function createStreamFailoverController(ctx) {
         startSec: Math.floor(video.currentTime || 0),
         superResMode: settings.superResExternalSync !== false ? srConfig.mode : 'off',
         audioConfig: settings.audioExternalSync !== false ? { ...audioConfig } : false,
+        subtitle: settings.subtitleExternalSync !== false ? ctx.subtitles?.getExternalSubtitlePayload() : null,
       });
       if (res.ok) {
         showToast(res.message);

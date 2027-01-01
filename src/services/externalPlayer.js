@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { isHttpUrl } from '../utils/http.js';
 
 const SHADERS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets/shaders');
+const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_SUB_EXTS = new Set(['ass', 'ssa', 'srt', 'vtt']);
 
 const AUDIO_PRESET_DEFAULTS = {
   off: { eq: [0, 0, 0, 0, 0], spatial: 0, loudnessNorm: false, nightMode: false },
@@ -117,9 +120,52 @@ function firstExisting(candidates = [], { requireExecutable = false } = {}) {
   return null;
 }
 
-export function createExternalPlayerService(store) {
+export function createExternalPlayerService(store, config = {}) {
   let cachedDetect = null; // { key, expiresAt, result }
   const DETECT_CACHE_TTL_MS = 60 * 1000;
+
+  function materializeTempSubtitle(subtitle) {
+    if (!subtitle || typeof subtitle !== 'object' || typeof subtitle.content !== 'string') return null;
+    const content = subtitle.content;
+    if (!content.trim() || Buffer.byteLength(content, 'utf8') > MAX_SUBTITLE_BYTES) return null;
+
+    const rawFormat = String(subtitle.format || path.extname(String(subtitle.name || '')).replace(/^\./, '') || 'srt')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const ext = ALLOWED_SUB_EXTS.has(rawFormat) ? rawFormat : 'srt';
+    const baseDir = path.join(config.dataDir || os.tmpdir(), 'tmp-subtitles');
+    fs.mkdirSync(baseDir, { recursive: true });
+
+    const hash = crypto.createHash('sha1').update(content, 'utf8').digest('hex').slice(0, 16);
+    const filePath = path.join(baseDir, `animer-sub-${hash}.${ext}`);
+    fs.writeFileSync(filePath, content, 'utf8');
+
+    // Prune oldest temp subtitle files when exceeding 20 entries
+    try {
+      const entries = fs
+        .readdirSync(baseDir)
+        .filter((f) => f.startsWith('animer-sub-'))
+        .map((f) => {
+          const full = path.join(baseDir, f);
+          const st = fs.statSync(full);
+          return { full, mtimeMs: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const old of entries.slice(20)) {
+        try {
+          fs.unlinkSync(old.full);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore prune error
+    }
+
+    const rawDelay = Number(subtitle.offsetSec || 0);
+    const delaySec = Number.isFinite(rawDelay) ? Number(Math.max(-300, Math.min(300, rawDelay)).toFixed(2)) : 0;
+    return { filePath, delaySec };
+  }
 
   function detectPlayers(force = false) {
     const settings = store.getSettings();
@@ -205,6 +251,7 @@ export function createExternalPlayerService(store) {
     mode = null,
     superResMode = null,
     audioConfig = null,
+    subtitle = null,
   }) {
     const detected = detectPlayers();
     const settings = store.getSettings();
@@ -228,6 +275,8 @@ export function createExternalPlayerService(store) {
     const shaderPath = resolveShaderForMode(activeSrMode);
     const isAnime4k = activeSrMode === 'anime4k-fast' || activeSrMode === 'anime4k-hq';
     const audioSpec = buildAudioFilterSpec(settings, audioConfig);
+    const subSpec =
+      subtitle && settings.subtitleExternalSync !== false ? materializeTempSubtitle(subtitle) : null;
 
     const cleanTitle = String(title || 'Animer').replace(/[\r\n]+/g, ' ').trim();
     const safeStart = Math.max(0, Math.floor(Number(startSec || 0)));
@@ -265,6 +314,12 @@ export function createExternalPlayerService(store) {
         if (audioSpec.volumePct) {
           args.push('--mpv-volume-max=200', `--mpv-volume=${audioSpec.volumePct}`);
         }
+        if (subSpec?.filePath) {
+          args.push(`--mpv-sub-file=${subSpec.filePath}`);
+          if (Math.abs(subSpec.delaySec) >= 0.05) {
+            args.push(`--mpv-sub-delay=${subSpec.delaySec}`);
+          }
+        }
         if (safeStart > 1) args.push(`--mpv-start=${safeStart}`);
         if (useMode === 'direct' && headerPairs.length > 0) {
           args.push(`--mpv-http-header-fields=${headerPairs.join(',')}`);
@@ -278,6 +333,7 @@ export function createExternalPlayerService(store) {
           method: 'cli',
           superResShader: shaderPath,
           audioFilter: audioSpec.af,
+          subtitleFile: subSpec?.filePath || null,
         };
       }
 
@@ -323,6 +379,12 @@ export function createExternalPlayerService(store) {
       if (audioSpec.volumePct) {
         args.push('--volume-max=200', `--volume=${audioSpec.volumePct}`);
       }
+      if (subSpec?.filePath) {
+        args.push(`--sub-file=${subSpec.filePath}`);
+        if (Math.abs(subSpec.delaySec) >= 0.05) {
+          args.push(`--sub-delay=${subSpec.delaySec}`);
+        }
+      }
       if (safeStart > 1) args.push(`--start=${safeStart}`);
       if (useMode === 'direct' && headerPairs.length > 0) {
         args.push(`--http-header-fields=${headerPairs.join(',')}`);
@@ -336,6 +398,7 @@ export function createExternalPlayerService(store) {
         method: 'cli',
         superResShader: shaderPath,
         audioFilter: audioSpec.af,
+        subtitleFile: subSpec?.filePath || null,
       };
     }
 

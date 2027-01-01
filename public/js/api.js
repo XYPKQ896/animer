@@ -366,9 +366,13 @@ export const api = {
   clearDanmakuSeriesBinding: (animeId) =>
     request(`/api/danmaku/bind-series/${encodeURIComponent(animeId)}`, { method: 'DELETE' }),
   parseXmlDanmaku: async (xmlText) => {
+    const token = getApiToken();
     const resp = await fetch('/api/danmaku/parse-xml', {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...(token ? { 'X-Animer-Token': token } : {}),
+      },
       body: xmlText,
     });
     const data = await resp.json();
@@ -376,6 +380,19 @@ export const api = {
     return data;
   },
   testDanmaku: () => request('/api/danmaku/test', { method: 'POST' }),
+
+  // Bangumi Two-Way Account Sync
+  getBangumiMe: (refresh = false) => request(`/api/bangumi/me?refresh=${refresh ? '1' : '0'}`),
+  syncBangumi: (direction = 'both') =>
+    invalidateAfter(
+      request('/api/bangumi/sync', { method: 'POST', body: JSON.stringify({ direction }) }),
+      ['favorites:', 'history:', 'settings']
+    ),
+  syncBangumiEpisode: (animeId, episodeNumber) =>
+    request('/api/bangumi/sync/episode', {
+      method: 'POST',
+      body: JSON.stringify({ animeId, episodeNumber }),
+    }),
 
   // External Players (IINA / mpv)
   getExternalPlayers: () => cachedRequest('extPlayers', '/api/external-players', 5 * 60 * 1000),
