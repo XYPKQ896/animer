@@ -1,12 +1,12 @@
-name: Build macOS Installer & Auto-Update Assets (Apple Silicon)
+name: Build macOS Installer & Auto-Update Assets (Apple Silicon + Intel + Delta)
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.8.16)"
+        description: "Release version (e.g. 1.8.17)"
         required: false
-        default: "1.8.16"
+        default: "1.8.17"
   push:
     tags:
       - "v*"
@@ -35,49 +35,116 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.8.16' }}"
+            VER="${{ github.event.inputs.version || '1.8.17' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Build standalone Animer.app (arm64), app.zip, DMG, PKG, and latest.json
+      - name: Import Apple Developer ID certificate (optional)
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          if [[ -z "${APPLE_CERT_P12_BASE64:-}" || -z "${APPLE_SIGN_IDENTITY:-}" ]]; then
+            echo "==> [signing] Developer ID secrets not configured; using ad-hoc codesigning."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/animer-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/animer-cert.p12"
+          echo "$APPLE_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "${APPLE_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+          echo "==> [signing] Developer ID keychain ready."
+
+      - name: Build arm64 + x64 installers, lightweight delta hot-update, and latest.json
         env:
           ANIMER_VERSION: ${{ steps.meta.outputs.version }}
-          ANIMER_TARGET_ARCH: "arm64"
           REQUIRE_STANDALONE_NODE: "1"
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
         run: |
           NODE_VER="$(node -v)"
-          NODE_TAR="node-${NODE_VER}-darwin-arm64.tar.gz"
           NODE_TMP="$(mktemp -d)"
           trap 'rm -rf "$NODE_TMP"' EXIT
-          echo "==> Downloading official standalone Node ${NODE_VER} (darwin-arm64) ..."
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "${NODE_TMP}/${NODE_TAR}"
-          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt" -o "${NODE_TMP}/SHASUMS256.txt"
-          (cd "$NODE_TMP" && grep "  ${NODE_TAR}\$" SHASUMS256.txt | shasum -a 256 -c -)
-          tar -xzf "${NODE_TMP}/${NODE_TAR}" -C "$NODE_TMP"
-          ARM64_NODE_BIN="${NODE_TMP}/node-${NODE_VER}-darwin-arm64/bin/node"
-          file "$ARM64_NODE_BIN"
-          file "$ARM64_NODE_BIN" | grep -q "arm64"
-          echo "==> Dynamic libraries of ${ARM64_NODE_BIN}:"
-          otool -L "$ARM64_NODE_BIN"
-          export NODE_VERSION_LABEL="$NODE_VER"
           chmod +x scripts/*.sh "一键安装 Animer.command" Animer.command
           bash scripts/fetch-hls-vendor.sh || true
-          bash scripts/package-dmg.sh --node-bin "$ARM64_NODE_BIN"
-          bash scripts/package-pkg.sh --node-bin "$ARM64_NODE_BIN"
-          # Build .app.zip optimized for in-app self-update (fast ditto extraction)
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt" -o "${NODE_TMP}/SHASUMS256.txt"
+
+          # 1. Apple Silicon (arm64)
+          ARM64_TAR="node-${NODE_VER}-darwin-arm64.tar.gz"
+          echo "==> Downloading official standalone Node ${NODE_VER} (darwin-arm64) ..."
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${ARM64_TAR}" -o "${NODE_TMP}/${ARM64_TAR}"
+          (cd "$NODE_TMP" && grep "  ${ARM64_TAR}\$" SHASUMS256.txt | shasum -a 256 -c -)
+          tar -xzf "${NODE_TMP}/${ARM64_TAR}" -C "$NODE_TMP"
+          ARM64_NODE_BIN="${NODE_TMP}/node-${NODE_VER}-darwin-arm64/bin/node"
+          file "$ARM64_NODE_BIN" | grep -q "arm64"
+          export NODE_VERSION_LABEL="$NODE_VER"
+          ANIMER_TARGET_ARCH=arm64 bash scripts/package-dmg.sh --node-bin "$ARM64_NODE_BIN"
+          ANIMER_TARGET_ARCH=arm64 bash scripts/package-pkg.sh --node-bin "$ARM64_NODE_BIN"
           ditto -c -k --sequesterRsrc --keepParent dist/Animer.app "dist/Animer-${ANIMER_VERSION}-arm64.app.zip"
           APPZIP_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-arm64.app.zip" | awk '{print $1}')"
           APPZIP_SIZE="$(stat -f%z "dist/Animer-${ANIMER_VERSION}-arm64.app.zip")"
+
+          # 2. Intel (x64) cross-compiled on macos-15
+          X64_TAR="node-${NODE_VER}-darwin-x64.tar.gz"
+          echo "==> Downloading official standalone Node ${NODE_VER} (darwin-x64) ..."
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/${X64_TAR}" -o "${NODE_TMP}/${X64_TAR}"
+          (cd "$NODE_TMP" && grep "  ${X64_TAR}\$" SHASUMS256.txt | shasum -a 256 -c -)
+          tar -xzf "${NODE_TMP}/${X64_TAR}" -C "$NODE_TMP"
+          X64_NODE_BIN="${NODE_TMP}/node-${NODE_VER}-darwin-x64/bin/node"
+          file "$X64_NODE_BIN" | grep -q "x86_64"
+          ANIMER_TARGET_ARCH=x64 bash scripts/package-dmg.sh --node-bin "$X64_NODE_BIN"
+          file dist/Animer.app/Contents/MacOS/Animer | grep -q "x86_64"
+          ditto -c -k --sequesterRsrc --keepParent dist/Animer.app "dist/Animer-${ANIMER_VERSION}-x64.app.zip"
+          X64_ZIP_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-x64.app.zip" | awk '{print $1}')"
+          X64_ZIP_SIZE="$(stat -f%z "dist/Animer-${ANIMER_VERSION}-x64.app.zip")"
+
+          # 3. Lightweight Delta Hot-Update (~650 KB: src/ + public/ + sources/ + assets/ + package.json + .swift-sha256)
+          SWIFT_SHA="$(shasum -a 256 macos/AnimerApp.swift | awk '{print $1}')"
+          DELTA_STAGE="${NODE_TMP}/delta-stage/animer"
+          mkdir -p "$DELTA_STAGE"
+          cp -R src public sources assets package.json "$DELTA_STAGE/"
+          echo "$SWIFT_SHA" > "$DELTA_STAGE/.swift-sha256"
+          ditto -c -k --sequesterRsrc --keepParent "$DELTA_STAGE" "dist/Animer-${ANIMER_VERSION}-delta.zip"
+          DELTA_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-delta.zip" | awk '{print $1}')"
+          DELTA_SIZE="$(stat -f%z "dist/Animer-${ANIMER_VERSION}-delta.zip")"
+
+          # 4. Optional Apple Notarization + Stapling (auto-skips if credentials unset)
+          bash scripts/notarize-macos.sh \
+            "dist/Animer-${ANIMER_VERSION}-arm64.dmg" \
+            "dist/Animer-${ANIMER_VERSION}-arm64.pkg" \
+            "dist/Animer-${ANIMER_VERSION}-x64.dmg"
+
+          # 5. Emit enriched latest.json (backwards-compatible with older clients)
           cat > dist/latest.json << JSON
           {
             "version": "${ANIMER_VERSION}",
             "publishedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "notes": "Animer v${ANIMER_VERSION} (macOS Apple Silicon)",
+            "notes": "Animer v${ANIMER_VERSION} (macOS Apple Silicon + Intel + 轻量增量热更新)",
+            "swiftSha256": "${SWIFT_SHA}",
             "assetName": "Animer-${ANIMER_VERSION}-arm64.app.zip",
             "size": ${APPZIP_SIZE},
             "sha256": "${APPZIP_SHA}",
             "appZipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-arm64.app.zip",
-            "dmgUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-arm64.dmg"
+            "dmgUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-arm64.dmg",
+            "x64AssetName": "Animer-${ANIMER_VERSION}-x64.app.zip",
+            "x64Size": ${X64_ZIP_SIZE},
+            "x64Sha256": "${X64_ZIP_SHA}",
+            "x64AppZipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-x64.app.zip",
+            "x64DmgUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-x64.dmg",
+            "deltaAssetName": "Animer-${ANIMER_VERSION}-delta.zip",
+            "deltaSize": ${DELTA_SIZE},
+            "deltaSha256": "${DELTA_SHA}",
+            "deltaUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${ANIMER_VERSION}/Animer-${ANIMER_VERSION}-delta.zip"
           }
           JSON
           ls -lh dist/
@@ -151,7 +218,7 @@ jobs:
           UNAUTH_HTTP="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:14820/api/settings)"
           echo "==> Unauthenticated /api/settings HTTP status: $UNAUTH_HTTP"
           test "$UNAUTH_HTTP" = "401" || { echo "::error::Expected 401 for unauthenticated /api/settings, got $UNAUTH_HTTP"; exit 1; }
-          for EP in /api/settings /api/sources /api/stats /api/diagnostics; do
+          for EP in /api/settings /api/sources /api/stats /api/diagnostics /api/offline /api/sources/patrol/status; do
             EP_HTTP="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Animer-Token: $SMOKE_TOKEN" "http://127.0.0.1:14820${EP}")"
             echo "==> Authenticated ${EP} HTTP status: $EP_HTTP"
             test "$EP_HTTP" = "200" || { echo "::error::Expected 200 for ${EP}, got $EP_HTTP"; exit 1; }
@@ -176,14 +243,15 @@ jobs:
           wait "$SERVER_PID" || true
           echo "==> Smoke test PASSED"
 
-      - name: Upload DMG, PKG, app.zip, and latest.json artifacts
+      - name: Upload DMG, PKG, app.zip, delta.zip, and latest.json artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Animer-macOS-arm64-${{ steps.meta.outputs.version }}
+          name: Animer-macOS-${{ steps.meta.outputs.version }}
           path: |
             dist/*.dmg
             dist/*.pkg
             dist/*.app.zip
+            dist/*-delta.zip
             dist/latest.json
 
       - name: Publish GitHub Release on tag push
@@ -194,10 +262,11 @@ jobs:
             dist/*.dmg
             dist/*.pkg
             dist/*.app.zip
+            dist/*-delta.zip
             dist/latest.json
           body: |
-            ## Animer v${{ steps.meta.outputs.version }} (macOS Apple Silicon)
+            ## Animer v${{ steps.meta.outputs.version }} (macOS Apple Silicon + Intel)
 
-            - **应用内直接更新**：在已安装的 Animer 中打开「设置 → 软件更新 → 检查更新」，一键下载并自动替换重启。
-            - **首次 DMG 安装**：下载 `Animer-${{ steps.meta.outputs.version }}-arm64.dmg` 双击拖入「应用程序」。
-            - **首次 PKG 安装**：下载 `Animer-${{ steps.meta.outputs.version }}-arm64.pkg` 双击一路下一步安装。
+            - **应用内轻量增量更新（约 650 KB）**：在已安装的 Animer 中打开「设置 → 软件更新 → 检查更新」，当原生壳未改动时自动仅下载增量热更新包，免重下 40 MB Node 运行时。
+            - **Apple Silicon (M1–M4)**：下载 `Animer-${{ steps.meta.outputs.version }}-arm64.dmg` 或 `.pkg`。
+            - **Intel Mac (x64)**：下载 `Animer-${{ steps.meta.outputs.version }}-x64.dmg`。

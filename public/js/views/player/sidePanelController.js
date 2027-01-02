@@ -119,20 +119,48 @@ export function createSidePanelController(ctx) {
     if (state.activeSideTab === 'danmaku') renderSidePanel();
   }
 
-  async function loadDanmakuForCurrentEpisode() {
+  async function loadDanmakuForCurrentEpisode({ titleOverride = '', episodeOverride = null } = {}) {
     if (!state.currentEpisode) return;
-    const targetEpNum = Number(state.currentEpisode.number);
+    const targetEpNum = Number(episodeOverride ?? state.currentEpisode.number);
     const isDemoSource = state.currentSourceId === 'animer-builtin-demo';
     const tabBtn = container.querySelector('#side-tab-danmaku');
     state.danmakuLoading = true;
     if (tabBtn) tabBtn.textContent = '弹幕 (…)';
     updateDanmakuStatusPill();
 
+    // If playing an offline-cached episode that includes cached danmaku, load it with zero network
+    if (state.currentOfflineCache?.cache_id && Number(state.currentOfflineCache.danmaku_count || 0) > 0) {
+      try {
+        const cachedDmk = await api.getOfflineDanmaku(state.currentOfflineCache.cache_id);
+        if (state.isDestroyed || Number(state.currentEpisode?.number) !== targetEpNum) return;
+        if (Array.isArray(cachedDmk.comments) && cachedDmk.comments.length > 0) {
+          state.danmakuLoading = false;
+          state.danmakuData = {
+            matched: true,
+            source: 'local-xml',
+            mode: 'offline',
+            animeTitle,
+            episodeTitle: state.currentEpisode.title || '',
+            count: cachedDmk.count,
+            comments: cachedDmk.comments,
+            offsetSec: 0,
+            diagnostics: [],
+          };
+          danmakuEngine?.setComments(cachedDmk.comments);
+          syncDanmakuTabCount();
+          if (state.activeSideTab === 'danmaku') renderSidePanel();
+          return;
+        }
+      } catch {
+        // fallback to online danmaku
+      }
+    }
+
     try {
       const res = await api.matchDanmaku({
-        animeId,
-        title: anime.title,
-        titleCn: anime.titleCn,
+        animeId: state.isLocalMode ? '' : animeId,
+        title: titleOverride || anime.title,
+        titleCn: titleOverride || anime.titleCn,
         episode: targetEpNum,
         demo: isDemoSource,
       });
@@ -199,11 +227,13 @@ export function createSidePanelController(ctx) {
           .map(({ ep, origIndex }) => {
             const isCur = Number(ep.number) === curEpNum;
             const prog = progressMap.get(Number(ep.number));
+            const offlineRec = state.offlineMap?.get(Number(ep.number));
+            const isOfflineReady = offlineRec?.status === 'ready';
             const pct = prog && prog.duration_sec > 0 ? Math.min(100, Math.round((prog.position_sec / prog.duration_sec) * 100)) : 0;
             return `
-              <button class="episode-btn ${isCur ? 'active' : ''}" data-side-ep="${origIndex}" title="${escapeHtml(ep.title)}">
-                <span class="episode-btn-title">${escapeHtml(ep.title)}</span>
-                <span class="episode-btn-sub">${isCur ? '正在播放' : prog ? formatTime(prog.position_sec) : `EP ${ep.number}`}</span>
+              <button class="episode-btn ${isCur ? 'active' : ''}" data-side-ep="${origIndex}" title="${escapeHtml(ep.title)}${isOfflineReady ? '（已离线缓存）' : ''}">
+                <span class="episode-btn-title">${escapeHtml(ep.title)}${isOfflineReady ? `<span class="ep-offline-dot" title="已离线缓存"></span>` : ''}</span>
+                <span class="episode-btn-sub">${isCur ? '正在播放' : isOfflineReady ? '离线就绪' : prog ? formatTime(prog.position_sec) : `EP ${ep.number}`}</span>
                 ${pct > 0 ? `<span class="episode-btn-bar" style="width:${pct}%"></span>` : ''}
               </button>
             `;

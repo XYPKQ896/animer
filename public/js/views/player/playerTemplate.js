@@ -256,7 +256,7 @@ export function buildPlayerShellHtml({
           <div class="subtitle-drop-overlay hidden" id="subtitle-drop-overlay">
             <div class="subtitle-drop-card">
               ${icon('subtitles')}
-              <div>松开鼠标加载外挂字幕（.ass / .ssa / .srt / .vtt）</div>
+              <div>松开鼠标加载外挂字幕（.ass / .srt / .vtt）或本地视频（.mp4 / .mkv / .webm）</div>
             </div>
           </div>
 
@@ -576,6 +576,42 @@ export function buildPlayerShellHtml({
                 </div>
 
                 <button class="ctrl-btn" id="ctrl-skip-op" title="跳过片头 +${skipOpSeconds}s (S)">+OP</button>
+                <div class="popover-anchor">
+                  <button class="ctrl-btn" id="ctrl-skip-config" title="按番设置片头/片尾跳过时间点">OP/ED</button>
+                  <div class="player-popover skip-popover hidden" id="skip-markers-popover">
+                    <div class="sr-popover-header">
+                      <span class="sr-popover-title">片头 / 片尾跳过</span>
+                      <span class="sr-metrics-bar" id="skip-markers-status">全局默认</span>
+                    </div>
+                    <div style="font-size:11px;color:var(--text-tertiary);margin-bottom:8px" id="skip-markers-preview">OP 默认 +${skipOpSeconds}s · ED 未设置</div>
+
+                    <div class="skip-input-row">
+                      <label for="skip-op-start">片头起点(秒)</label>
+                      <input type="text" id="skip-op-start" class="input skip-time-input" placeholder="如 0 或 0:30" />
+                      <button type="button" class="btn btn-sm" id="skip-set-op-start">当前时间</button>
+                    </div>
+                    <div class="skip-input-row">
+                      <label for="skip-op-end">片头终点(秒)</label>
+                      <input type="text" id="skip-op-end" class="input skip-time-input" placeholder="如 90 或 1:30" />
+                      <button type="button" class="btn btn-sm" id="skip-set-op-end">当前时间</button>
+                    </div>
+                    <div class="skip-input-row">
+                      <label for="skip-ed-start">片尾起点(秒)</label>
+                      <input type="text" id="skip-ed-start" class="input skip-time-input" placeholder="如 1320 或 22:00" />
+                      <button type="button" class="btn btn-sm" id="skip-set-ed-start">当前时间</button>
+                    </div>
+
+                    <div class="dmk-check-grid" style="margin-top:8px;margin-bottom:10px">
+                      <label class="dmk-check-item"><input type="checkbox" id="skip-auto-op" /> 自动跳过片头</label>
+                      <label class="dmk-check-item"><input type="checkbox" id="skip-auto-ed" /> 片尾自动下一集</label>
+                    </div>
+
+                    <div style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-primary btn-sm" id="skip-save-btn" style="flex:1">保存本番记忆</button>
+                      <button type="button" class="btn btn-sm" id="skip-reset-btn">恢复默认</button>
+                    </div>
+                  </div>
+                </div>
                 <button class="ctrl-btn" id="ctrl-pip" title="画中画 (I)">${icon('pip')}</button>
                 <button class="ctrl-btn" id="ctrl-theater" title="宽屏模式 (W)">${icon('theater')}</button>
                 <button class="ctrl-btn" id="ctrl-fullscreen" title="全屏 (F)">${icon('fullscreen')}</button>
@@ -602,6 +638,9 @@ export function buildPlayerShellHtml({
             <button class="btn btn-sm" id="launch-mpv-btn" title="${extPlayersInfo.players?.mpv?.installed ? '调用本机 mpv 播放当前剧集' : '未检测到 mpv（点击查看安装命令）'}">
               <span class="status-dot ${extPlayersInfo.players?.mpv?.installed ? 'ok' : ''}"></span>
               mpv 播放
+            </button>
+            <button class="btn btn-sm" id="player-offline-cache-btn" title="离线缓存当前剧集与弹幕，无网也可流畅观看">
+              ${icon('download')} <span id="player-offline-cache-label">离线缓存</span>
             </button>
             <button class="btn btn-sm" id="copy-proxy-url-btn" title="复制本地代理流地址">复制流地址</button>
             <button class="btn btn-sm ${playerFavRecord ? 'is-fav-active' : ''}" id="player-fav-btn" title="一键加入或移出追番列表">

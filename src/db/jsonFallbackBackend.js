@@ -29,6 +29,8 @@ export class JsonFallbackBackend {
       danmaku_bindings: {},
       danmaku_series_bindings: {},
       anime_source_bindings: {},
+      anime_skip_markers: {},
+      offline_episodes: {},
       api_cache: {},
       settings: {},
     };
@@ -286,8 +288,17 @@ export class JsonFallbackBackend {
       latency_ms: null,
       last_checked_at: null,
       last_error: '',
+      consecutive_failures: 0,
     };
-    this.state.source_states[id] = { ...prev, ...patch, source_id: id };
+    this.state.source_states[id] = {
+      ...prev,
+      ...patch,
+      source_id: id,
+      consecutive_failures:
+        patch.consecutive_failures !== undefined
+          ? Math.max(0, Number(patch.consecutive_failures) || 0)
+          : Math.max(0, Number(prev.consecutive_failures || 0)),
+    };
     this.persist();
     return this.state.source_states[id];
   }
@@ -384,6 +395,126 @@ export class JsonFallbackBackend {
     const id = String(animeId);
     if (!this.state.anime_source_bindings?.[id]) return false;
     delete this.state.anime_source_bindings[id];
+    this.persist();
+    return true;
+  }
+
+  // ---- Per-Anime OP / ED Skip Markers ----
+  getAnimeSkipMarkers(animeId) {
+    if (!animeId) return null;
+    if (!this.state.anime_skip_markers) this.state.anime_skip_markers = {};
+    const row = this.state.anime_skip_markers[String(animeId)];
+    if (!row) return null;
+    return {
+      anime_id: String(row.anime_id),
+      op_start: Math.max(0, Number(row.op_start || 0)),
+      op_end: Math.max(0, Number(row.op_end || 0)),
+      ed_start: Math.max(0, Number(row.ed_start || 0)),
+      ed_duration: Math.max(0, Number(row.ed_duration || 0)),
+      auto_skip_op: Boolean(row.auto_skip_op),
+      auto_skip_ed: Boolean(row.auto_skip_ed),
+      updated_at: Number(row.updated_at || 0),
+    };
+  }
+
+  listAnimeSkipMarkers() {
+    if (!this.state.anime_skip_markers) this.state.anime_skip_markers = {};
+    return Object.values(this.state.anime_skip_markers)
+      .map((row) => this.getAnimeSkipMarkers(row.anime_id))
+      .filter(Boolean)
+      .sort((a, b) => b.updated_at - a.updated_at);
+  }
+
+  upsertAnimeSkipMarkers(marker) {
+    const animeId = String(marker?.anime_id || '').trim();
+    if (!animeId) return null;
+    if (!this.state.anime_skip_markers) this.state.anime_skip_markers = {};
+    const clampSec = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Number(Math.min(7200, n).toFixed(2)) : 0;
+    };
+    const now = marker._preserveUpdatedAt && Number(marker.updated_at) > 0 ? Number(marker.updated_at) : Date.now();
+    this.state.anime_skip_markers[animeId] = {
+      anime_id: animeId,
+      op_start: clampSec(marker.op_start),
+      op_end: clampSec(marker.op_end),
+      ed_start: clampSec(marker.ed_start),
+      ed_duration: clampSec(marker.ed_duration),
+      auto_skip_op: Boolean(marker.auto_skip_op),
+      auto_skip_ed: Boolean(marker.auto_skip_ed),
+      updated_at: now,
+    };
+    this.persist();
+    return this.getAnimeSkipMarkers(animeId);
+  }
+
+  deleteAnimeSkipMarkers(animeId) {
+    const id = String(animeId);
+    if (!this.state.anime_skip_markers?.[id]) return false;
+    delete this.state.anime_skip_markers[id];
+    this.persist();
+    return true;
+  }
+
+  // ---- Offline Cached Episodes ----
+  listOfflineEpisodes(animeId = '') {
+    if (!this.state.offline_episodes) this.state.offline_episodes = {};
+    let arr = Object.values(this.state.offline_episodes);
+    if (animeId) {
+      arr = arr.filter((x) => x.anime_id === String(animeId));
+      return arr.sort((a, b) => Number(a.episode_number) - Number(b.episode_number));
+    }
+    return arr.sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0));
+  }
+
+  getOfflineEpisode(cacheId) {
+    if (!cacheId || !this.state.offline_episodes) return null;
+    return this.state.offline_episodes[String(cacheId)] || null;
+  }
+
+  getOfflineEpisodeByAnimeEp(animeId, episodeNumber) {
+    if (!animeId || !this.state.offline_episodes) return null;
+    return (
+      Object.values(this.state.offline_episodes).find(
+        (x) => x.anime_id === String(animeId) && Number(x.episode_number) === Number(episodeNumber)
+      ) || null
+    );
+  }
+
+  upsertOfflineEpisode(row) {
+    const cacheId = String(row?.cache_id || '').trim();
+    if (!cacheId) return null;
+    if (!this.state.offline_episodes) this.state.offline_episodes = {};
+    const prev = this.state.offline_episodes[cacheId] || null;
+    const now = Date.now();
+    this.state.offline_episodes[cacheId] = {
+      cache_id: cacheId,
+      anime_id: String(row.anime_id ?? prev?.anime_id ?? ''),
+      episode_number: Number(row.episode_number ?? prev?.episode_number ?? 1),
+      anime_title: String(row.anime_title ?? prev?.anime_title ?? ''),
+      episode_title: String(row.episode_title ?? prev?.episode_title ?? ''),
+      cover: String(row.cover ?? prev?.cover ?? ''),
+      source_name: String(row.source_name ?? prev?.source_name ?? ''),
+      stream_type: String(row.stream_type ?? prev?.stream_type ?? 'mp4'),
+      status: String(row.status ?? prev?.status ?? 'downloading'),
+      total_bytes: Math.max(0, Number(row.total_bytes ?? prev?.total_bytes ?? 0) || 0),
+      downloaded_bytes: Math.max(0, Number(row.downloaded_bytes ?? prev?.downloaded_bytes ?? 0) || 0),
+      total_segments: Math.max(0, Number(row.total_segments ?? prev?.total_segments ?? 0) || 0),
+      downloaded_segments: Math.max(0, Number(row.downloaded_segments ?? prev?.downloaded_segments ?? 0) || 0),
+      danmaku_count: Math.max(0, Number(row.danmaku_count ?? prev?.danmaku_count ?? 0) || 0),
+      entry_file: String(row.entry_file ?? prev?.entry_file ?? ''),
+      error_message: String(row.error_message ?? prev?.error_message ?? ''),
+      created_at: prev ? Number(prev.created_at || now) : Number(row.created_at || now),
+      updated_at: now,
+    };
+    this.persist();
+    return this.state.offline_episodes[cacheId];
+  }
+
+  deleteOfflineEpisode(cacheId) {
+    const id = String(cacheId);
+    if (!this.state.offline_episodes?.[id]) return false;
+    delete this.state.offline_episodes[id];
     this.persist();
     return true;
   }
@@ -571,6 +702,7 @@ export class JsonFallbackBackend {
       danmaku_bindings: Object.values(this.state.danmaku_bindings),
       danmaku_series_bindings: Object.values(this.state.danmaku_series_bindings || {}),
       anime_source_bindings: Object.values(this.state.anime_source_bindings || {}),
+      anime_skip_markers: this.listAnimeSkipMarkers(),
       settings: redactSettingsForExport(this.getSettings(), includeSecrets),
     };
   }
@@ -592,6 +724,11 @@ export class JsonFallbackBackend {
     if (Array.isArray(bundle.danmaku_bindings)) bundle.danmaku_bindings.forEach((x) => this.upsertDanmakuBinding(x));
     if (Array.isArray(bundle.danmaku_series_bindings)) bundle.danmaku_series_bindings.forEach((x) => this.upsertDanmakuSeriesBinding(x));
     if (Array.isArray(bundle.anime_source_bindings)) bundle.anime_source_bindings.forEach((x) => this.upsertAnimeSourceBinding(x));
+    if (Array.isArray(bundle.anime_skip_markers)) {
+      bundle.anime_skip_markers.forEach((x) => {
+        if (x?.anime_id) this.upsertAnimeSkipMarkers({ ...x, _preserveUpdatedAt: true });
+      });
+    }
     if (bundle.settings) this.updateSettings(filterImportedSettings(bundle.settings));
   }
 
@@ -599,7 +736,7 @@ export class JsonFallbackBackend {
     if (!bundle || typeof bundle !== 'object') {
       throw new Error('Invalid backup bundle');
     }
-    const counts = { favorites: 0, watchHistory: 0, watchActivity: 0, subjectMeta: 0, bindings: 0 };
+    const counts = { favorites: 0, watchHistory: 0, watchActivity: 0, subjectMeta: 0, skipMarkers: 0, bindings: 0 };
     if (Array.isArray(bundle.favorites)) {
       for (const fav of bundle.favorites) {
         if (!fav?.anime_id) continue;
@@ -682,6 +819,16 @@ export class JsonFallbackBackend {
         if (!local || Number(asb.updated_at || 0) > Number(local.updated_at || 0)) {
           this.upsertAnimeSourceBinding(asb);
           counts.bindings += 1;
+        }
+      }
+    }
+    if (Array.isArray(bundle.anime_skip_markers)) {
+      for (const m of bundle.anime_skip_markers) {
+        if (!m?.anime_id) continue;
+        const local = this.getAnimeSkipMarkers(m.anime_id);
+        if (!local || Number(m.updated_at || 0) > Number(local.updated_at || 0)) {
+          this.upsertAnimeSkipMarkers({ ...m, _preserveUpdatedAt: true });
+          counts.skipMarkers += 1;
         }
       }
     }

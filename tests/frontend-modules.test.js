@@ -226,6 +226,9 @@ test('Frontend playerTemplate: helpers, config clamping & landmark shell markup'
     'superres-popover',
     'danmaku-popover',
     'speed-popover',
+    'ctrl-skip-config',
+    'skip-markers-popover',
+    'player-offline-cache-btn',
     'player-side-tabs',
     'side-panel-body',
   ];

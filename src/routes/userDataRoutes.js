@@ -7,6 +7,8 @@ export function createUserDataRoutes({
   logger,
   proxyService,
   sourceManager,
+  sourcePatrolService,
+  offlineCacheService,
   bangumiSyncService,
   statsService,
   keychainService,
@@ -99,9 +101,90 @@ export function createUserDataRoutes({
       if (Object.prototype.hasOwnProperty.call(body, 'allowScriptPlugins')) {
         await sourceManager.reload();
       }
+      if (
+        Object.prototype.hasOwnProperty.call(body, 'sourcePatrolEnabled') ||
+        Object.prototype.hasOwnProperty.call(body, 'sourcePatrolIntervalMinutes')
+      ) {
+        sourcePatrolService?.reschedule?.();
+      }
       icloudSyncService.scheduleAutoBackup('settings-updated');
       sendJson(res, 200, { settings: updated });
       return true;
+    }
+
+    // ---- Per-Anime OP / ED Skip Markers ----
+    const skipMarkerMatch = /^\/api\/anime\/([^/]+)\/skip-markers$/.exec(pathname);
+    if (skipMarkerMatch) {
+      const animeId = decodeURIComponent(skipMarkerMatch[1]);
+      if (method === 'GET') {
+        sendJson(res, 200, { markers: store.getAnimeSkipMarkers(animeId) });
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const saved = store.upsertAnimeSkipMarkers({
+          anime_id: animeId,
+          op_start: body.op_start ?? body.opStart ?? 0,
+          op_end: body.op_end ?? body.opEnd ?? 0,
+          ed_start: body.ed_start ?? body.edStart ?? 0,
+          ed_duration: body.ed_duration ?? body.edDuration ?? 0,
+          auto_skip_op: body.auto_skip_op ?? body.autoSkipOp ?? false,
+          auto_skip_ed: body.auto_skip_ed ?? body.autoSkipEd ?? false,
+        });
+        icloudSyncService.scheduleAutoBackup('skip-markers-updated');
+        sendJson(res, 200, { ok: true, markers: saved });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const deleted = store.deleteAnimeSkipMarkers(animeId);
+        icloudSyncService.scheduleAutoBackup('skip-markers-deleted');
+        sendJson(res, 200, { ok: true, deleted });
+        return true;
+      }
+    }
+
+    // ---- Offline Episode Cache ----
+    if (pathname === '/api/offline' && method === 'GET') {
+      const animeId = searchParams.get('animeId') || '';
+      sendJson(res, 200, offlineCacheService.listOffline({ animeId }));
+      return true;
+    }
+    if (pathname === '/api/offline/download' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await offlineCacheService.startDownload({
+        animeId: body.animeId,
+        episodeNumber: body.episodeNumber,
+        animeTitle: body.animeTitle || '',
+        episodeTitle: body.episodeTitle || '',
+        cover: body.cover || '',
+        sourceId: body.sourceId || '',
+        sourceName: body.sourceName || '',
+        episodeUrl: body.episodeUrl || '',
+        rawUrl: body.rawUrl || '',
+        streamType: body.streamType || '',
+        headers: body.headers || {},
+        danmakuComments: Array.isArray(body.danmakuComments) ? body.danmakuComments : undefined,
+        fetchDanmaku: body.fetchDanmaku !== false,
+      });
+      sendJson(res, 200, { ok: true, ...data });
+      return true;
+    }
+    const offlineActionMatch = /^\/api\/offline\/([^/]+)(?:\/([^/]+))?$/.exec(pathname);
+    if (offlineActionMatch) {
+      const cacheId = decodeURIComponent(offlineActionMatch[1]);
+      const action = offlineActionMatch[2] || '';
+      if (action === 'cancel' && method === 'POST') {
+        sendJson(res, 200, { ok: true, ...offlineCacheService.cancelDownload(cacheId) });
+        return true;
+      }
+      if (action === 'danmaku' && method === 'GET') {
+        sendJson(res, 200, offlineCacheService.getOfflineDanmaku(cacheId));
+        return true;
+      }
+      if (!action && method === 'DELETE') {
+        sendJson(res, 200, { ok: true, ...offlineCacheService.deleteCache(cacheId) });
+        return true;
+      }
     }
 
     // ---- Watch Statistics (Anime Wrapped) ----
@@ -239,6 +322,7 @@ export function createUserDataRoutes({
         downloadUrl: body.downloadUrl,
         assetName: body.assetName,
         expectedSha256: body.expectedSha256,
+        preferFull: Boolean(body.preferFull),
       });
       sendJson(res, 200, status);
       return true;

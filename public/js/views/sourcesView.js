@@ -30,6 +30,7 @@ export async function renderSourcesView(container, app) {
       </div>
 
       <div id="sources-dir-info" style="margin-bottom:16px"></div>
+      <div id="sources-patrol-slot" style="margin-bottom:16px"></div>
       <div id="sources-list-slot"></div>
 
       <!-- Inline Source Search Debugger -->
@@ -49,6 +50,132 @@ export async function renderSourcesView(container, app) {
   `;
 
   let sourcesData = [];
+  let patrolStatus = null;
+
+  function renderPatrolBar() {
+    const patrolSlot = container.querySelector('#sources-patrol-slot');
+    if (!patrolSlot || !patrolStatus) return;
+    const failingCount = Number(patrolStatus.failingEnabledCount || 0);
+    const lastRunText = patrolStatus.lastRunAt ? formatRelativeTime(patrolStatus.lastRunAt) : '尚未巡检';
+
+    patrolSlot.innerHTML = `
+      <div class="panel-card patrol-panel">
+        <div class="patrol-header-row">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="font-size:13.5px;font-weight:600;color:var(--text-primary)">${icon('shield')} 源健康巡检与坏源治理</span>
+              <span class="tag ${failingCount > 0 ? 'tag-err' : 'tag-ok'} tabular">${failingCount > 0 ? `${failingCount} 个启用源异常` : '启用源正常'}</span>
+              <span style="font-size:12px;color:var(--text-tertiary)">上次巡检：${escapeHtml(lastRunText)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">
+              连续失败达到阈值时自动停用坏源，防止无效源拖慢智能选源与自动容灾
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-sm" id="btn-run-patrol" ${patrolStatus.running ? 'disabled' : ''}>${icon('refresh')} ${patrolStatus.running ? '巡检中…' : '立即巡检'}</button>
+            <button class="btn btn-danger btn-sm" id="btn-disable-failing" ${failingCount === 0 ? 'disabled' : ''}>一键停用异常源${failingCount > 0 ? ` (${failingCount})` : ''}</button>
+          </div>
+        </div>
+        <div class="patrol-controls-row">
+          <label class="dmk-check-item" style="font-size:12.5px">
+            <input type="checkbox" id="patrol-enabled-toggle" ${patrolStatus.enabled ? 'checked' : ''} />
+            <span>后台定时自动巡检</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary)">
+            <span>巡检间隔</span>
+            <select id="patrol-interval-select" class="select" style="height:28px;font-size:12px">
+              ${[
+                [60, '每 1 小时'],
+                [180, '每 3 小时'],
+                [360, '每 6 小时'],
+                [720, '每 12 小时'],
+                [1440, '每 24 小时'],
+              ]
+                .map(([val, lbl]) => `<option value="${val}" ${Number(patrolStatus.intervalMinutes) === val ? 'selected' : ''}>${lbl}</option>`)
+                .join('')}
+            </select>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary)">
+            <span>自动停用阈值</span>
+            <select id="patrol-threshold-select" class="select" style="height:28px;font-size:12px">
+              ${[
+                [0, '不自动停用'],
+                [2, '连续失败 2 次'],
+                [3, '连续失败 3 次（推荐）'],
+                [5, '连续失败 5 次'],
+              ]
+                .map(([val, lbl]) => `<option value="${val}" ${Number(patrolStatus.autoDisableThreshold) === val ? 'selected' : ''}>${lbl}</option>`)
+                .join('')}
+            </select>
+          </label>
+        </div>
+      </div>
+    `;
+
+    patrolSlot.querySelector('#btn-run-patrol')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '巡检中…';
+      try {
+        const res = await api.runSourcePatrol();
+        sourcesData = res.sources || sourcesData;
+        patrolStatus = await api.getSourcePatrolStatus();
+        renderPatrolBar();
+        renderSourceList();
+        const autoCount = (res.autoDisabled || []).length;
+        showToast(
+          `巡检完成：${res.okCount}/${res.checkedCount} 可用${autoCount > 0 ? `，已自动停用 ${autoCount} 个坏源` : ''}`,
+          { duration: 4200 }
+        );
+      } catch (err) {
+        showToast(`巡检失败：${err.message}`);
+        await loadSources();
+      }
+    });
+
+    patrolSlot.querySelector('#btn-disable-failing')?.addEventListener('click', async () => {
+      try {
+        const res = await api.disableFailingSources(1);
+        sourcesData = res.sources || sourcesData;
+        patrolStatus = await api.getSourcePatrolStatus();
+        renderPatrolBar();
+        renderSourceList();
+        showToast(res.disabledCount > 0 ? `已一键停用 ${res.disabledCount} 个异常源` : '当前没有需要停用的异常源');
+      } catch (err) {
+        showToast(`操作失败：${err.message}`);
+      }
+    });
+
+    patrolSlot.querySelector('#patrol-enabled-toggle')?.addEventListener('change', async (e) => {
+      try {
+        await api.updateSettings({ sourcePatrolEnabled: e.target.checked });
+        patrolStatus = await api.getSourcePatrolStatus();
+        showToast(e.target.checked ? '已开启后台定时巡检' : '已关闭后台定时巡检');
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
+    });
+
+    patrolSlot.querySelector('#patrol-interval-select')?.addEventListener('change', async (e) => {
+      try {
+        await api.updateSettings({ sourcePatrolIntervalMinutes: Number(e.target.value) });
+        patrolStatus = await api.getSourcePatrolStatus();
+        showToast('已更新源巡检间隔');
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
+    });
+
+    patrolSlot.querySelector('#patrol-threshold-select')?.addEventListener('change', async (e) => {
+      try {
+        await api.updateSettings({ sourceAutoDisableThreshold: Number(e.target.value) });
+        patrolStatus = await api.getSourcePatrolStatus();
+        showToast('已更新坏源自动停用阈值');
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      }
+    });
+  }
 
   function renderSourceList() {
     app.updateSourcesCountBadge(sourcesData.length);
@@ -89,6 +216,7 @@ export async function renderSourcesView(container, app) {
                     <span class="tag tag-blue">${TYPE_LABELS[src.type] || src.type}</span>
                     ${src.builtinDemo ? `<span class="tag tag-gold">开箱测试源</span>` : ''}
                     ${statusTag}
+                    ${Number(src.consecutiveFailures || 0) > 0 ? `<span class="tag tag-err tabular">连续失败 ${src.consecutiveFailures} 次</span>` : ''}
                   </div>
                   ${src.description ? `<div class="source-desc">${escapeHtml(src.description)}</div>` : ''}
                   <div class="source-meta-line">
@@ -257,8 +385,12 @@ export async function renderSourcesView(container, app) {
   }
 
   async function loadSources() {
-    const res = await api.listSources();
+    const [res, patrolRes] = await Promise.all([
+      api.listSources(),
+      api.getSourcePatrolStatus().catch(() => null),
+    ]);
     sourcesData = res.sources || [];
+    patrolStatus = patrolRes;
     const blocked = Array.isArray(res.blockedScripts) ? res.blockedScripts : [];
     const blockedHtml =
       blocked.length > 0
@@ -277,6 +409,7 @@ export async function renderSourcesView(container, app) {
     infoSlot.querySelector('#btn-open-script-policy')?.addEventListener('click', () => {
       app.navigate('settings', { section: 'sync' });
     });
+    renderPatrolBar();
     renderSourceList();
   }
 

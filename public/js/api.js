@@ -181,6 +181,22 @@ export const api = {
     invalidateAfter(request('/api/sources/health', { method: 'POST' }), ['sources:', 'smartMatch:']),
   checkSourceHealth: (id) =>
     invalidateAfter(request(`/api/sources/${encodeURIComponent(id)}/health`, { method: 'POST' }), ['sources:', 'smartMatch:']),
+  getSourcePatrolStatus: () => request('/api/sources/patrol/status'),
+  runSourcePatrol: (opts = {}) =>
+    invalidateAfter(
+      request('/api/sources/patrol', { method: 'POST', body: JSON.stringify(opts) }),
+      ['sources:', 'smartMatch:']
+    ),
+  disableFailingSources: (minFailures = 1) =>
+    invalidateAfter(
+      request('/api/sources/disable-failing', { method: 'POST', body: JSON.stringify({ minFailures }) }),
+      ['sources:', 'smartMatch:']
+    ),
+  reportSourceFailure: (sourceId, reason = '') =>
+    request(`/api/sources/${encodeURIComponent(sourceId)}/report-failure`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }).catch(() => null),
   updateSource: (id, patch) =>
     invalidateAfter(
       request(`/api/sources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
@@ -481,6 +497,35 @@ export const api = {
     ),
   clearHistory: () => invalidateAfter(request('/api/history', { method: 'DELETE' }), ['history:', 'stats:']),
 
+  // Per-Anime OP/ED Skip Markers
+  getAnimeSkipMarkers: (animeId) =>
+    cachedRequest(`skipMarkers:${animeId}`, `/api/anime/${encodeURIComponent(animeId)}/skip-markers`, 60 * 1000),
+  saveAnimeSkipMarkers: (animeId, payload) =>
+    invalidateAfter(
+      request(`/api/anime/${encodeURIComponent(animeId)}/skip-markers`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+      [`skipMarkers:${animeId}`]
+    ),
+  deleteAnimeSkipMarkers: (animeId) =>
+    invalidateAfter(
+      request(`/api/anime/${encodeURIComponent(animeId)}/skip-markers`, { method: 'DELETE' }),
+      [`skipMarkers:${animeId}`]
+    ),
+
+  // Offline Episode Cache
+  listOfflineEpisodes: (animeId = '') =>
+    request(`/api/offline${animeId ? `?animeId=${encodeURIComponent(animeId)}` : ''}`),
+  startOfflineDownload: (payload) =>
+    request('/api/offline/download', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelOfflineDownload: (cacheId) =>
+    request(`/api/offline/${encodeURIComponent(cacheId)}/cancel`, { method: 'POST' }),
+  getOfflineDanmaku: (cacheId) =>
+    request(`/api/offline/${encodeURIComponent(cacheId)}/danmaku`),
+  deleteOfflineEpisode: (cacheId) =>
+    request(`/api/offline/${encodeURIComponent(cacheId)}`, { method: 'DELETE' }),
+
   // Settings & Data Management
   getSettings: () => cachedRequest('settings', '/api/settings', 60 * 1000),
   updateSettings: (patch) =>
@@ -557,4 +602,12 @@ export function formatRelativeTime(ts) {
   const day = Math.floor(hr / 24);
   if (day < 30) return `${day} 天前`;
   return new Date(ts).toLocaleDateString('zh-CN');
+}
+
+export function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes || 0));
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }

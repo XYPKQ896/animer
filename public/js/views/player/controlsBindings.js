@@ -6,6 +6,7 @@ import { showToast } from '../../components/toast.js';
 import { AUDIO_PRESETS } from '../../player/audioEngine.js';
 import { SUPER_RES_MODES } from '../../player/superResEngine.js';
 import { SPEED_OPTIONS } from './playerTemplate.js';
+import { evaluateSkipMarkers } from './skipMarkersController.js';
 
 export function bindPlayerControls(ctx) {
   const { container, app, animeId, anime, animeTitle, dmkConfig, srConfig, audioConfig, playbackPrefs, dom, state, danmakuEngine } = ctx;
@@ -113,25 +114,34 @@ export function bindPlayerControls(ctx) {
   }
 
   function updateSkipOpAndEd(cur, dur) {
-    if (skipOpFloatingBtn) {
-      const shouldShow =
-        showSkipOpPill &&
-        !state.opSkippedThisEp &&
-        dur > skipOpSeconds + 20 &&
-        cur >= 1 &&
-        cur <= skipOpSeconds + 45;
-      skipOpFloatingBtn.classList.toggle('hidden', !shouldShow);
+    const evalRes = evaluateSkipMarkers({
+      currentTime: cur,
+      duration: dur,
+      markers: ctx.skipMarkers?.getMarkers() || null,
+      defaultSkipOpSeconds: skipOpSeconds,
+      defaultAutoSkipEdSeconds: autoSkipEdSeconds,
+      showSkipOpPill,
+      opSkipped: state.opSkippedThisEp,
+      edSkipped: state.edAutoSkippedThisEp,
+    });
+
+    if (evalRes.shouldAutoSkipOp && !video.paused && evalRes.opTargetSec > cur + 1) {
+      state.opSkippedThisEp = true;
+      skipOpFloatingBtn?.classList.add('hidden');
+      video.currentTime = evalRes.opTargetSec;
+      showOsd(`自动跳过片头 → ${formatTime(evalRes.opTargetSec)}`);
+      showToast(`已按本番设置自动跳过片头至 ${formatTime(evalRes.opTargetSec)}`, { duration: 2600 });
+      ctx.progressFav?.scheduleDebouncedProgressPersist();
+      return;
     }
 
-    if (
-      autoSkipEdSeconds > 0 &&
-      state.autoPlayNext &&
-      !state.edAutoSkippedThisEp &&
-      !video.paused &&
-      dur > autoSkipEdSeconds + 120 &&
-      dur - cur <= autoSkipEdSeconds &&
-      dur - cur > 3
-    ) {
+    if (skipOpFloatingBtn) {
+      skipOpFloatingBtn.classList.toggle('hidden', !evalRes.showOpPill);
+      const valSpan = skipOpFloatingBtn.querySelector('.tabular');
+      if (valSpan && evalRes.opLabel) valSpan.textContent = evalRes.opLabel;
+    }
+
+    if (evalRes.shouldAutoSkipEd && state.autoPlayNext && !video.paused) {
       const nextEp = ctx.streamFailover?.getNextEpisodeObj();
       if (nextEp) {
         state.edAutoSkippedThisEp = true;
@@ -375,6 +385,10 @@ export function bindPlayerControls(ctx) {
   }
 
   function triggerSkipOp() {
+    if (ctx.skipMarkers?.performManualSkipOp) {
+      ctx.skipMarkers.performManualSkipOp();
+      return;
+    }
     state.opSkippedThisEp = true;
     skipOpFloatingBtn?.classList.add('hidden');
     seekBy(skipOpSeconds);
@@ -699,7 +713,11 @@ export function bindPlayerControls(ctx) {
     );
   });
   container.querySelector('#player-back-detail-btn').addEventListener('click', () => {
-    app.navigate('detail', { id: animeId });
+    if (state.isLocalMode) {
+      app.navigate('library', { tab: 'offline' });
+    } else {
+      app.navigate('detail', { id: animeId });
+    }
   });
 
   // ---- Comprehensive Player Keyboard Shortcuts ----

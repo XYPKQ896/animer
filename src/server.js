@@ -14,9 +14,11 @@ import { handleDemoUpstream } from './services/demoUpstream.js';
 import { createExternalPlayerService } from './services/externalPlayer.js';
 import { createICloudSyncService } from './services/icloudSync.js';
 import { createKeychainService } from './services/keychain.js';
+import { createOfflineCacheService } from './services/offlineCache.js';
 import { createProxyService } from './services/proxy.js';
 import { createRuleImporter } from './services/ruleImporter.js';
 import { createSourceManager } from './services/sourceManager.js';
+import { createSourcePatrolService } from './services/sourcePatrol.js';
 import { createStatsService } from './services/stats.js';
 import { createUpdaterService } from './services/updater.js';
 import {
@@ -212,8 +214,18 @@ export async function createAppServer(overrides = {}) {
   const updaterService = createUpdaterService(config, store);
   const statsService = createStatsService(config, store, bangumiService, logger);
   const icloudSyncService = createICloudSyncService(config, store, sourceManager, logger);
+  const offlineCacheService = createOfflineCacheService(
+    config,
+    store,
+    sourceManager,
+    danmakuService,
+    getServerOrigin,
+    logger
+  );
+  const sourcePatrolService = createSourcePatrolService(config, store, sourceManager, logger);
 
   await sourceManager.reload();
+  sourcePatrolService.reschedule();
 
   const handleMediaRoutes = createMediaRoutes({
     config,
@@ -229,6 +241,7 @@ export async function createAppServer(overrides = {}) {
     config,
     store,
     sourceManager,
+    sourcePatrolService,
     ruleImporter,
     externalPlayerService,
   });
@@ -238,6 +251,8 @@ export async function createAppServer(overrides = {}) {
     logger,
     proxyService,
     sourceManager,
+    sourcePatrolService,
+    offlineCacheService,
     bangumiSyncService,
     statsService,
     keychainService,
@@ -257,6 +272,31 @@ export async function createAppServer(overrides = {}) {
         return true;
       }
       await proxyService.handleStreamProxy(req, res, urlObj);
+      return true;
+    }
+
+    // Local offline episode media files (used directly by <video crossorigin="anonymous"> and hls.js)
+    if (pathname.startsWith('/api/offline/file/')) {
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        sendError(res, 405, 'Method Not Allowed');
+        return true;
+      }
+      const rawTail = pathname.slice('/api/offline/file/'.length);
+      const parts = rawTail.split('/');
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        sendError(res, 400, '非法的离线文件路径');
+        return true;
+      }
+      let cacheId;
+      let fileName;
+      try {
+        cacheId = decodeURIComponent(parts[0]);
+        fileName = decodeURIComponent(parts[1]);
+      } catch {
+        sendError(res, 400, '非法的离线路径编码');
+        return true;
+      }
+      await offlineCacheService.serveOfflineFile(req, res, cacheId, fileName);
       return true;
     }
 
@@ -411,6 +451,8 @@ export async function createAppServer(overrides = {}) {
         server.closeAllConnections();
       }
     });
+    sourcePatrolService.close();
+    offlineCacheService.close();
     icloudSyncService.close();
     proxyService.close();
     store.close();
@@ -426,6 +468,8 @@ export async function createAppServer(overrides = {}) {
     bangumiService,
     bangumiSyncService,
     sourceManager,
+    sourcePatrolService,
+    offlineCacheService,
     danmakuService,
     externalPlayerService,
     statsService,

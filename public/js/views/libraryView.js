@@ -1,7 +1,8 @@
-import { api, escapeHtml, formatRelativeTime, formatTime } from '../api.js';
+import { api, escapeHtml, formatBytes, formatRelativeTime, formatTime } from '../api.js';
 import { icon } from '../components/icons.js';
 import { applyStagger, enhanceImageFade, initSlidingIndicator } from '../components/motion.js';
 import { showToast } from '../components/toast.js';
+import { isSupportedLocalVideoFile, parseAnimeFilename } from '../utils/localMediaParser.js';
 import { renderAnimeCard } from './scheduleView.js';
 
 const WEEKDAY_SHORT = {
@@ -38,6 +39,7 @@ export async function renderLibraryView(container, app, params = {}) {
           <div class="segmented" id="library-main-tabs">
             <button class="segmented-btn ${activeTab === 'favorites' ? 'active' : ''}" data-tab="favorites">追番收藏</button>
             <button class="segmented-btn ${activeTab === 'history' ? 'active' : ''}" data-tab="history">观看历史</button>
+            <button class="segmented-btn ${activeTab === 'offline' ? 'active' : ''}" data-tab="offline">离线与本地</button>
           </div>
         </div>
       </div>
@@ -50,6 +52,12 @@ export async function renderLibraryView(container, app, params = {}) {
   const navToken = app.navSeq;
   const isCurrent = () => (typeof app.isNavCurrent === 'function' ? app.isNavCurrent(navToken) : true);
   let prefetchTimer = null;
+  let offlinePollTimer = null;
+
+  function clearOfflinePoll() {
+    clearTimeout(offlinePollTimer);
+    offlinePollTimer = null;
+  }
 
   function schedulePrefetch(animeId) {
     clearTimeout(prefetchTimer);
@@ -311,8 +319,186 @@ export async function renderLibraryView(container, app, params = {}) {
     enhanceImageFade(slot, '.continue-thumb');
   }
 
+  function openLocalVideoInPlayer(file) {
+    if (!file) return;
+    if (!isSupportedLocalVideoFile(file.name)) {
+      showToast('仅支持 .mp4 / .mkv / .webm / .mov / .m4v 格式的本地视频文件');
+      return;
+    }
+    const parsed = parseAnimeFilename(file.name);
+    app.state.pendingLocalVideo = { file, parsed };
+    app.navigate('player', { mode: 'local' });
+  }
+
+  async function renderOffline() {
+    clearOfflinePoll();
+    const res = await api.listOfflineEpisodes().catch(() => ({
+      items: [],
+      readyCount: 0,
+      downloadingCount: 0,
+      totalBytes: 0,
+    }));
+    if (!isCurrent() || activeTab !== 'offline') return;
+
+    const items = res.items || [];
+    slot.innerHTML = `
+      <div class="local-video-dropzone" id="local-video-dropzone">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:space-between">
+          <div>
+            <div style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:4px">
+              本地视频直接播放（支持弹幕自动匹配 · GPU 超分 · 音质增强 · 外挂字幕）
+            </div>
+            <div style="font-size:12.5px;color:var(--text-secondary)">
+              拖放本地 <code>.mp4</code> / <code>.mkv</code> / <code>.webm</code> / <code>.mov</code> 动画文件至此，自动识别番名与集数并匹配弹幕
+            </div>
+          </div>
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;flex-shrink:0">
+            ${icon('folder')} 选择本地视频
+            <input type="file" id="local-video-file-input" accept=".mp4,.mkv,.webm,.mov,.m4v,video/*" style="display:none" />
+          </label>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:20px 0 14px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:14px;font-weight:600;color:var(--text-primary)">离线缓存剧集</span>
+          <span class="tag tag-ok tabular">就绪 ${res.readyCount || 0} 集</span>
+          ${res.downloadingCount > 0 ? `<span class="tag tag-blue tabular">下载中 ${res.downloadingCount} 集</span>` : ''}
+          <span class="tag tabular">占用 ${formatBytes(res.totalBytes || 0)}</span>
+        </div>
+        <button class="btn btn-sm" id="offline-refresh-btn">${icon('refresh')} 刷新</button>
+      </div>
+
+      ${
+        items.length === 0
+          ? `<div class="empty-state">
+               <div class="empty-state-title">暂无离线缓存剧集</div>
+               <div>在播放器底栏点击「离线缓存」，即可将当前剧集（MP4 / HLS）与弹幕一并缓存到本地</div>
+             </div>`
+          : `<div class="history-list">
+               ${items
+                 .map((item) => {
+                   const isReady = item.status === 'ready';
+                   const isDownloading = item.status === 'downloading';
+                   const pct = Number(item.progressPct || 0);
+                   const title = item.anime_title || `番剧 #${item.anime_id}`;
+                   const statusTag = isReady
+                     ? `<span class="tag tag-ok">离线就绪</span>`
+                     : isDownloading
+                       ? `<span class="tag tag-blue tabular">缓存中 ${pct}%</span>`
+                       : `<span class="tag tag-err">失败</span>`;
+                   return `
+                     <div class="history-item">
+                       <div class="continue-thumb-wrap" style="cursor:pointer" data-offline-play-anime="${escapeHtml(item.anime_id)}" data-offline-play-ep="${item.episode_number}">
+                         <img class="continue-thumb" src="${escapeHtml(item.cover || '/demo-upstream/posters/frieren.svg')}" alt="" decoding="async" />
+                         <span class="continue-play-overlay" aria-hidden="true">${icon('play')}</span>
+                       </div>
+                       <div style="flex:1;min-width:0">
+                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                           <span style="font-weight:600;font-size:14px">${escapeHtml(title)}</span>
+                           <span class="tag tag-blue tabular">第 ${item.episode_number} 话</span>
+                           ${statusTag}
+                           <span class="tag tabular">${item.stream_type === 'hls' ? 'HLS' : 'MP4'} · ${formatBytes(item.downloaded_bytes || item.total_bytes || 0)}</span>
+                           ${item.danmaku_count > 0 ? `<span class="tag tabular">弹幕 ${item.danmaku_count} 条</span>` : ''}
+                         </div>
+                         <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">
+                           ${
+                             isDownloading
+                               ? item.stream_type === 'hls' && item.total_segments > 0
+                                 ? `已下载 ${item.downloaded_segments} / ${item.total_segments} 分片 (${pct}%)`
+                                 : `正在写入本地缓存 (${pct}%)…`
+                               : item.status === 'error'
+                                 ? escapeHtml(item.error_message || '离线缓存失败')
+                                 : `${escapeHtml(item.source_name || '本地缓存')} · ${formatRelativeTime(item.updated_at)}`
+                           }
+                         </div>
+                         ${isDownloading ? `<div class="progress-track" style="max-width:340px"><div class="progress-fill" style="width:${pct}%"></div></div>` : ''}
+                       </div>
+                       <div style="display:flex;align-items:center;gap:6px">
+                         ${
+                           isReady
+                             ? `<button class="btn btn-primary btn-sm" data-offline-play-anime="${escapeHtml(item.anime_id)}" data-offline-play-ep="${item.episode_number}">
+                                  ${icon('play')} 离线播放
+                                </button>`
+                             : ''
+                         }
+                         ${
+                           isDownloading
+                             ? `<button class="btn btn-danger btn-sm" data-offline-cancel="${escapeHtml(item.cache_id)}">取消</button>`
+                             : `<button class="icon-btn" title="删除离线缓存" data-offline-del="${escapeHtml(item.cache_id)}">${icon('trash')}</button>`
+                         }
+                       </div>
+                     </div>
+                   `;
+                 })
+                 .join('')}
+             </div>`
+      }
+    `;
+
+    const dropzone = slot.querySelector('#local-video-dropzone');
+    const fileInput = slot.querySelector('#local-video-file-input');
+    fileInput?.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) openLocalVideoInPlayer(f);
+      e.target.value = '';
+    });
+    if (dropzone) {
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-dragover');
+        const f = Array.from(e.dataTransfer?.files || []).find((file) => isSupportedLocalVideoFile(file.name));
+        if (f) openLocalVideoInPlayer(f);
+        else showToast('未检测到支持的视频文件（.mp4 / .mkv / .webm / .mov）');
+      });
+    }
+
+    slot.querySelector('#offline-refresh-btn')?.addEventListener('click', () => renderOffline());
+
+    slot.querySelectorAll('[data-offline-play-anime]').forEach((el) => {
+      el.addEventListener('click', () => {
+        app.navigate('player', {
+          id: el.getAttribute('data-offline-play-anime'),
+          ep: Number(el.getAttribute('data-offline-play-ep') || 1),
+        });
+      });
+    });
+
+    slot.querySelectorAll('[data-offline-cancel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await api.cancelOfflineDownload(btn.getAttribute('data-offline-cancel'));
+        showToast('已取消离线缓存');
+        renderOffline();
+      });
+    });
+
+    slot.querySelectorAll('[data-offline-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await api.deleteOfflineEpisode(btn.getAttribute('data-offline-del'));
+        showToast('已删除该集离线缓存');
+        renderOffline();
+      });
+    });
+
+    applyStagger(slot, '.history-item', { stepMs: 24, maxItems: 12, className: 'stagger-row' });
+    enhanceImageFade(slot, '.continue-thumb');
+
+    if (res.downloadingCount > 0 && isCurrent() && activeTab === 'offline') {
+      offlinePollTimer = setTimeout(() => renderOffline(), 1500);
+    }
+  }
+
   async function renderTab() {
+    clearOfflinePoll();
     if (activeTab === 'history') await renderHistory();
+    else if (activeTab === 'offline') await renderOffline();
     else await renderFavorites();
   }
 
@@ -363,4 +549,9 @@ export async function renderLibraryView(container, app, params = {}) {
   });
 
   await renderTab();
+
+  return () => {
+    clearTimeout(prefetchTimer);
+    clearOfflinePoll();
+  };
 }

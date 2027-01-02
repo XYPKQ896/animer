@@ -230,6 +230,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
         latencyMs: st?.latency_ms ?? null,
         lastCheckedAt: st?.last_checked_at ?? null,
         lastError: st?.last_error || '',
+        consecutiveFailures: Math.max(0, Number(st?.consecutive_failures || 0)),
       });
     }
     return list.sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
@@ -678,35 +679,62 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
       }
       const latencyMs = result.latencyMs ?? Date.now() - start;
       const healthStatus = result.ok ? 'ok' : 'error';
+      const prevState = store.getSourceState(sourceId);
+      const consecutiveFailures = result.ok ? 0 : Math.max(0, Number(prevState?.consecutive_failures || 0)) + 1;
       store.upsertSourceState(sourceId, {
         health_status: healthStatus,
         latency_ms: latencyMs,
         last_checked_at: Date.now(),
         last_error: result.ok ? '' : result.message || '检测失败',
+        consecutive_failures: consecutiveFailures,
       });
       return {
         sourceId,
         ok: Boolean(result.ok),
         healthStatus,
         latencyMs,
+        consecutiveFailures,
         message: result.message || (result.ok ? '可用' : '不可用'),
       };
     } catch (err) {
       const latencyMs = Date.now() - start;
+      const prevState = store.getSourceState(sourceId);
+      const consecutiveFailures = Math.max(0, Number(prevState?.consecutive_failures || 0)) + 1;
       store.upsertSourceState(sourceId, {
         health_status: 'error',
         latency_ms: latencyMs,
         last_checked_at: Date.now(),
         last_error: err.message,
+        consecutive_failures: consecutiveFailures,
       });
       return {
         sourceId,
         ok: false,
         healthStatus: 'error',
         latencyMs,
+        consecutiveFailures,
         message: err.message,
       };
     }
+  }
+
+  function reportSourceFailure(sourceId, reason = '') {
+    const plugin = getPlugin(sourceId);
+    if (!plugin) return null;
+    const prevState = store.getSourceState(sourceId);
+    const consecutiveFailures = Math.max(0, Number(prevState?.consecutive_failures || 0)) + 1;
+    const updated = store.upsertSourceState(sourceId, {
+      health_status: 'error',
+      last_checked_at: Date.now(),
+      last_error: String(reason || '播放失败').slice(0, 240),
+      consecutive_failures: consecutiveFailures,
+    });
+    return {
+      sourceId,
+      consecutiveFailures: Number(updated?.consecutive_failures || consecutiveFailures),
+      healthStatus: updated?.health_status || 'error',
+      lastError: updated?.last_error || '',
+    };
   }
 
   async function checkAllHealth() {
@@ -830,6 +858,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     resolveStream,
     checkHealth,
     checkAllHealth,
+    reportSourceFailure,
     readSourceFile,
     saveCustomSource,
     deleteCustomSource,

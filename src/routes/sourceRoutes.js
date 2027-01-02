@@ -4,6 +4,7 @@ export function createSourceRoutes({
   config,
   store,
   sourceManager,
+  sourcePatrolService,
   ruleImporter,
   externalPlayerService,
 }) {
@@ -34,6 +35,27 @@ export function createSourceRoutes({
     if (pathname === '/api/sources/health' && method === 'POST') {
       const results = await sourceManager.checkAllHealth();
       sendJson(res, 200, { results, sources: sourceManager.listSources() });
+      return true;
+    }
+    if (pathname === '/api/sources/patrol/status' && method === 'GET') {
+      sendJson(res, 200, sourcePatrolService.getStatus());
+      return true;
+    }
+    if (pathname === '/api/sources/patrol' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await sourcePatrolService.runPatrol({
+        autoDisable: body.autoDisable !== undefined ? Boolean(body.autoDisable) : null,
+        includeBuiltinDemo: Boolean(body.includeBuiltinDemo),
+      });
+      sendJson(res, 200, data);
+      return true;
+    }
+    if (pathname === '/api/sources/disable-failing' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = sourcePatrolService.disableFailingSources({
+        minFailures: body.minFailures !== undefined ? Number(body.minFailures) : 1,
+      });
+      sendJson(res, 200, data);
       return true;
     }
     if (pathname === '/api/sources/search' && method === 'GET') {
@@ -154,6 +176,12 @@ export function createSourceRoutes({
       if (action === 'health' && method === 'POST') {
         const data = await sourceManager.checkHealth(sourceId);
         sendJson(res, 200, data);
+        return true;
+      }
+      if (action === 'report-failure' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const data = sourceManager.reportSourceFailure(sourceId, body.reason || '播放失败');
+        sendJson(res, 200, { ok: Boolean(data), data });
         return true;
       }
       if (action === 'code' && method === 'GET') {

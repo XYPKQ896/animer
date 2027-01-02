@@ -1,6 +1,7 @@
-import { api, escapeHtml, formatTime } from '../../api.js';
+import { api, escapeHtml, formatBytes, formatTime } from '../../api.js';
 import { showToast } from '../../components/toast.js';
 import { attachMediaStream } from '../../player/hlsEngine.js';
+import { parseAnimeFilename } from '../../utils/localMediaParser.js';
 import { extractAliasesFromInfobox, makeRouteKey } from './playerTemplate.js';
 
 const MAX_AUTO_FAILOVER_HOPS = 4;
@@ -10,11 +11,144 @@ export function createStreamFailoverController(ctx) {
   const { container, app, animeId, anime, animeTitle, session, settings, progressMap, srConfig, audioConfig, dom, state } = ctx;
   const { stage, video, skipOpFloatingBtn } = dom;
   let startupTimeoutTimer = null;
+  let offlinePollTimer = null;
+  let localObjectUrl = null;
 
   function clearStartupTimeout() {
     clearTimeout(startupTimeoutTimer);
     startupTimeoutTimer = null;
   }
+
+  function clearOfflinePoll() {
+    clearTimeout(offlinePollTimer);
+    offlinePollTimer = null;
+  }
+
+  function revokeLocalObjectUrl() {
+    if (localObjectUrl) {
+      try {
+        URL.revokeObjectURL(localObjectUrl);
+      } catch {
+        // ignore
+      }
+      localObjectUrl = null;
+    }
+  }
+
+  function syncOfflineButton() {
+    const btn = container.querySelector('#player-offline-cache-btn');
+    const lbl = container.querySelector('#player-offline-cache-label');
+    if (!btn || !lbl) return;
+    if (state.isLocalMode || !state.currentEpisode) {
+      btn.classList.add('hidden');
+      return;
+    }
+    btn.classList.remove('hidden');
+    const rec = state.offlineMap?.get(Number(state.currentEpisode.number)) || null;
+    btn.classList.remove('is-fav-active');
+    if (rec?.status === 'ready') {
+      btn.classList.add('is-fav-active');
+      lbl.textContent = `已离线 (${formatBytes(rec.downloaded_bytes || rec.total_bytes || 0)})`;
+      btn.title = '已离线缓存，点击管理或删除本集缓存';
+    } else if (rec?.status === 'downloading') {
+      lbl.textContent = `缓存中 ${rec.progressPct || 0}%`;
+      btn.title = '点击取消正在进行的离线缓存';
+    } else {
+      lbl.textContent = '离线缓存';
+      btn.title = '离线缓存当前剧集与弹幕，无网也可流畅观看';
+    }
+  }
+
+  async function refreshOfflineMap() {
+    if (state.isDestroyed || state.isLocalMode || !animeId) return;
+    try {
+      const res = await api.listOfflineEpisodes(animeId);
+      if (state.isDestroyed) return;
+      const nextMap = new Map();
+      let hasDownloading = false;
+      for (const item of res.items || []) {
+        nextMap.set(Number(item.episode_number), item);
+        if (item.status === 'downloading') hasDownloading = true;
+      }
+      state.offlineMap = nextMap;
+      syncOfflineButton();
+      if (state.activeSideTab === 'episodes') {
+        ctx.sidePanel?.renderSidePanel();
+      }
+      clearOfflinePoll();
+      if (hasDownloading) {
+        offlinePollTimer = setTimeout(() => {
+          refreshOfflineMap();
+        }, 1200);
+      }
+    } catch {
+      // ignore transient poll error
+    }
+  }
+
+  container.querySelector('#player-offline-cache-btn')?.addEventListener('click', async () => {
+    if (state.isLocalMode || !state.currentEpisode) return;
+    const epNum = Number(state.currentEpisode.number);
+    const existing = state.offlineMap?.get(epNum);
+    if (existing?.status === 'downloading') {
+      try {
+        await api.cancelOfflineDownload(existing.cache_id);
+        showToast('已取消当前剧集离线缓存');
+        await refreshOfflineMap();
+      } catch (err) {
+        showToast(`取消缓存失败：${err.message}`);
+      }
+      return;
+    }
+    if (existing?.status === 'ready') {
+      showToast(`第 ${epNum} 话已离线缓存（${formatBytes(existing.downloaded_bytes || existing.total_bytes || 0)}）`, {
+        duration: 4500,
+        actionLabel: '删除缓存',
+        onAction: async () => {
+          try {
+            await api.deleteOfflineEpisode(existing.cache_id);
+            showToast('已删除该集离线缓存');
+            await refreshOfflineMap();
+          } catch (err) {
+            showToast(`删除失败：${err.message}`);
+          }
+        },
+      });
+      return;
+    }
+    if (!state.currentStream?.rawUrl && !(state.currentSourceId && state.currentEpisode?.url)) {
+      showToast('请等待当前视频流解析完成后再缓存');
+      return;
+    }
+    try {
+      const res = await api.startOfflineDownload({
+        animeId,
+        episodeNumber: epNum,
+        animeTitle,
+        episodeTitle: state.currentEpisode.title || `第 ${epNum} 话`,
+        cover: anime.cover || '',
+        sourceId: state.currentSourceId || '',
+        sourceName: state.currentSourceName || '',
+        episodeUrl: state.currentEpisode.url || '',
+        rawUrl: state.currentStream?.rawUrl || '',
+        streamType: state.currentStream?.type || '',
+        headers: state.currentStream?.headers || {},
+        danmakuComments:
+          Array.isArray(state.danmakuData?.comments) && state.danmakuData.comments.length > 0
+            ? state.danmakuData.comments
+            : undefined,
+      });
+      if (res.item) {
+        state.offlineMap.set(epNum, res.item);
+        syncOfflineButton();
+      }
+      showToast(`已开始离线缓存第 ${epNum} 话（含弹幕）`);
+      clearOfflinePoll();
+      offlinePollTimer = setTimeout(() => refreshOfflineMap(), 900);
+    } catch (err) {
+      showToast(`启动离线缓存失败：${err.message}`);
+    }
+  });
 
   function resetFailoverState(epNum = null) {
     clearStartupTimeout();
@@ -148,6 +282,10 @@ export function createStreamFailoverController(ctx) {
     if (state.isDestroyed || myLoadSeq !== state.streamLoadSeq || state.isFailovering) return;
     clearStartupTimeout();
 
+    if (state.currentSourceId && state.currentSourceId !== 'animer-builtin-demo' && !state.isLocalMode) {
+      api.reportSourceFailure(state.currentSourceId, String(reason || '播放异常'));
+    }
+
     const failedRouteName = state.currentRoutes[state.currentRouteIndex]?.name || '默认线路';
     const failedKey = makeRouteKey(state.currentSourceId, state.currentCandidateId, failedRouteName);
     state.failoverState.triedKeys.add(failedKey);
@@ -279,7 +417,26 @@ export function createStreamFailoverController(ctx) {
     state.lastAttemptResumeAt = resumeAt;
 
     try {
-      let resolved = await api.resolveStream(state.currentSourceId, epObj.url);
+      const cachedOffline = !isAutoFailover ? state.offlineMap?.get(Number(epObj.number)) : null;
+      let resolved;
+      if (cachedOffline && cachedOffline.status === 'ready' && cachedOffline.playUrl) {
+        state.currentOfflineCache = cachedOffline;
+        resolved = {
+          sourceId: state.currentSourceId,
+          sourceName: cachedOffline.source_name || state.currentSourceName || '离线缓存',
+          rawUrl: '',
+          proxyPath: cachedOffline.playUrl,
+          proxyUrl: `${window.location.origin}${cachedOffline.playUrl}`,
+          type: cachedOffline.stream_type === 'hls' ? 'hls' : 'mp4',
+          headers: {},
+          quality: '离线缓存',
+          isOffline: true,
+          cacheId: cachedOffline.cache_id,
+        };
+      } else {
+        state.currentOfflineCache = null;
+        resolved = await api.resolveStream(state.currentSourceId, epObj.url);
+      }
       if (state.isDestroyed || myLoadSeq !== state.streamLoadSeq) return;
 
       // For JS-rendered Kazumi play pages, leverage native macOS WKWebView sniffer when available
@@ -313,14 +470,15 @@ export function createStreamFailoverController(ctx) {
       }
 
       state.currentStream = resolved;
+      syncOfflineButton();
 
       const routeName = state.currentRoutes[state.currentRouteIndex]?.name || '默认线路';
       const metaEl = container.querySelector('#player-stream-meta');
       metaEl.innerHTML = `
-        <span class="tag tag-ok">本地代理 · 预读加速</span>
+        <span class="tag tag-ok">${resolved.isOffline ? '离线缓存 · 零流量' : '本地代理 · 预读加速'}</span>
         <span class="tag tag-blue">${resolved.type === 'hls' ? 'HLS .m3u8' : 'MP4 直链'}</span>
-        <span>${escapeHtml(state.currentSourceName)} · ${escapeHtml(routeName)}</span>
-        ${resolved.quality ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
+        <span>${escapeHtml(resolved.isOffline ? (cachedOffline?.source_name || '本地磁盘') : `${state.currentSourceName} · ${routeName}`)}</span>
+        ${resolved.quality && !resolved.isOffline ? `<span class="tag">${escapeHtml(resolved.quality)}</span>` : ''}
         ${isAutoFailover ? `<span class="tag tag-gold">自动容灾切换</span>` : ''}
         <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill" title="点击调整 GPU 实时超分辨率设置">超分</button>
         <button type="button" class="tag tag-teal audio-status-pill ${ctx.mediaEffects?.isEnhancementRequested() ? '' : 'hidden'}" id="player-audio-pill" title="点击调整实时音质增强与均衡器">音质</button>
@@ -499,8 +657,104 @@ export function createStreamFailoverController(ctx) {
     }
   }
 
+  async function playLocalVideoFile(file, metaOverride = null) {
+    if (!file) return;
+    const myLoadSeq = ++state.streamLoadSeq;
+    clearStartupTimeout();
+    if (state.streamController) {
+      state.streamController.destroy();
+      state.streamController = null;
+    }
+    revokeLocalObjectUrl();
+    localObjectUrl = URL.createObjectURL(file);
+
+    const parsed = metaOverride || parseAnimeFilename(file.name);
+    const epNum = Number(parsed.episodeNumber || 1);
+    const displayTitle = parsed.title || file.name;
+    const ext = (file.name.split('.').pop() || 'MP4').toUpperCase();
+
+    state.isLocalMode = true;
+    state.currentOfflineCache = null;
+    state.currentEpisode = { number: epNum, title: `第 ${epNum} 话 · ${file.name}`, url: '' };
+    state.currentStream = {
+      type: 'mp4',
+      proxyPath: localObjectUrl,
+      proxyUrl: '',
+      rawUrl: '',
+      headers: {},
+      isLocal: true,
+    };
+    syncOfflineButton();
+
+    app.setTopbarTitle(`本地播放 · ${displayTitle}`);
+    container.querySelector('#player-title-text').textContent = `${displayTitle} — 第 ${epNum} 话`;
+    const metaEl = container.querySelector('#player-stream-meta');
+    metaEl.innerHTML = `
+      <span class="tag tag-ok">本地视频 · 零流量</span>
+      <span class="tag tag-blue">${escapeHtml(ext)} · ${formatBytes(file.size)}</span>
+      <span>${escapeHtml(file.name)}</span>
+      <button type="button" class="tag tag-purple sr-status-pill ${srConfig.mode === 'off' ? 'hidden' : ''}" id="player-sr-pill">超分</button>
+      <button type="button" class="tag tag-teal audio-status-pill ${ctx.mediaEffects?.isEnhancementRequested() ? '' : 'hidden'}" id="player-audio-pill">音质</button>
+      <button type="button" class="tag tag-blue sub-status-pill hidden" id="player-subtitle-pill">字幕</button>
+      <button type="button" class="tag dmk-status-pill" id="player-danmaku-pill">弹幕匹配中…</button>
+    `;
+    metaEl.querySelector('#player-danmaku-pill')?.addEventListener('click', () => ctx.sidePanel?.openDanmakuSideTab());
+    metaEl.querySelector('#player-sr-pill')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.mediaEffects?.openSuperResPopover();
+    });
+    metaEl.querySelector('#player-audio-pill')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.mediaEffects?.openAudioPopover();
+    });
+    metaEl.querySelector('#player-subtitle-pill')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.subtitles?.openSubtitlePopover();
+    });
+
+    ctx.controls?.showLoading(`正在打开本地视频：${file.name}…`);
+    video.src = localObjectUrl;
+    video.load();
+    ctx.mediaEffects?.setStreamEngine('native-direct');
+    ctx.mediaEffects?.updateSuperResUI();
+    ctx.mediaEffects?.updateAudioUI(ctx.mediaEffects?.audioEngine?.getDebugState());
+    ctx.subtitles?.updateSubtitleUI();
+
+    video.addEventListener(
+      'loadedmetadata',
+      () => {
+        if (state.isDestroyed || myLoadSeq !== state.streamLoadSeq) return;
+        ctx.controls?.hideLoading();
+        video.playbackRate = state.currentPlaybackRate;
+        ctx.controls?.updateTimeUI({ force: true });
+        video.play().catch(() => {
+          stage.classList.remove('controls-hidden');
+        });
+      },
+      { once: true }
+    );
+
+    video.addEventListener(
+      'error',
+      () => {
+        if (state.isDestroyed || myLoadSeq !== state.streamLoadSeq) return;
+        ctx.controls?.hideLoading();
+        showToast('浏览器解码此本地文件失败（MKV/HEVC 建议使用 IINA / mpv 或转封装 MP4）', { duration: 5500 });
+      },
+      { once: true }
+    );
+
+    ctx.sidePanel?.renderSidePanel();
+    ctx.sidePanel?.loadDanmakuForCurrentEpisode({
+      titleOverride: displayTitle,
+      episodeOverride: epNum,
+    });
+  }
+
   function destroy() {
     clearStartupTimeout();
+    clearOfflinePoll();
+    revokeLocalObjectUrl();
     state.streamController?.destroy();
     state.streamController = null;
   }
@@ -513,6 +767,9 @@ export function createStreamFailoverController(ctx) {
     persistStickySourceBinding,
     handleStreamFailure,
     loadEpisodeStream,
+    playLocalVideoFile,
+    refreshOfflineMap,
+    syncOfflineButton,
     getNextEpisodeObj,
     maybePrewarmNextEpisode,
     playNextEpisode,

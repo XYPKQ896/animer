@@ -103,6 +103,7 @@ export function createProgressFavoritesController(ctx) {
   }
 
   async function persistProgress(force = false) {
+    if (state.isLocalMode) return;
     const payload = getProgressPayload();
     if (!payload) return;
     if (!force && Math.abs(payload.position_sec - state.lastSavedSec) < 2) return;
@@ -117,6 +118,7 @@ export function createProgressFavoritesController(ctx) {
   }
 
   function persistProgressBeacon() {
+    if (state.isLocalMode) return;
     const payload = getProgressPayload();
     if (payload && payload.position_sec > 0.5) {
       api.saveProgressBeacon(payload);

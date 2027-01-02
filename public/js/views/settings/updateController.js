@@ -70,31 +70,8 @@ export function bindUpdateController({ container, initialUpdateStatus }) {
     }
 
     if (s.status === 'available' && s.latest) {
-      actionSlot.innerHTML = `
-        <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:10px;background:rgba(10,132,255,0.07)">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div>
-              <div class="settings-label" style="color:var(--accent-text)">发现新版本 v${escapeHtml(s.latest.version)}</div>
-              <div class="settings-hint">
-                安装包：<code>${escapeHtml(s.latest.assetName || '自动匹配')}</code>
-                ${s.latest.assetSize ? ` · ${formatBytes(s.latest.assetSize)}` : ''}
-                ${s.latest.sha256 ? ' · <span class="tag tag-ok" style="padding:1px 6px;font-size:10.5px">SHA-256 校验</span>' : ''}
-              </div>
-            </div>
-            <div style="display:flex;gap:8px">
-              ${s.latest.htmlUrl ? `<a class="btn btn-sm" href="${escapeHtml(s.latest.htmlUrl)}" target="_blank" rel="noreferrer">查看发布页</a>` : ''}
-              <button class="btn btn-primary btn-sm" id="btn-download-update">一键下载并准备替换</button>
-            </div>
-          </div>
-          ${
-            s.latest.notes
-              ? `<pre class="selectable" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--border-hairline);font-family:var(--font-sans);font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:140px;overflow-y:auto">${escapeHtml(s.latest.notes)}</pre>`
-              : ''
-          }
-        </div>
-      `;
-
-      actionSlot.querySelector('#btn-download-update')?.addEventListener('click', async () => {
+      const isDelta = s.latest.updateKind === 'delta';
+      const startDownload = async (opts = {}) => {
         updateState = { ...updateState, status: 'downloading', progress: 5, message: '正在连接并下载更新包…' };
         renderUpdateBox();
         clearInterval(activePoll);
@@ -107,7 +84,7 @@ export function bindUpdateController({ container, initialUpdateStatus }) {
           }
         }, 400);
         try {
-          updateState = await api.downloadUpdate({});
+          updateState = await api.downloadUpdate(opts);
           showToast('更新包下载并校验完成，点击「立即替换并重启」即可生效');
         } catch (err) {
           updateState = await api.getUpdateStatus().catch(() => ({ ...updateState, status: 'error', error: err.message }));
@@ -117,7 +94,38 @@ export function bindUpdateController({ container, initialUpdateStatus }) {
           activePoll = null;
           renderUpdateBox();
         }
-      });
+      };
+
+      actionSlot.innerHTML = `
+        <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:10px;background:rgba(10,132,255,0.07)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <div class="settings-label" style="color:var(--accent-text);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span>发现新版本 v${escapeHtml(s.latest.version)}</span>
+                ${isDelta ? '<span class="tag tag-ok" style="font-size:11px">轻量增量热更新 · 免重下 40 MB 运行时</span>' : ''}
+              </div>
+              <div class="settings-hint">
+                安装包：<code>${escapeHtml(s.latest.assetName || '自动匹配')}</code>
+                ${s.latest.assetSize ? ` · ${formatBytes(s.latest.assetSize)}` : ''}
+                ${s.latest.sha256 ? ' · <span class="tag tag-ok" style="padding:1px 6px;font-size:10.5px">SHA-256 校验</span>' : ''}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${s.latest.htmlUrl ? `<a class="btn btn-sm" href="${escapeHtml(s.latest.htmlUrl)}" target="_blank" rel="noreferrer">查看发布页</a>` : ''}
+              ${isDelta && s.latest.fullDownloadUrl ? `<button class="btn btn-sm" id="btn-download-full-update" title="下载包含完整 Node 运行时的安装包">改用完整包${s.latest.fullAssetSize ? ` (${formatBytes(s.latest.fullAssetSize)})` : ''}</button>` : ''}
+              <button class="btn btn-primary btn-sm" id="btn-download-update">${isDelta ? '一键轻量更新' : '一键下载并准备替换'}</button>
+            </div>
+          </div>
+          ${
+            s.latest.notes
+              ? `<pre class="selectable" style="margin:0;padding:10px 12px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid var(--border-hairline);font-family:var(--font-sans);font-size:12.5px;color:var(--text-secondary);white-space:pre-wrap;max-height:140px;overflow-y:auto">${escapeHtml(s.latest.notes)}</pre>`
+              : ''
+          }
+        </div>
+      `;
+
+      actionSlot.querySelector('#btn-download-update')?.addEventListener('click', () => startDownload({}));
+      actionSlot.querySelector('#btn-download-full-update')?.addEventListener('click', () => startDownload({ preferFull: true }));
       return;
     }
 

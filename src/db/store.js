@@ -119,8 +119,44 @@ class SqliteBackend {
         health_status TEXT NOT NULL DEFAULT 'unknown',
         latency_ms INTEGER,
         last_checked_at INTEGER,
-        last_error TEXT DEFAULT ''
+        last_error TEXT DEFAULT '',
+        consecutive_failures INTEGER NOT NULL DEFAULT 0
       );
+
+      CREATE TABLE IF NOT EXISTS anime_skip_markers (
+        anime_id TEXT PRIMARY KEY,
+        op_start REAL NOT NULL DEFAULT 0,
+        op_end REAL NOT NULL DEFAULT 0,
+        ed_start REAL NOT NULL DEFAULT 0,
+        ed_duration REAL NOT NULL DEFAULT 0,
+        auto_skip_op INTEGER NOT NULL DEFAULT 0,
+        auto_skip_ed INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS offline_episodes (
+        cache_id TEXT PRIMARY KEY,
+        anime_id TEXT NOT NULL,
+        episode_number REAL NOT NULL,
+        anime_title TEXT DEFAULT '',
+        episode_title TEXT DEFAULT '',
+        cover TEXT DEFAULT '',
+        source_name TEXT DEFAULT '',
+        stream_type TEXT NOT NULL DEFAULT 'mp4',
+        status TEXT NOT NULL DEFAULT 'downloading',
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        total_segments INTEGER NOT NULL DEFAULT 0,
+        downloaded_segments INTEGER NOT NULL DEFAULT 0,
+        danmaku_count INTEGER NOT NULL DEFAULT 0,
+        entry_file TEXT DEFAULT '',
+        error_message TEXT DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_offline_anime_ep
+        ON offline_episodes (anime_id, episode_number);
 
       CREATE TABLE IF NOT EXISTS danmaku_bindings (
         anime_id TEXT NOT NULL,
@@ -180,6 +216,11 @@ class SqliteBackend {
     }
     try {
       this.db.exec("ALTER TABLE danmaku_bindings ADD COLUMN episode_key TEXT DEFAULT '';");
+    } catch {
+      // column already exists
+    }
+    try {
+      this.db.exec('ALTER TABLE source_states ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;');
     } catch {
       // column already exists
     }
@@ -484,6 +525,7 @@ class SqliteBackend {
       latency_ms: null,
       last_checked_at: null,
       last_error: '',
+      consecutive_failures: 0,
     };
     const merged = {
       source_id: String(sourceId),
@@ -493,18 +535,23 @@ class SqliteBackend {
       latency_ms: patch.latency_ms !== undefined ? patch.latency_ms : existing.latency_ms,
       last_checked_at: patch.last_checked_at !== undefined ? patch.last_checked_at : existing.last_checked_at,
       last_error: patch.last_error !== undefined ? String(patch.last_error || '') : existing.last_error,
+      consecutive_failures:
+        patch.consecutive_failures !== undefined
+          ? Math.max(0, Number(patch.consecutive_failures) || 0)
+          : Math.max(0, Number(existing.consecutive_failures || 0)),
     };
     this.db
       .prepare(`
-        INSERT INTO source_states (source_id, enabled, priority, health_status, latency_ms, last_checked_at, last_error)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO source_states (source_id, enabled, priority, health_status, latency_ms, last_checked_at, last_error, consecutive_failures)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
           enabled = excluded.enabled,
           priority = excluded.priority,
           health_status = excluded.health_status,
           latency_ms = excluded.latency_ms,
           last_checked_at = excluded.last_checked_at,
-          last_error = excluded.last_error
+          last_error = excluded.last_error,
+          consecutive_failures = excluded.consecutive_failures
       `)
       .run(
         merged.source_id,
@@ -513,7 +560,8 @@ class SqliteBackend {
         merged.health_status,
         merged.latency_ms,
         merged.last_checked_at,
-        merged.last_error
+        merged.last_error,
+        merged.consecutive_failures
       );
     return this.getSourceState(sourceId);
   }
@@ -653,6 +701,176 @@ class SqliteBackend {
 
   deleteAnimeSourceBinding(animeId) {
     const res = this.db.prepare('DELETE FROM anime_source_bindings WHERE anime_id = ?').run(String(animeId));
+    return res.changes > 0;
+  }
+
+  // ---- Per-Anime OP / ED Skip Markers ----
+  getAnimeSkipMarkers(animeId) {
+    if (!animeId) return null;
+    const row = this.db.prepare('SELECT * FROM anime_skip_markers WHERE anime_id = ?').get(String(animeId));
+    if (!row) return null;
+    return {
+      anime_id: String(row.anime_id),
+      op_start: Math.max(0, Number(row.op_start || 0)),
+      op_end: Math.max(0, Number(row.op_end || 0)),
+      ed_start: Math.max(0, Number(row.ed_start || 0)),
+      ed_duration: Math.max(0, Number(row.ed_duration || 0)),
+      auto_skip_op: Boolean(row.auto_skip_op),
+      auto_skip_ed: Boolean(row.auto_skip_ed),
+      updated_at: Number(row.updated_at || 0),
+    };
+  }
+
+  listAnimeSkipMarkers() {
+    const rows = this.db.prepare('SELECT * FROM anime_skip_markers ORDER BY updated_at DESC').all();
+    return rows.map((row) => ({
+      anime_id: String(row.anime_id),
+      op_start: Math.max(0, Number(row.op_start || 0)),
+      op_end: Math.max(0, Number(row.op_end || 0)),
+      ed_start: Math.max(0, Number(row.ed_start || 0)),
+      ed_duration: Math.max(0, Number(row.ed_duration || 0)),
+      auto_skip_op: Boolean(row.auto_skip_op),
+      auto_skip_ed: Boolean(row.auto_skip_ed),
+      updated_at: Number(row.updated_at || 0),
+    }));
+  }
+
+  upsertAnimeSkipMarkers(marker) {
+    const animeId = String(marker?.anime_id || '').trim();
+    if (!animeId) return null;
+    const clampSec = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Number(Math.min(7200, n).toFixed(2)) : 0;
+    };
+    const opStart = clampSec(marker.op_start);
+    const opEnd = clampSec(marker.op_end);
+    const edStart = clampSec(marker.ed_start);
+    const edDuration = clampSec(marker.ed_duration);
+    const autoSkipOp = marker.auto_skip_op ? 1 : 0;
+    const autoSkipEd = marker.auto_skip_ed ? 1 : 0;
+    const now = marker._preserveUpdatedAt && Number(marker.updated_at) > 0 ? Number(marker.updated_at) : Date.now();
+
+    this.db
+      .prepare(`
+        INSERT INTO anime_skip_markers (anime_id, op_start, op_end, ed_start, ed_duration, auto_skip_op, auto_skip_ed, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id) DO UPDATE SET
+          op_start = excluded.op_start,
+          op_end = excluded.op_end,
+          ed_start = excluded.ed_start,
+          ed_duration = excluded.ed_duration,
+          auto_skip_op = excluded.auto_skip_op,
+          auto_skip_ed = excluded.auto_skip_ed,
+          updated_at = excluded.updated_at
+      `)
+      .run(animeId, opStart, opEnd, edStart, edDuration, autoSkipOp, autoSkipEd, now);
+    return this.getAnimeSkipMarkers(animeId);
+  }
+
+  deleteAnimeSkipMarkers(animeId) {
+    const res = this.db.prepare('DELETE FROM anime_skip_markers WHERE anime_id = ?').run(String(animeId));
+    return res.changes > 0;
+  }
+
+  // ---- Offline Cached Episodes ----
+  listOfflineEpisodes(animeId = '') {
+    if (animeId) {
+      return this.db
+        .prepare('SELECT * FROM offline_episodes WHERE anime_id = ? ORDER BY episode_number ASC')
+        .all(String(animeId));
+    }
+    return this.db.prepare('SELECT * FROM offline_episodes ORDER BY updated_at DESC').all();
+  }
+
+  getOfflineEpisode(cacheId) {
+    if (!cacheId) return null;
+    return this.db.prepare('SELECT * FROM offline_episodes WHERE cache_id = ?').get(String(cacheId)) || null;
+  }
+
+  getOfflineEpisodeByAnimeEp(animeId, episodeNumber) {
+    if (!animeId) return null;
+    return (
+      this.db
+        .prepare('SELECT * FROM offline_episodes WHERE anime_id = ? AND episode_number = ?')
+        .get(String(animeId), Number(episodeNumber)) || null
+    );
+  }
+
+  upsertOfflineEpisode(row) {
+    const cacheId = String(row?.cache_id || '').trim();
+    if (!cacheId) return null;
+    const prev = this.getOfflineEpisode(cacheId);
+    const now = Date.now();
+    const createdAt = prev ? Number(prev.created_at || now) : Number(row.created_at || now);
+    const merged = {
+      cache_id: cacheId,
+      anime_id: String(row.anime_id ?? prev?.anime_id ?? ''),
+      episode_number: Number(row.episode_number ?? prev?.episode_number ?? 1),
+      anime_title: String(row.anime_title ?? prev?.anime_title ?? ''),
+      episode_title: String(row.episode_title ?? prev?.episode_title ?? ''),
+      cover: String(row.cover ?? prev?.cover ?? ''),
+      source_name: String(row.source_name ?? prev?.source_name ?? ''),
+      stream_type: String(row.stream_type ?? prev?.stream_type ?? 'mp4'),
+      status: String(row.status ?? prev?.status ?? 'downloading'),
+      total_bytes: Math.max(0, Number(row.total_bytes ?? prev?.total_bytes ?? 0) || 0),
+      downloaded_bytes: Math.max(0, Number(row.downloaded_bytes ?? prev?.downloaded_bytes ?? 0) || 0),
+      total_segments: Math.max(0, Number(row.total_segments ?? prev?.total_segments ?? 0) || 0),
+      downloaded_segments: Math.max(0, Number(row.downloaded_segments ?? prev?.downloaded_segments ?? 0) || 0),
+      danmaku_count: Math.max(0, Number(row.danmaku_count ?? prev?.danmaku_count ?? 0) || 0),
+      entry_file: String(row.entry_file ?? prev?.entry_file ?? ''),
+      error_message: String(row.error_message ?? prev?.error_message ?? ''),
+      created_at: createdAt,
+      updated_at: now,
+    };
+    this.db
+      .prepare(`
+        INSERT INTO offline_episodes (
+          cache_id, anime_id, episode_number, anime_title, episode_title, cover, source_name,
+          stream_type, status, total_bytes, downloaded_bytes, total_segments, downloaded_segments,
+          danmaku_count, entry_file, error_message, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(cache_id) DO UPDATE SET
+          anime_title = excluded.anime_title,
+          episode_title = excluded.episode_title,
+          cover = excluded.cover,
+          source_name = excluded.source_name,
+          stream_type = excluded.stream_type,
+          status = excluded.status,
+          total_bytes = excluded.total_bytes,
+          downloaded_bytes = excluded.downloaded_bytes,
+          total_segments = excluded.total_segments,
+          downloaded_segments = excluded.downloaded_segments,
+          danmaku_count = excluded.danmaku_count,
+          entry_file = excluded.entry_file,
+          error_message = excluded.error_message,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        merged.cache_id,
+        merged.anime_id,
+        merged.episode_number,
+        merged.anime_title,
+        merged.episode_title,
+        merged.cover,
+        merged.source_name,
+        merged.stream_type,
+        merged.status,
+        merged.total_bytes,
+        merged.downloaded_bytes,
+        merged.total_segments,
+        merged.downloaded_segments,
+        merged.danmaku_count,
+        merged.entry_file,
+        merged.error_message,
+        merged.created_at,
+        merged.updated_at
+      );
+    return this.getOfflineEpisode(cacheId);
+  }
+
+  deleteOfflineEpisode(cacheId) {
+    const res = this.db.prepare('DELETE FROM offline_episodes WHERE cache_id = ?').run(String(cacheId));
     return res.changes > 0;
   }
 
@@ -885,6 +1103,7 @@ class SqliteBackend {
       danmaku_bindings: this.db.prepare('SELECT * FROM danmaku_bindings').all(),
       danmaku_series_bindings: this.db.prepare('SELECT * FROM danmaku_series_bindings').all(),
       anime_source_bindings: this.db.prepare('SELECT * FROM anime_source_bindings').all(),
+      anime_skip_markers: this.listAnimeSkipMarkers(),
       settings: redactSettingsForExport(this.getSettings(), includeSecrets),
     };
   }
@@ -945,6 +1164,13 @@ class SqliteBackend {
         }
       }
     }
+    if (Array.isArray(bundle.anime_skip_markers)) {
+      for (const m of bundle.anime_skip_markers) {
+        if (m?.anime_id) {
+          this.upsertAnimeSkipMarkers({ ...m, _preserveUpdatedAt: true });
+        }
+      }
+    }
     if (bundle.settings && typeof bundle.settings === 'object') {
       this.updateSettings(filterImportedSettings(bundle.settings));
     }
@@ -954,7 +1180,7 @@ class SqliteBackend {
     if (!bundle || typeof bundle !== 'object') {
       throw new Error('Invalid backup bundle');
     }
-    const counts = { favorites: 0, watchHistory: 0, watchActivity: 0, subjectMeta: 0, bindings: 0 };
+    const counts = { favorites: 0, watchHistory: 0, watchActivity: 0, subjectMeta: 0, skipMarkers: 0, bindings: 0 };
 
     if (Array.isArray(bundle.favorites)) {
       for (const fav of bundle.favorites) {
@@ -1038,6 +1264,16 @@ class SqliteBackend {
         if (!local || Number(asb.updated_at || 0) > Number(local.updated_at || 0)) {
           this.upsertAnimeSourceBinding(asb);
           counts.bindings += 1;
+        }
+      }
+    }
+    if (Array.isArray(bundle.anime_skip_markers)) {
+      for (const m of bundle.anime_skip_markers) {
+        if (!m?.anime_id) continue;
+        const local = this.getAnimeSkipMarkers(m.anime_id);
+        if (!local || Number(m.updated_at || 0) > Number(local.updated_at || 0)) {
+          this.upsertAnimeSkipMarkers({ ...m, _preserveUpdatedAt: true });
+          counts.skipMarkers += 1;
         }
       }
     }

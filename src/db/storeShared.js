@@ -73,6 +73,10 @@ export const DEFAULT_SETTINGS = {
   bangumiUsername: '',
   useKeychain: false,
   allowScriptPlugins: false, // Safe declarative JSON-only mode by default for user plugins
+  sourcePatrolEnabled: false,
+  sourcePatrolIntervalMinutes: 360,
+  sourceAutoDisableThreshold: 3,
+  sourcePatrolLastRunAt: 0,
   icloudAutoBackup: false,
   icloudBackupDir: '',
   icloudSyncCustomSources: true,

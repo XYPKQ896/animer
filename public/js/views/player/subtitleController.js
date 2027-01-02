@@ -5,6 +5,7 @@ import {
   parseSubtitleText,
   SubtitleEngine,
 } from '../../player/subtitleEngine.js';
+import { isSupportedLocalVideoFile } from '../../utils/localMediaParser.js';
 
 const SUB_EXT_RE = /\.(ass|ssa|srt|vtt)$/i;
 
@@ -284,12 +285,19 @@ export function createSubtitleController(ctx) {
     e.preventDefault();
     dragCounter = 0;
     subtitleDropOverlay?.classList.add('hidden');
-    const files = Array.from(e.dataTransfer.files || []).filter((f) => SUB_EXT_RE.test(f.name));
-    if (files.length === 0) {
-      showToast('仅支持拖入 .ass / .ssa / .srt / .vtt 格式的外挂字幕文件');
+    const allFiles = Array.from(e.dataTransfer.files || []);
+    const subFiles = allFiles.filter((f) => SUB_EXT_RE.test(f.name));
+    const videoFile = allFiles.find((f) => isSupportedLocalVideoFile(f.name));
+    if (!videoFile && subFiles.length === 0) {
+      showToast('仅支持拖入字幕（.ass / .srt / .vtt）或本地视频（.mp4 / .mkv / .webm / .mov）');
       return;
     }
-    await loadSubtitleFiles(files);
+    if (videoFile) {
+      await ctx.streamFailover?.playLocalVideoFile(videoFile);
+    }
+    if (subFiles.length > 0) {
+      await loadSubtitleFiles(subFiles);
+    }
   };
 
   stage.addEventListener('dragenter', onDragEnter);

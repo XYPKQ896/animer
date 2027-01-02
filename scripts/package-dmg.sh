@@ -5,7 +5,11 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 PKG_VERSION="$(node -p "require('$ROOT_DIR/package.json').version" 2>/dev/null || echo 1.3.0)"
 VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
-ARCH="${ANIMER_TARGET_ARCH:-$(uname -m)}"
+ARCH_RAW="${ANIMER_TARGET_ARCH:-$(uname -m)}"
+case "$ARCH_RAW" in
+  x86_64|x64) ARCH="x64" ;;
+  *) ARCH="arm64" ;;
+esac
 DMG_NAME="Animer-${VERSION}-${ARCH}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 
@@ -24,8 +28,8 @@ cp -R "$DIST_DIR/Animer.app" "$STAGE_DIR/Animer.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 cat > "$STAGE_DIR/安装说明.txt" << 'TXT'
-Animer 安装方法（macOS Apple Silicon）
-=====================================
+Animer 安装方法（macOS Apple Silicon / Intel）
+=============================================
 
 1. 将左侧的「Animer.app」拖到右侧的「Applications（应用程序）」文件夹中。
 2. 打开「启动台（Launchpad）」或「应用程序」文件夹，双击 Animer 即可启动。

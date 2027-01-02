@@ -77,6 +77,116 @@ function applyMirrorPrefix(url, mirrorPrefix) {
   return `${normalized}${url}`;
 }
 
+export function selectBestUpdatePackage({
+  manifest = null,
+  releaseAssets = [],
+  localSwiftSha = '',
+  arch = process.arch,
+  installMode = 'macos-app',
+  mirrorPrefix = '',
+} = {}) {
+  const targetArch = arch === 'x64' || arch === 'x86_64' ? 'x64' : 'arm64';
+  const list = Array.isArray(releaseAssets) ? releaseAssets : [];
+  const cleanHex = (val) => {
+    const s = String(val || '').trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(s) ? s : '';
+  };
+  const assetDigest = (asset) => {
+    const m = /^sha256:([a-f0-9]{64})$/i.exec(String(asset?.digest || '').trim());
+    return m ? m[1].toLowerCase() : '';
+  };
+
+  // 1. Resolve full package matching target CPU architecture (arm64 vs x64)
+  let fullUrl = '';
+  let fullName = '';
+  let fullSize = 0;
+  let fullSha = '';
+
+  if (manifest && typeof manifest === 'object') {
+    if (targetArch === 'x64' && (manifest.x64AppZipUrl || manifest.x64DmgUrl)) {
+      fullUrl = manifest.x64AppZipUrl || manifest.x64DmgUrl || '';
+      fullName = manifest.x64AssetName || (fullUrl ? path.basename(new URL(fullUrl).pathname) : '');
+      fullSize = Number(manifest.x64Size || 0);
+      fullSha = cleanHex(manifest.x64Sha256);
+    } else if (manifest.appZipUrl || manifest.dmgUrl || manifest.hotPatchUrl || manifest.url) {
+      fullUrl = manifest.appZipUrl || manifest.dmgUrl || manifest.hotPatchUrl || manifest.url || '';
+      fullName = manifest.assetName || (fullUrl ? path.basename(new URL(fullUrl).pathname) : '');
+      fullSize = Number(manifest.size || 0);
+      fullSha = cleanHex(manifest.sha256);
+    }
+  }
+
+  if (!fullUrl && list.length > 0) {
+    const nonDeltaAssets = list.filter((a) => !/-delta\.zip$/i.test(String(a?.name || '')));
+    const bestFull = pickBestReleaseAsset(nonDeltaAssets, targetArch);
+    if (bestFull) {
+      fullUrl = bestFull.url;
+      fullName = bestFull.name;
+      fullSize = bestFull.size;
+      const raw = list.find((a) => a?.name === bestFull.name);
+      fullSha = assetDigest(raw);
+      if (!fullSha && manifest) {
+        if (targetArch === 'x64' && (!manifest.x64AssetName || manifest.x64AssetName === fullName)) {
+          fullSha = cleanHex(manifest.x64Sha256);
+        } else if (!manifest.assetName || manifest.assetName === fullName) {
+          fullSha = cleanHex(manifest.sha256);
+        }
+      }
+    }
+  }
+
+  // 2. Resolve lightweight delta hot-update package (~650 KB: src/ + public/ + sources/ + assets/)
+  let deltaUrl = '';
+  let deltaName = '';
+  let deltaSize = 0;
+  let deltaSha = '';
+
+  if (manifest?.deltaUrl) {
+    deltaUrl = manifest.deltaUrl;
+    deltaName = manifest.deltaAssetName || (deltaUrl ? path.basename(new URL(deltaUrl).pathname) : '');
+    deltaSize = Number(manifest.deltaSize || 0);
+    deltaSha = cleanHex(manifest.deltaSha256);
+  }
+  if (!deltaUrl && list.length > 0) {
+    const deltaAsset = list.find((a) => /-delta\.zip$/i.test(String(a?.name || '')));
+    if (deltaAsset) {
+      deltaUrl = deltaAsset.browser_download_url || deltaAsset.url || '';
+      deltaName = String(deltaAsset.name || '');
+      deltaSize = Number(deltaAsset.size || 0);
+      deltaSha = assetDigest(deltaAsset) || cleanHex(manifest?.deltaSha256);
+    }
+  }
+
+  const cleanLocalSwift = cleanHex(localSwiftSha);
+  const cleanRemoteSwift = cleanHex(manifest?.swiftSha256);
+  const swiftChanged = Boolean(cleanLocalSwift && cleanRemoteSwift && cleanLocalSwift !== cleanRemoteSwift);
+  const deltaEligible = Boolean(
+    deltaUrl &&
+      (installMode === 'portable-dir' ||
+        (cleanLocalSwift && cleanRemoteSwift && cleanLocalSwift === cleanRemoteSwift))
+  );
+
+  const finalFullUrl = applyMirrorPrefix(fullUrl, mirrorPrefix);
+  const finalDeltaUrl = applyMirrorPrefix(deltaUrl, mirrorPrefix);
+  const useDelta = deltaEligible && Boolean(finalDeltaUrl);
+
+  return {
+    updateKind: useDelta ? 'delta' : 'full',
+    downloadUrl: useDelta ? finalDeltaUrl : finalFullUrl,
+    assetName: useDelta ? deltaName : fullName,
+    assetSize: useDelta ? deltaSize : fullSize,
+    sha256: useDelta ? deltaSha : fullSha,
+    fullDownloadUrl: finalFullUrl,
+    fullAssetName: fullName,
+    fullAssetSize: fullSize,
+    fullSha256: fullSha,
+    deltaAvailable: Boolean(finalDeltaUrl),
+    deltaEligible: useDelta,
+    swiftChanged,
+    arch: targetArch,
+  };
+}
+
 function pickBestReleaseAsset(assets = [], arch = process.arch) {
   const list = Array.isArray(assets) ? assets : [];
   const preferArch = arch === 'arm64' ? /arm64|aarch64/i : /x64|x86_64|intel/i;
@@ -216,7 +326,7 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
   const appRes = path.join(stagedApp, 'Contents', 'Resources', 'app');
   fs.mkdirSync(appRes, { recursive: true });
 
-  for (const item of ['src', 'public', 'sources', 'assets', 'package.json']) {
+  for (const item of ['src', 'public', 'sources', 'assets', 'package.json', '.swift-sha256']) {
     const srcItem = path.join(sourceTreeDir, item);
     if (!fs.existsSync(srcItem)) continue;
     const dstItem = path.join(appRes, item);
@@ -366,6 +476,9 @@ export function createUpdaterService(config, store) {
       let latestInfo = null;
 
       const ssrfOpts = { allowPrivate: Boolean(config?.allowPrivateUpstream) };
+      const swiftShaPath = path.join(installInfo.appDir, '.swift-sha256');
+      const localSwiftSha = fs.existsSync(swiftShaPath) ? fs.readFileSync(swiftShaPath, 'utf8').trim() : '';
+      const targetArch = config.arch || process.arch;
 
       if (manifestUrl) {
         if (!isHttpUrl(manifestUrl)) throw new Error('自定义更新清单地址必须以 http:// 或 https:// 开头');
@@ -373,18 +486,19 @@ export function createUpdaterService(config, store) {
         const resp = await fetchWithTimeout(manifestUrl, { headers: { Accept: 'application/json' } }, 10000);
         if (!resp.ok) throw new Error(`拉取更新清单失败 (HTTP ${resp.status})`);
         const data = await resp.json();
-        const rawDownloadUrl = data.appZipUrl || data.dmgUrl || data.hotPatchUrl || data.url || '';
-        const finalUrl = applyMirrorPrefix(rawDownloadUrl, mirrorPrefix);
-        const rawSha = String(data.sha256 || '').trim().toLowerCase();
+        const selected = selectBestUpdatePackage({
+          manifest: data,
+          localSwiftSha,
+          arch: targetArch,
+          installMode: installInfo.mode,
+          mirrorPrefix,
+        });
         latestInfo = {
           version: String(data.version || '').replace(/^v/i, ''),
           notes: String(data.notes || data.body || ''),
           publishedAt: data.publishedAt || data.published_at || '',
           htmlUrl: data.htmlUrl || manifestUrl,
-          downloadUrl: finalUrl,
-          assetName: data.assetName || (finalUrl ? path.basename(new URL(finalUrl).pathname) : ''),
-          assetSize: Number(data.size || 0),
-          sha256: /^[a-f0-9]{64}$/.test(rawSha) ? rawSha : '',
+          ...selected,
           source: 'manifest',
         };
       } else {
@@ -412,57 +526,48 @@ export function createUpdaterService(config, store) {
         }
         const release = await resp.json();
         const releaseAssets = Array.isArray(release.assets) ? release.assets : [];
-        const asset = pickBestReleaseAsset(releaseAssets);
-        const downloadUrl = asset
-          ? applyMirrorPrefix(asset.url, mirrorPrefix)
-          : release.zipball_url
-            ? applyMirrorPrefix(release.zipball_url, mirrorPrefix)
-            : '';
 
-        // Resolve SHA-256 checksum automatically from GitHub API asset digest or sibling latest.json asset
-        let resolvedSha256 = '';
-        if (asset) {
-          const matchedRawAsset = releaseAssets.find((a) => a?.name === asset.name);
-          const digestMatch = /^sha256:([a-f0-9]{64})$/i.exec(String(matchedRawAsset?.digest || '').trim());
-          if (digestMatch) {
-            resolvedSha256 = digestMatch[1].toLowerCase();
-          }
-        }
-        if (!resolvedSha256) {
-          const latestJsonAsset = releaseAssets.find((a) => /^latest\.json$/i.test(String(a?.name || '').trim()));
-          const latestJsonUrl = latestJsonAsset?.browser_download_url || latestJsonAsset?.url || '';
-          if (latestJsonUrl && isHttpUrl(latestJsonUrl)) {
-            try {
-              const mirroredJsonUrl = applyMirrorPrefix(latestJsonUrl, mirrorPrefix);
-              await assertSafeUpstreamUrl(mirroredJsonUrl, ssrfOpts);
-              const metaResp = await fetchWithTimeout(
-                mirroredJsonUrl,
-                { headers: { Accept: 'application/json', 'User-Agent': config.bangumiUserAgent } },
-                8000
-              );
-              if (metaResp.ok) {
-                const meta = await metaResp.json();
-                const candSha = String(meta?.sha256 || '').trim().toLowerCase();
-                const nameMatches = !meta?.assetName || !asset?.name || meta.assetName === asset.name;
-                if (/^[a-f0-9]{64}$/.test(candSha) && nameMatches) {
-                  resolvedSha256 = candSha;
-                }
-              }
-            } catch {
-              // best-effort manifest lookup; proceed without failing update check
+        // Best-effort fetch sibling latest.json so we get deltaUrl, swiftSha256, x64 URLs, and SHA-256 digests
+        let siblingManifest = null;
+        const latestJsonAsset = releaseAssets.find((a) => /^latest\.json$/i.test(String(a?.name || '').trim()));
+        const latestJsonUrl = latestJsonAsset?.browser_download_url || latestJsonAsset?.url || '';
+        if (latestJsonUrl && isHttpUrl(latestJsonUrl)) {
+          try {
+            const mirroredJsonUrl = applyMirrorPrefix(latestJsonUrl, mirrorPrefix);
+            await assertSafeUpstreamUrl(mirroredJsonUrl, ssrfOpts);
+            const metaResp = await fetchWithTimeout(
+              mirroredJsonUrl,
+              { headers: { Accept: 'application/json', 'User-Agent': config.bangumiUserAgent } },
+              8000
+            );
+            if (metaResp.ok) {
+              siblingManifest = await metaResp.json();
             }
+          } catch {
+            // best-effort manifest lookup; proceed with release assets directly
           }
         }
+
+        const selected = selectBestUpdatePackage({
+          manifest: siblingManifest,
+          releaseAssets,
+          localSwiftSha,
+          arch: targetArch,
+          installMode: installInfo.mode,
+          mirrorPrefix,
+        });
+        const fallbackUrl =
+          selected.downloadUrl ||
+          (release.zipball_url ? applyMirrorPrefix(release.zipball_url, mirrorPrefix) : '');
 
         latestInfo = {
           version: String(release.tag_name || release.name || '').replace(/^v/i, ''),
           notes: String(release.body || ''),
           publishedAt: release.published_at || '',
           htmlUrl: release.html_url || `https://github.com/${repo}/releases`,
-          downloadUrl,
-          assetName: asset ? asset.name : `Animer-${release.tag_name || 'latest'}.zip`,
-          assetSize: asset ? asset.size : 0,
-          sha256: resolvedSha256,
+          ...selected,
+          downloadUrl: fallbackUrl,
+          assetName: selected.assetName || `Animer-${release.tag_name || 'latest'}.zip`,
           source: 'github-releases',
         };
       }
@@ -526,8 +631,9 @@ export function createUpdaterService(config, store) {
     return getStatus();
   }
 
-  async function downloadAndStage({ downloadUrl = '', assetName = '', expectedSha256 = '' } = {}) {
-    const targetUrl = downloadUrl || state.latest?.downloadUrl || '';
+  async function downloadAndStage({ downloadUrl = '', assetName = '', expectedSha256 = '', preferFull = false } = {}) {
+    const useFullOverride = Boolean(preferFull && !downloadUrl && state.latest?.fullDownloadUrl);
+    const targetUrl = downloadUrl || (useFullOverride ? state.latest.fullDownloadUrl : state.latest?.downloadUrl) || '';
     if (!isHttpUrl(targetUrl)) {
       throw new Error('缺少有效的更新包下载地址');
     }
@@ -535,7 +641,11 @@ export function createUpdaterService(config, store) {
 
     cleanupStaged();
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'animer-update-'));
-    const guessName = assetName || state.latest?.assetName || path.basename(new URL(targetUrl).pathname) || 'update.zip';
+    const guessName =
+      assetName ||
+      (useFullOverride ? state.latest?.fullAssetName : state.latest?.assetName) ||
+      path.basename(new URL(targetUrl).pathname) ||
+      'update.zip';
     const safeName = guessName.replace(/[^a-zA-Z0-9._-]/g, '-');
     const finalName = /\.(zip|dmg)$/i.test(safeName) ? safeName : `${safeName}.zip`;
     const archivePath = path.join(workDir, finalName);
@@ -543,7 +653,7 @@ export function createUpdaterService(config, store) {
     state.status = 'downloading';
     state.progress = 0;
     state.downloadedBytes = 0;
-    state.totalBytes = Number(state.latest?.assetSize || 0);
+    state.totalBytes = Number((useFullOverride ? state.latest?.fullAssetSize : state.latest?.assetSize) || 0);
     state.error = '';
     state.message = `正在下载 ${finalName}…`;
 
@@ -572,8 +682,10 @@ export function createUpdaterService(config, store) {
         await new Promise((resolve) => out.end(resolve));
       }
 
+      const resolvedExpectedSha =
+        expectedSha256 || (useFullOverride ? state.latest?.fullSha256 : state.latest?.sha256) || '';
       return stageArchiveFile(archivePath, {
-        expectedSha256: expectedSha256 || state.latest?.sha256 || '',
+        expectedSha256: resolvedExpectedSha,
         sourceLabel: finalName,
       });
     } catch (err) {

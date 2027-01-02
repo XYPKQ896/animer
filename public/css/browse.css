@@ -689,3 +689,41 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Local Video Dropzone & Offline Library */
+.local-video-dropzone {
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg, rgba(10, 132, 255, 0.08), rgba(255, 255, 255, 0.025));
+  border: 1.5px dashed rgba(10, 132, 255, 0.36);
+  transition: background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.local-video-dropzone:hover,
+.local-video-dropzone.is-dragover {
+  background: linear-gradient(135deg, rgba(10, 132, 255, 0.16), rgba(255, 255, 255, 0.04));
+  border-color: var(--accent);
+}
+
+/* Source Health Patrol Governance Bar */
+.patrol-panel {
+  padding: 14px 16px;
+}
+
+.patrol-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.patrol-controls-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}

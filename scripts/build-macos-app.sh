@@ -13,7 +13,19 @@ VERSION="${ANIMER_VERSION:-$PKG_VERSION}"
 BUNDLE_NODE=0
 REQUIRE_STANDALONE_NODE="${REQUIRE_STANDALONE_NODE:-0}"
 NODE_BIN_OVERRIDE=""
-ARCH="${ANIMER_TARGET_ARCH:-$(uname -m)}"
+ARCH_RAW="${ANIMER_TARGET_ARCH:-$(uname -m)}"
+case "$ARCH_RAW" in
+  x86_64|x64)
+    SWIFT_ARCH="x86_64"
+    ARCH="x64"
+    FILE_ARCH_PATTERN="x86_64"
+    ;;
+  *)
+    SWIFT_ARCH="arm64"
+    ARCH="arm64"
+    FILE_ARCH_PATTERN="arm64"
+    ;;
+esac
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -32,7 +44,19 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --arch)
-      ARCH="${2:-}"
+      ARCH_RAW="${2:-}"
+      case "$ARCH_RAW" in
+        x86_64|x64)
+          SWIFT_ARCH="x86_64"
+          ARCH="x64"
+          FILE_ARCH_PATTERN="x86_64"
+          ;;
+        *)
+          SWIFT_ARCH="arm64"
+          ARCH="arm64"
+          FILE_ARCH_PATTERN="arm64"
+          ;;
+      esac
       shift 2
       ;;
     *)
@@ -52,8 +76,8 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-TARGET="${ARCH}-apple-macosx13.0"
-echo "==> Building native Animer.app v${VERSION} (${TARGET}) ..."
+TARGET="${SWIFT_ARCH}-apple-macosx13.0"
+echo "==> Building native Animer.app v${VERSION} (${TARGET}, dist arch=${ARCH}) ..."
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$APP_RES"
@@ -100,7 +124,7 @@ if [[ "$BUNDLE_NODE" -eq 1 ]]; then
   if [[ -n "$SRC_NODE" && -x "$SRC_NODE" ]]; then
     REAL_NODE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$SRC_NODE" 2>/dev/null || echo "$SRC_NODE")"
     NODE_FILE_INFO="$(file "$REAL_NODE")"
-    if ! echo "$NODE_FILE_INFO" | grep -q "$ARCH"; then
+    if ! echo "$NODE_FILE_INFO" | grep -q "$FILE_ARCH_PATTERN"; then
       if [[ "$REQUIRE_STANDALONE_NODE" -eq 1 ]]; then
         echo "Error: Node binary ($REAL_NODE) architecture mismatch for target $ARCH: $NODE_FILE_INFO" >&2
         exit 1
@@ -178,22 +202,43 @@ ${ICON_KEY_XML}
 </plist>
 PLIST
 
-# Strip quarantine / resource fork detritus before ad-hoc signing for Apple Silicon
+# Strip quarantine / resource fork detritus before codesigning (Developer ID if configured, else ad-hoc)
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
-if [[ -x "$RES_DIR/bin/node" ]]; then
-  if ! codesign --verify "$RES_DIR/bin/node" >/dev/null 2>&1; then
-    SIGN_ERR="$(codesign --force --sign - "$RES_DIR/bin/node" 2>&1)" || {
+ENTITLEMENTS_PATH="$ROOT_DIR/macos/entitlements.plist"
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
+  echo "==> Signing Animer.app with Developer ID identity (Hardened Runtime)..."
+  SIGN_ARGS=(--force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY")
+  if [[ -f "$ENTITLEMENTS_PATH" ]]; then
+    SIGN_ARGS+=(--entitlements "$ENTITLEMENTS_PATH")
+  fi
+  if [[ -x "$RES_DIR/bin/node" ]]; then
+    SIGN_ERR="$(codesign "${SIGN_ARGS[@]}" "$RES_DIR/bin/node" 2>&1)" || {
       echo "::error::codesign bin/node failed: ${SIGN_ERR//$'\n'/ | }"
       echo "$SIGN_ERR" >&2
       exit 1
     }
   fi
+  SIGN_ERR="$(codesign "${SIGN_ARGS[@]}" "$APP_BUNDLE" 2>&1)" || {
+    echo "::error::codesign Animer.app failed: ${SIGN_ERR//$'\n'/ | }"
+    echo "$SIGN_ERR" >&2
+    exit 1
+  }
+else
+  if [[ -x "$RES_DIR/bin/node" ]]; then
+    if ! codesign --verify "$RES_DIR/bin/node" >/dev/null 2>&1; then
+      SIGN_ERR="$(codesign --force --sign - "$RES_DIR/bin/node" 2>&1)" || {
+        echo "::error::codesign bin/node failed: ${SIGN_ERR//$'\n'/ | }"
+        echo "$SIGN_ERR" >&2
+        exit 1
+      }
+    fi
+  fi
+  SIGN_ERR="$(codesign --force --sign - "$APP_BUNDLE" 2>&1)" || {
+    echo "::error::codesign Animer.app failed: ${SIGN_ERR//$'\n'/ | }"
+    echo "$SIGN_ERR" >&2
+    exit 1
+  }
 fi
-SIGN_ERR="$(codesign --force --sign - "$APP_BUNDLE" 2>&1)" || {
-  echo "::error::codesign Animer.app failed: ${SIGN_ERR//$'\n'/ | }"
-  echo "$SIGN_ERR" >&2
-  exit 1
-}
 
 APP_SIZE="$(du -sh "$APP_BUNDLE" | awk '{print $1}')"
 echo "==> Build complete: $APP_BUNDLE ($APP_SIZE)"

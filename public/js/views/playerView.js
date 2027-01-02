@@ -11,13 +11,21 @@ import {
 import { createPopoverManager } from './player/popoverManager.js';
 import { createProgressFavoritesController } from './player/progressFavorites.js';
 import { createSidePanelController } from './player/sidePanelController.js';
+import { createSkipMarkersController } from './player/skipMarkersController.js';
 import { createStreamFailoverController } from './player/streamFailoverController.js';
 import { createSubtitleController } from './player/subtitleController.js';
+import { parseAnimeFilename } from '../utils/localMediaParser.js';
 
 export async function renderPlayerView(container, app, params = {}) {
-  const animeId = String(params.id || '');
-  if (!animeId) {
+  const isLocalMode = params.mode === 'local';
+  const pendingLocal = isLocalMode ? app.state.pendingLocalVideo || null : null;
+  const animeId = isLocalMode ? 'local' : String(params.id || '');
+  if (!isLocalMode && !animeId) {
     app.navigate('schedule');
+    return () => {};
+  }
+  if (isLocalMode && !pendingLocal?.file) {
+    app.navigate('library', { tab: 'offline' });
     return () => {};
   }
 
@@ -25,40 +33,70 @@ export async function renderPlayerView(container, app, params = {}) {
     <div class="page-container">
       <div class="empty-state">
         <div class="spinner" style="margin:0 auto 12px"></div>
-        <div>正在准备播放器与视频流代理…</div>
+        <div>${isLocalMode ? '正在打开本地视频播放器…' : '正在准备播放器与视频流代理…'}</div>
       </div>
     </div>
   `;
 
-  // Fire settings, external players, favorites, and history immediately in parallel with session hydration
+  // Fire settings, external players, favorites, history, skip-markers, and offline cache in parallel
   const bootstrapMetaPromise = Promise.all([
     api.getSettings(),
     api.getExternalPlayers().catch(() => ({ players: { iina: { installed: false }, mpv: { installed: false } } })),
-    api.getAnimeHistory(animeId).catch(() => ({ items: [] })),
-    api.listFavorites('all').catch(() => ({ items: [] })),
+    isLocalMode ? Promise.resolve({ items: [] }) : api.getAnimeHistory(animeId).catch(() => ({ items: [] })),
+    isLocalMode ? Promise.resolve({ items: [] }) : api.listFavorites('all').catch(() => ({ items: [] })),
+    isLocalMode ? Promise.resolve({ markers: null }) : api.getAnimeSkipMarkers(animeId).catch(() => ({ markers: null })),
+    isLocalMode ? Promise.resolve({ items: [] }) : api.listOfflineEpisodes(animeId).catch(() => ({ items: [] })),
   ]);
 
   let session;
-  try {
-    session = await resolveInitialPlaySession(app, params);
-  } catch (err) {
-    container.innerHTML = `
-      <div class="page-container">
-        <div class="empty-state">
-          <div class="empty-state-title">播放器初始化失败</div>
-          <div>${escapeHtml(err.message)}</div>
+  if (isLocalMode) {
+    const parsed = pendingLocal.parsed || parseAnimeFilename(pendingLocal.file.name);
+    session = {
+      anime: {
+        id: 'local',
+        title: parsed.title,
+        titleCn: parsed.title,
+        cover: '',
+        totalEpisodes: 0,
+      },
+      sourceId: '',
+      sourceName: '本地文件',
+      candidateId: '',
+      candidateTitle: '',
+      binding: null,
+      routes: [],
+      routeIndex: 0,
+      episode: { number: parsed.episodeNumber || 1, title: pendingLocal.file.name, url: '' },
+      allSourceMatches: [],
+    };
+  } else {
+    try {
+      session = await resolveInitialPlaySession(app, params);
+    } catch (err) {
+      container.innerHTML = `
+        <div class="page-container">
+          <div class="empty-state">
+            <div class="empty-state-title">播放器初始化失败</div>
+            <div>${escapeHtml(err.message)}</div>
+          </div>
         </div>
-      </div>
-    `;
-    return () => {};
+      `;
+      return () => {};
+    }
   }
 
-  const [{ settings }, extPlayersInfo, animeHistoryRes, allFavsRes] = await bootstrapMetaPromise;
-  const playerFavRecord = (allFavsRes?.items || []).find((f) => String(f.anime_id) === animeId) || null;
+  const [{ settings }, extPlayersInfo, animeHistoryRes, allFavsRes, skipMarkersRes, offlineRes] = await bootstrapMetaPromise;
+  const playerFavRecord = isLocalMode
+    ? null
+    : (allFavsRes?.items || []).find((f) => String(f.anime_id) === animeId) || null;
 
   const progressMap = new Map();
   for (const h of animeHistoryRes.items || []) {
     progressMap.set(Number(h.episode_number), h);
+  }
+  const offlineMap = new Map();
+  for (const o of offlineRes?.items || []) {
+    offlineMap.set(Number(o.episode_number), o);
   }
 
   const anime = session.anime;
@@ -68,7 +106,11 @@ export async function renderPlayerView(container, app, params = {}) {
   const { dmkConfig, srConfig, audioConfig, subConfig, playbackPrefs } = createInitialConfigs(settings);
 
   const state = {
+    isLocalMode,
     playerFavRecord,
+    skipMarkers: skipMarkersRes?.markers || null,
+    offlineMap,
+    currentOfflineCache: null,
     hasAutoPromotedWatching: false,
     hasAutoMarkedCompleted: false,
     currentSourceId: session.sourceId,
@@ -165,6 +207,8 @@ export async function renderPlayerView(container, app, params = {}) {
     audioSpectrumCanvas: container.querySelector('#audio-spectrum-canvas'),
     ctrlSpeedBtn: container.querySelector('#ctrl-speed-btn'),
     speedPopover: container.querySelector('#speed-popover'),
+    ctrlSkipConfigBtn: container.querySelector('#ctrl-skip-config'),
+    skipPopover: container.querySelector('#skip-markers-popover'),
     ctrlDmkToggle: container.querySelector('#ctrl-danmaku-toggle'),
     ctrlDmkSettings: container.querySelector('#ctrl-danmaku-settings'),
     dmkPopover: container.querySelector('#danmaku-popover'),
@@ -200,6 +244,7 @@ export async function renderPlayerView(container, app, params = {}) {
     progressFav: null,
     mediaEffects: null,
     subtitles: null,
+    skipMarkers: null,
     sidePanel: null,
     streamFailover: null,
     controls: null,
@@ -209,9 +254,17 @@ export async function renderPlayerView(container, app, params = {}) {
   ctx.progressFav = createProgressFavoritesController(ctx);
   ctx.mediaEffects = createMediaEffectsController(ctx);
   ctx.subtitles = createSubtitleController(ctx);
+  ctx.skipMarkers = createSkipMarkersController(ctx);
   ctx.sidePanel = createSidePanelController(ctx);
   ctx.streamFailover = createStreamFailoverController(ctx);
   ctx.controls = bindPlayerControls(ctx);
+
+  if (isLocalMode) {
+    container.querySelector('#player-fav-btn')?.classList.add('hidden');
+    container.querySelector('#player-offline-cache-btn')?.classList.add('hidden');
+    const backBtn = container.querySelector('#player-back-detail-btn');
+    if (backBtn) backBtn.textContent = '返回离线库';
+  }
 
   const onPageHide = () => ctx.progressFav.persistProgressBeacon();
   window.addEventListener('pagehide', onPageHide);
@@ -220,8 +273,10 @@ export async function renderPlayerView(container, app, params = {}) {
     if (!dom.video.paused) ctx.progressFav.persistProgress(false);
   }, 5000);
 
-  // Kick off initial episode stream
-  if (state.currentEpisode) {
+  // Kick off initial episode stream or local video file
+  if (isLocalMode && pendingLocal?.file) {
+    ctx.streamFailover.playLocalVideoFile(pendingLocal.file, pendingLocal.parsed || null);
+  } else if (state.currentEpisode) {
     ctx.streamFailover.loadEpisodeStream(state.currentEpisode);
   } else {
     ctx.controls.hideLoading();
@@ -239,6 +294,7 @@ export async function renderPlayerView(container, app, params = {}) {
     ctx.popovers.destroy();
     ctx.mediaEffects.destroy();
     ctx.subtitles.destroy();
+    ctx.skipMarkers.destroy();
     ctx.sidePanel.destroy();
     ctx.streamFailover.destroy();
     ctx.progressFav.destroy();

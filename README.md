@@ -46,20 +46,22 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.8.16-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.8.17-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.8.16-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.8.16-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.8.17-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.8.17-arm64.pkg（双击向导式安装）
 ```
 
-> 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15`（Apple Silicon）自动构建并发布可直接下载的 `.dmg` / `.pkg` Release。
+> 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15` 自动构建 **Apple Silicon (`arm64`)**、**Intel (`x64`)** 安装包与约 **650 KB** 的轻量增量热更新包（`*-delta.zip`）。如需消除首次安装的 Gatekeeper 拦截提示，只需在仓库 Secrets 中配置 Apple Developer ID 与公证凭据（`APPLE_CERT_P12_BASE64`、`APPLE_CERT_PASSWORD`、`APPLE_SIGN_IDENTITY`、`APPLE_NOTARY_APPLE_ID`、`APPLE_NOTARY_TEAM_ID`、`APPLE_NOTARY_PASSWORD`），CI 将自动完成 Hardened Runtime 签名与 Apple 公证（Notarization + Staple）。
 
-### 应用内一键更新（类似 Kazumi 直接替换重启）
+### 应用内一键更新（轻量增量热更新 + 完整包自动匹配）
 
 首次安装好 `/Applications/Animer.app` 后，**后续版本无需再手动下载、解压、覆盖**，直接在软件内 **「设置 → 软件更新」** 完成：
+
+- **轻量增量热更新（~650 KB）**：当原生 Swift 外壳（`.swift-sha256`）未变动时，自动仅拉取核心代码增量包（`*-delta.zip`），免去重复下载 ~40 MB 内嵌 Node 运行时；若原生外壳变动则自动回退完整包（并自动匹配 `arm64` / `x64` 架构）。
 
 - **在线检查与一键更新**：支持 **GitHub Releases**（可选填国内下载加速前缀）或任意静态托管的 **自定义 `latest.json` 更新清单**；启动时默认后台静默检查，发现新版本后自动在侧栏标红点提示，点击「一键下载 → 立即替换并重启」自动完成原子替换、失败自动回滚与重启。
 - **本地更新包原地热更新**：若暂未配置 GitHub Release，直接点击「**导入本地更新包（.zip / .dmg）**」选中新版本压缩包，软件会自动校验、更新包内核心代码与版本号、保留内置 Node/图标及全部个人数据（`~/Library/Application Support/Animer`），一键重启生效。
