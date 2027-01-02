@@ -716,6 +716,20 @@ export class SubtitleEngine {
     this.overlayEl.innerHTML = parts.join('');
   }
 
+  getCurrentActiveCues() {
+    const track = this.getActiveTrack();
+    if (!this.config.enabled || !track || track.cues.length === 0) {
+      return { enabled: false, cues: [], config: { ...this.config } };
+    }
+    const curTime = Number(this.videoEl?.currentTime || 0);
+    const cues = getActiveSubtitleCues(track.cues, curTime, this.config.offsetSec);
+    return {
+      enabled: true,
+      cues,
+      config: { ...this.config },
+    };
+  }
+
   getDebugState() {
     const active = this.getActiveTrack();
     return {

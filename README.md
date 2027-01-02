@@ -18,6 +18,8 @@
    - 本地流媒体代理自动处理跨域（CORS）、防盗链（自定义 `Referer` / `Origin` / `User-Agent` / `Cookie`）、HTTP `Range` 拖动以及 `.m3u8` 主/子播放列表、`EXT-X-MAP`、`EXT-X-KEY` 与分片地址的递归重写
    - 3 级播放引擎：macOS Safari / 原生 `Animer.app` WKWebView 下直接启用 Apple Silicon 硬件原生 HLS；Chrome/Firefox 支持 `hls.js` 及内置零依赖 fMP4 MSE 引擎
    - 支持换源换线路保留当前进度、倍速（`0.5×–2.0×`）、宽屏/全屏、全套键盘快捷键及**精确到秒的断点续播**
+   - **一键截图直出剪贴板（`G` / `Shift + G`）**：支持「纯净画面（兼容 WebGL 超分画布）」与「合成画面（叠加当前帧弹幕与外挂字幕）」双模式；原生 macOS 客户端经 `NSPasteboard` 直接写入系统剪贴板，并支持可选同步保存到本地目录
+   - **追番更新检测与 macOS 原生通知**：低频轮询「在看」番剧的新集上架（带去重与单番冷却节流），通过 `UNUserNotificationCenter` 推送系统横幅通知并点亮更新角标，点击通知自动聚焦窗口直达新集播放页
 4. **外置播放器联动（IINA / mpv）**
    - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
    - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
@@ -25,6 +27,7 @@
    - **开箱即用大陆优先**：免配置依次匹配 **B站（WBI 签名 + Protobuf 兜底）→ Animeko 大陆公益弹幕库（Bangumi ID 精确匹配，覆盖 B站未引进日漫）→ 腾讯视频 → 爱奇艺**，未命中再由巴哈姆特动画疯兜底；设置中支持一键切换「**仅大陆弹幕**」（完全屏蔽台湾巴哈姆特）
    - **Kazumi 同款管理能力**：支持 `BiliBili / Animeko / 腾讯视频 / 爱奇艺 / Gamer 巴哈 / 弹弹play` 独立开关、相同弹幕滑动窗口合并（`×N` 计数）、关键词与 `/正则/` 屏蔽词库、两级选番选集与**跨集固定弹幕源**、弹幕搜索历史及粘贴直链（`B站 BV/ep/ss`、`bgm.tv/ep/...`、`v.qq.com`、`iqiyi.com`、`ani.gamer.com.tw`）一键直载
    - **复刻 `canvas_danmaku` 渲染引擎**：离屏 Canvas 精灵缓存（消除逐帧描边文字开销）、空闲/暂停自动停帧（0% GPU 占用），支持滚动时长、字号/字重/描边/行高、防挡字幕安全区、海量弹幕、纯白模式、跟随视频倍速与窗口字号自适应
+   - **弹幕高能进度条（热力曲线）**：在播放器进度条上方叠加自适应分桶 + 抗极值平滑热力波形，随换集、换弹幕源或修改屏蔽词自动重绘，悬停即可预览高能段落，零播放性能损耗
 6. **本地数据管理（SQLite）**
    - 使用 Node.js 22 内置 `node:sqlite`（WAL 模式，免编译原生依赖；旧版本自动降级为原子 JSON 存储）
    - 本地持久化追番收藏（在看 / 想看 / 看过 / 搁置）、观看历史、各源健康状态、单集/跨集弹幕绑定、弹幕屏蔽词与全部偏好设置，支持一键导出/导入 JSON 备份
@@ -46,13 +49,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.8.17-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.9.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.8.17-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.8.17-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.9.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.9.0-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15` 自动构建 **Apple Silicon (`arm64`)**、**Intel (`x64`)** 安装包与约 **650 KB** 的轻量增量热更新包（`*-delta.zip`）。如需消除首次安装的 Gatekeeper 拦截提示，只需在仓库 Secrets 中配置 Apple Developer ID 与公证凭据（`APPLE_CERT_P12_BASE64`、`APPLE_CERT_PASSWORD`、`APPLE_SIGN_IDENTITY`、`APPLE_NOTARY_APPLE_ID`、`APPLE_NOTARY_TEAM_ID`、`APPLE_NOTARY_PASSWORD`），CI 将自动完成 Hardened Runtime 签名与 Apple 公证（Notarization + Staple）。
@@ -127,7 +130,9 @@ npm start
 | `Shift + ←/→` | 快退 / 快进 30 秒 | `D` | 弹幕开关 |
 | `J` / `L` | 快退 / 快进 10 秒 | `N` / `P` | 下一集 / 上一集 |
 | `S` | 跳过片头（默认 85 秒） | `[` / `]` / `\` | 减速 / 加速 / 重置 1.0× |
-| `↑` / `↓` / `M` | 音量调节 / 静音 | `⌘K` / `?` | 全局搜索 / 快捷键面板 |
+| `↑` / `↓` / `M` | 音量调节 / 静音 | `C` / `U` / `A` | 外挂字幕 / GPU 超分 / 音质预设 |
+| `G` | 一键截图（写入系统剪贴板） | `Shift + G` | 切换截图模式（纯净 / 合成） |
+| `I` | 画中画切换 | `⌘K` / `?` | 全局搜索 / 快捷键面板 |
 
 ---
 

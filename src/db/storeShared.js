@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS = {
   danmakuAutoScaleFont: false, // scale font size dynamically with player height
   danmakuMerge: true, // pakku/Kazumi duplicate merging with ×N counter
   danmakuMergeWindowSec: 15,
+  danmakuHeatmapEnabled: true, // High-energy density curve above scrubber
   danmakuShieldRules: [], // string[] of keywords or /regex/
   danmakuSearchHistory: [], // recent manual danmaku search queries
   danmakuDensity: 1.0,
@@ -77,6 +78,12 @@ export const DEFAULT_SETTINGS = {
   sourcePatrolIntervalMinutes: 360,
   sourceAutoDisableThreshold: 3,
   sourcePatrolLastRunAt: 0,
+  episodeWatchEnabled: true,
+  episodeWatchIntervalMinutes: 120,
+  episodeWatchLastRunAt: 0,
+  screenshotMode: 'composite', // 'clean' | 'composite'
+  screenshotSaveToDisk: false,
+  screenshotDir: '',
   icloudAutoBackup: false,
   icloudBackupDir: '',
   icloudSyncCustomSources: true,
@@ -99,6 +106,7 @@ export const PRESERVE_LOCAL_SETTING_KEYS = [
   'icloudLastRestoreAt',
   'iinaPath',
   'mpvPath',
+  'screenshotDir',
 ];
 
 export function toLocalDateKey(ts = Date.now()) {

@@ -1,8 +1,9 @@
 import Cocoa
 import Darwin
+import UserNotifications
 import WebKit
 
-final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var serverProcess: Process?
@@ -23,6 +24,7 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var healthWatchdogTimer: DispatchSourceTimer?
     private var swipeMonitor: Any?
     private var isWakeProbeInFlight: Bool = false
+    private var pendingNotificationPayload: [String: Any]?
     private let preferredPort: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var port: Int = Int(ProcessInfo.processInfo.environment["ANIMER_PORT"] ?? "4820") ?? 4820
     private var portRetryCount: Int = 0
@@ -42,8 +44,18 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         return URLSession(configuration: cfg)
     }()
 
+    private var notificationCenter: UNUserNotificationCenter? {
+        guard let bundleId = Bundle.main.bundleIdentifier,
+              !bundleId.isEmpty,
+              Bundle.main.bundleURL.pathExtension == "app" else {
+            return nil
+        }
+        return UNUserNotificationCenter.current()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        notificationCenter?.delegate = self
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "Animer local streaming proxy and video playback"
@@ -263,6 +275,8 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         config.applicationNameForUserAgent = "AnimerMacApp/1.0"
         config.userContentController.add(self, name: "animerSniff")
         config.userContentController.add(self, name: "animerWindow")
+        config.userContentController.add(self, name: "animerNotify")
+        config.userContentController.add(self, name: "animerClipboard")
 
         let bridgeSource = #"""
         window.__ANIMER_NATIVE_MACOS__ = true;
@@ -277,6 +291,70 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
           } catch (e) {
             return false;
           }
+        };
+        window.__ANIMER_NATIVE_PENDING__ = {};
+        window.__ANIMER_NATIVE_RESOLVE__ = function(id, payload) {
+          var cb = window.__ANIMER_NATIVE_PENDING__[id];
+          if (cb) {
+            delete window.__ANIMER_NATIVE_PENDING__[id];
+            cb(payload);
+          }
+        };
+        window.__ANIMER_NOTIFY_STATUS__ = function() {
+          return new Promise(function(resolve) {
+            var id = 'ntf_st_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            window.__ANIMER_NATIVE_PENDING__[id] = resolve;
+            try {
+              window.webkit.messageHandlers.animerNotify.postMessage({ id: id, action: 'getStatus' });
+            } catch (e) {
+              delete window.__ANIMER_NATIVE_PENDING__[id];
+              resolve({ ok: false, status: 'unavailable' });
+            }
+          });
+        };
+        window.__ANIMER_NOTIFY_REQUEST__ = function() {
+          return new Promise(function(resolve) {
+            var id = 'ntf_req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            window.__ANIMER_NATIVE_PENDING__[id] = resolve;
+            try {
+              window.webkit.messageHandlers.animerNotify.postMessage({ id: id, action: 'requestPermission' });
+            } catch (e) {
+              delete window.__ANIMER_NATIVE_PENDING__[id];
+              resolve({ ok: false, granted: false, status: 'unavailable' });
+            }
+          });
+        };
+        window.__ANIMER_NOTIFY__ = function(payload) {
+          return new Promise(function(resolve) {
+            var id = 'ntf_send_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            window.__ANIMER_NATIVE_PENDING__[id] = resolve;
+            try {
+              window.webkit.messageHandlers.animerNotify.postMessage({
+                id: id,
+                action: 'send',
+                payload: payload || {}
+              });
+            } catch (e) {
+              delete window.__ANIMER_NATIVE_PENDING__[id];
+              resolve({ ok: false, status: 'unavailable' });
+            }
+          });
+        };
+        window.__ANIMER_COPY_PNG_BASE64__ = function(base64Png) {
+          return new Promise(function(resolve) {
+            var id = 'clip_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            window.__ANIMER_NATIVE_PENDING__[id] = resolve;
+            try {
+              window.webkit.messageHandlers.animerClipboard.postMessage({
+                id: id,
+                action: 'copyPngBase64',
+                base64Png: String(base64Png || '')
+              });
+            } catch (e) {
+              delete window.__ANIMER_NATIVE_PENDING__[id];
+              resolve({ ok: false, error: 'native-clipboard-unavailable' });
+            }
+          });
         };
         window.__ANIMER_SNIFF_PENDING__ = {};
         window.__ANIMER_SNIFF_RESOLVE__ = function(id, url) {
@@ -341,6 +419,27 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
                 }
                 return
             }
+        }
+
+        if message.name == "animerNotify",
+           let dict = message.body as? [String: Any],
+           let reqId = dict["id"] as? String,
+           let action = dict["action"] as? String {
+            handleNotificationMessage(id: reqId, action: action, payload: dict["payload"] as? [String: Any] ?? [:])
+            return
+        }
+
+        if message.name == "animerClipboard",
+           let dict = message.body as? [String: Any],
+           let reqId = dict["id"] as? String,
+           let action = dict["action"] as? String {
+            if action == "copyPngBase64" {
+                let b64 = dict["base64Png"] as? String ?? ""
+                handleCopyPngToPasteboard(id: reqId, base64Png: b64)
+            } else {
+                resolveNativePromise(id: reqId, payload: ["ok": false, "error": "unknown-action"])
+            }
+            return
         }
 
         if message.name == "animerSniff",
@@ -896,6 +995,216 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let flag = enabled ? "true" : "false"
         let js = "window.__ANIMER_ALWAYS_ON_TOP__ = \(flag); if (typeof window.__ANIMER_ON_PIN_CHANGE__ === 'function') window.__ANIMER_ON_PIN_CHANGE__(\(flag));"
         webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func resolveNativePromise(id: String, payload: [String: Any]) {
+        let wrapped: [Any] = [id, payload]
+        guard let data = try? JSONSerialization.data(withJSONObject: wrapped, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let js = "(function(a){ if (typeof window.__ANIMER_NATIVE_RESOLVE__ === 'function') window.__ANIMER_NATIVE_RESOLVE__(a[0], a[1]); })(\(json));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    // MARK: - Native macOS Notification Center (UNUserNotificationCenter)
+
+    private func authStatusString(_ status: UNAuthorizationStatus) -> String {
+        switch status {
+        case .authorized: return "authorized"
+        case .provisional: return "authorized"
+        case .denied: return "denied"
+        case .notDetermined: return "notDetermined"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private func handleNotificationMessage(id: String, action: String, payload: [String: Any]) {
+        guard let center = notificationCenter else {
+            resolveNativePromise(id: id, payload: [
+                "ok": false,
+                "granted": false,
+                "status": "unavailable",
+                "reason": "系统通知仅在打包后的 Animer.app 环境中可用"
+            ])
+            return
+        }
+
+        if action == "getStatus" {
+            center.getNotificationSettings { [weak self] settings in
+                guard let self = self else { return }
+                let st = self.authStatusString(settings.authorizationStatus)
+                self.resolveNativePromise(id: id, payload: ["ok": true, "status": st])
+            }
+            return
+        }
+
+        if action == "requestPermission" {
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, err in
+                guard let self = self else { return }
+                center.getNotificationSettings { settings in
+                    var res: [String: Any] = [
+                        "ok": granted,
+                        "granted": granted,
+                        "status": self.authStatusString(settings.authorizationStatus)
+                    ]
+                    if let err = err {
+                        res["error"] = err.localizedDescription
+                    }
+                    self.resolveNativePromise(id: id, payload: res)
+                }
+            }
+            return
+        }
+
+        if action == "send" {
+            let deliver: () -> Void = { [weak self] in
+                guard let self = self else { return }
+                let content = UNMutableNotificationContent()
+                content.title = (payload["title"] as? String) ?? "Animer 追番更新"
+                if let sub = payload["subtitle"] as? String, !sub.isEmpty {
+                    content.subtitle = sub
+                }
+                content.body = (payload["body"] as? String) ?? "点击打开 Animer 观看新剧集"
+                content.sound = .default
+                var userInfo: [AnyHashable: Any] = [:]
+                if let aid = payload["animeId"] as? String { userInfo["animeId"] = aid }
+                if let ep = payload["episode"] { userInfo["episode"] = ep }
+                if let sid = payload["sourceId"] as? String { userInfo["sourceId"] = sid }
+                if let rname = payload["routeName"] as? String { userInfo["routeName"] = rname }
+                content.userInfo = userInfo
+
+                let reqIdentifier = (payload["id"] as? String) ?? "animer-\(UUID().uuidString)"
+                let req = UNNotificationRequest(identifier: reqIdentifier, content: content, trigger: nil)
+                center.add(req) { err in
+                    if let err = err {
+                        self.resolveNativePromise(id: id, payload: [
+                            "ok": false,
+                            "status": "error",
+                            "error": err.localizedDescription
+                        ])
+                    } else {
+                        self.resolveNativePromise(id: id, payload: [
+                            "ok": true,
+                            "status": "authorized",
+                            "identifier": reqIdentifier
+                        ])
+                    }
+                }
+            }
+
+            center.getNotificationSettings { [weak self] settings in
+                guard let self = self else { return }
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    deliver()
+                case .notDetermined:
+                    center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in
+                        if granted {
+                            deliver()
+                        } else {
+                            self.resolveNativePromise(id: id, payload: [
+                                "ok": false,
+                                "status": "denied",
+                                "error": err?.localizedDescription ?? "用户未授予系统通知权限"
+                            ])
+                        }
+                    }
+                default:
+                    self.resolveNativePromise(id: id, payload: [
+                        "ok": false,
+                        "status": "denied",
+                        "error": "系统通知权限已关闭，请在 macOS 系统设置 → 通知 → Animer 中开启"
+                    ])
+                }
+            }
+            return
+        }
+
+        resolveNativePromise(id: id, payload: ["ok": false, "error": "unknown-action"])
+    }
+
+    private func dispatchNotificationClickToWeb(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let js = "(function(p){ if (typeof window.__ANIMER_ON_NOTIFICATION_CLICK__ === 'function') window.__ANIMER_ON_NOTIFICATION_CLICK__(p); })(\(json));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let info = response.notification.request.content.userInfo
+        var payload: [String: Any] = [:]
+        if let aid = info["animeId"] as? String { payload["animeId"] = aid }
+        if let ep = info["episode"] { payload["episode"] = ep }
+        if let sid = info["sourceId"] as? String { payload["sourceId"] = sid }
+        if let rname = info["routeName"] as? String { payload["routeName"] = rname }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.window?.deminiaturize(nil)
+            self.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if self.hasLoadedMainUI {
+                self.dispatchNotificationClickToWeb(payload)
+            } else {
+                self.pendingNotificationPayload = payload
+            }
+        }
+        completionHandler()
+    }
+
+    // MARK: - Native macOS Clipboard Bridge (NSPasteboard PNG)
+
+    private func handleCopyPngToPasteboard(id: String, base64Png: String) {
+        let cleaned: String
+        if let range = base64Png.range(of: "base64,") {
+            cleaned = String(base64Png[range.upperBound...])
+        } else {
+            cleaned = base64Png
+        }
+        guard let pngData = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+              !pngData.isEmpty,
+              let image = NSImage(data: pngData) else {
+            resolveNativePromise(id: id, payload: ["ok": false, "error": "无效的 PNG 图像数据"])
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            let wrotePng = pb.setData(pngData, forType: .png)
+            if !wrotePng {
+                pb.writeObjects([image])
+            }
+            self?.resolveNativePromise(id: id, payload: [
+                "ok": true,
+                "bytes": pngData.count
+            ])
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let pending = pendingNotificationPayload {
+            pendingNotificationPayload = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.dispatchNotificationClickToWeb(pending)
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

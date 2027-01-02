@@ -1,6 +1,7 @@
 import { api, escapeHtml } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { DanmakuEngine } from '../player/danmakuEngine.js';
+import { createDanmakuHeatmapRenderer } from '../player/danmakuHeatmap.js';
 import { bindPlayerControls } from './player/controlsBindings.js';
 import { createMediaEffectsController } from './player/mediaEffectsController.js';
 import {
@@ -10,6 +11,7 @@ import {
 } from './player/playerTemplate.js';
 import { createPopoverManager } from './player/popoverManager.js';
 import { createProgressFavoritesController } from './player/progressFavorites.js';
+import { createScreenshotController } from './player/screenshotController.js';
 import { createSidePanelController } from './player/sidePanelController.js';
 import { createSkipMarkersController } from './player/skipMarkersController.js';
 import { createStreamFailoverController } from './player/streamFailoverController.js';
@@ -184,9 +186,11 @@ export async function renderPlayerView(container, app, params = {}) {
     loadingOverlay: container.querySelector('#video-loading-overlay'),
     loadingText: container.querySelector('#video-loading-text'),
     osdEl: container.querySelector('#video-osd'),
+    screenshotFlash: container.querySelector('#screenshot-flash'),
     skipOpFloatingBtn: container.querySelector('#skip-op-floating-btn'),
     ctrlPip: container.querySelector('#ctrl-pip'),
     scrubberWrap: container.querySelector('#scrubber-wrap'),
+    heatmapCanvas: container.querySelector('#danmaku-heatmap-canvas'),
     scrubberPlayed: container.querySelector('#scrubber-played'),
     scrubberBuffered: container.querySelector('#scrubber-buffered'),
     scrubberThumbPos: container.querySelector('#scrubber-thumb-pos'),
@@ -209,6 +213,9 @@ export async function renderPlayerView(container, app, params = {}) {
     speedPopover: container.querySelector('#speed-popover'),
     ctrlSkipConfigBtn: container.querySelector('#ctrl-skip-config'),
     skipPopover: container.querySelector('#skip-markers-popover'),
+    ctrlScreenshotBtn: container.querySelector('#ctrl-screenshot-btn'),
+    ctrlScreenshotMenuBtn: container.querySelector('#ctrl-screenshot-menu'),
+    screenshotPopover: container.querySelector('#screenshot-popover'),
     ctrlDmkToggle: container.querySelector('#ctrl-danmaku-toggle'),
     ctrlDmkSettings: container.querySelector('#ctrl-danmaku-settings'),
     dmkPopover: container.querySelector('#danmaku-popover'),
@@ -245,6 +252,8 @@ export async function renderPlayerView(container, app, params = {}) {
     mediaEffects: null,
     subtitles: null,
     skipMarkers: null,
+    heatmap: null,
+    screenshot: null,
     sidePanel: null,
     streamFailover: null,
     controls: null,
@@ -255,6 +264,8 @@ export async function renderPlayerView(container, app, params = {}) {
   ctx.mediaEffects = createMediaEffectsController(ctx);
   ctx.subtitles = createSubtitleController(ctx);
   ctx.skipMarkers = createSkipMarkersController(ctx);
+  ctx.heatmap = createDanmakuHeatmapRenderer(dom.heatmapCanvas, { enabled: dmkConfig.heatmapEnabled });
+  ctx.screenshot = createScreenshotController(ctx);
   ctx.sidePanel = createSidePanelController(ctx);
   ctx.streamFailover = createStreamFailoverController(ctx);
   ctx.controls = bindPlayerControls(ctx);
@@ -277,6 +288,11 @@ export async function renderPlayerView(container, app, params = {}) {
   if (isLocalMode && pendingLocal?.file) {
     ctx.streamFailover.playLocalVideoFile(pendingLocal.file, pendingLocal.parsed || null);
   } else if (state.currentEpisode) {
+    api.markEpisodeUpdateSeen(animeId, state.currentEpisode.number).then((r) => {
+      if (r && typeof r.unseenTotal === 'number' && typeof app.updateLibraryUpdatesBadge === 'function') {
+        app.updateLibraryUpdatesBadge(r.unseenTotal);
+      }
+    });
     ctx.streamFailover.loadEpisodeStream(state.currentEpisode);
   } else {
     ctx.controls.hideLoading();
@@ -295,6 +311,8 @@ export async function renderPlayerView(container, app, params = {}) {
     ctx.mediaEffects.destroy();
     ctx.subtitles.destroy();
     ctx.skipMarkers.destroy();
+    ctx.heatmap.destroy();
+    ctx.screenshot.destroy();
     ctx.sidePanel.destroy();
     ctx.streamFailover.destroy();
     ctx.progressFav.destroy();

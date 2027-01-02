@@ -66,10 +66,11 @@ export async function renderLibraryView(container, app, params = {}) {
   }
 
   async function renderFavorites() {
-    const [allFavRes, histRes, calRes] = await Promise.all([
+    const [allFavRes, histRes, calRes, epUpdatesRes] = await Promise.all([
       api.listFavorites('all'),
       api.listHistory(120, true).catch(() => ({ items: [] })),
       api.getCalendar(false).catch(() => null),
+      api.getEpisodeUpdates(false).catch(() => ({ unseenTotal: 0, items: [] })),
     ]);
     if (!isCurrent()) return;
 
@@ -77,6 +78,13 @@ export async function renderLibraryView(container, app, params = {}) {
     const progressByAnimeId = new Map();
     for (const h of histRes.items || []) {
       progressByAnimeId.set(String(h.anime_id), h);
+    }
+    const updateByAnimeId = new Map();
+    for (const u of epUpdatesRes?.items || []) {
+      updateByAnimeId.set(String(u.anime_id), u);
+    }
+    if (typeof app.updateLibraryUpdatesBadge === 'function') {
+      app.updateLibraryUpdatesBadge(epUpdatesRes?.unseenTotal || 0);
     }
 
     const todayId = getTodayWeekdayId();
@@ -158,6 +166,7 @@ export async function renderLibraryView(container, app, params = {}) {
                  .map((f) => {
                    const aid = String(f.anime_id);
                    const prog = progressByAnimeId.get(aid) || null;
+                   const upd = updateByAnimeId.get(aid) || null;
                    const isToday = todayAiringSet.has(aid);
                    const wdText = weekdayByAnimeId.get(aid) || '';
                    let subText = '';
@@ -186,6 +195,7 @@ export async function renderLibraryView(container, app, params = {}) {
                      {
                        fav: f,
                        progress: prog,
+                       updateInfo: upd,
                        isAiringToday: isToday,
                        showQuickResume: true,
                        customSub: subText,

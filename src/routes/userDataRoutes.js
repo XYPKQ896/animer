@@ -1,5 +1,36 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { readBinaryBody, readJsonBody, sendError, sendJson } from '../utils/http.js';
+
+function resolveScreenshotDirectory(config, store) {
+  const settings = store.getSettings();
+  const custom = String(settings.screenshotDir || '').trim();
+  if (custom) {
+    const expanded = custom.startsWith('~/') ? path.join(os.homedir(), custom.slice(2)) : custom;
+    return path.resolve(expanded);
+  }
+  const picturesDir = path.join(os.homedir(), 'Pictures');
+  if (process.platform === 'darwin' && fs.existsSync(picturesDir)) {
+    return path.join(picturesDir, 'Animer');
+  }
+  return path.join(config.dataDir, 'screenshots');
+}
+
+function isPngBuffer(buf) {
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  );
+}
 
 export function createUserDataRoutes({
   config,
@@ -8,6 +39,7 @@ export function createUserDataRoutes({
   proxyService,
   sourceManager,
   sourcePatrolService,
+  episodeWatcherService,
   offlineCacheService,
   bangumiSyncService,
   statsService,
@@ -107,8 +139,110 @@ export function createUserDataRoutes({
       ) {
         sourcePatrolService?.reschedule?.();
       }
+      if (
+        Object.prototype.hasOwnProperty.call(body, 'episodeWatchEnabled') ||
+        Object.prototype.hasOwnProperty.call(body, 'episodeWatchIntervalMinutes')
+      ) {
+        episodeWatcherService?.reschedule?.();
+      }
       icloudSyncService.scheduleAutoBackup('settings-updated');
       sendJson(res, 200, { settings: updated });
+      return true;
+    }
+
+    // ---- Episode Update Watcher & Notifications ----
+    if (pathname === '/api/updates/episodes' && method === 'GET') {
+      const consume = searchParams.get('consume') === '1';
+      sendJson(res, 200, episodeWatcherService.getStatus({ consume }));
+      return true;
+    }
+    if (pathname === '/api/updates/episodes/check' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const data = await episodeWatcherService.checkNow({
+        force: body.force !== false,
+        animeIds: Array.isArray(body.animeIds) ? body.animeIds : null,
+      });
+      sendJson(res, 200, { ok: true, ...data });
+      return true;
+    }
+    if (pathname === '/api/updates/episodes/test' && method === 'POST') {
+      const favs = store.listFavorites('watching');
+      const sample = favs[0] || null;
+      const animeId = sample ? String(sample.anime_id) : '400602';
+      const animeTitle = sample ? sample.title_cn || sample.title || '葬送的芙莉莲' : '葬送的芙莉莲';
+      sendJson(res, 200, {
+        ok: true,
+        notification: {
+          id: `ep-test-${Date.now()}`,
+          animeId,
+          animeTitle,
+          episode: 1,
+          sourceId: '',
+          routeName: '',
+          title: `${animeTitle} · 测试通知`,
+          subtitle: '追番更新通知已就绪',
+          body: '点击此通知将自动聚焦 Animer 窗口并直达播放页',
+          isTest: true,
+        },
+      });
+      return true;
+    }
+    const epSeenMatch = /^\/api\/updates\/episodes\/([^/]+)\/seen$/.exec(pathname);
+    if (epSeenMatch && method === 'POST') {
+      const targetAnimeId = decodeURIComponent(epSeenMatch[1]);
+      const body = await readJsonBody(req);
+      const resData = episodeWatcherService.markSeen(
+        targetAnimeId,
+        body.episode !== undefined ? Number(body.episode) : null
+      );
+      sendJson(res, 200, resData);
+      return true;
+    }
+
+    // ---- Screenshot Local Disk Save ----
+    if (pathname === '/api/screenshots/save' && method === 'POST') {
+      const buf = await readBinaryBody(req, 24 * 1024 * 1024);
+      if (!isPngBuffer(buf)) {
+        sendError(res, 400, '截图数据无效（仅支持标准 PNG 图片）');
+        return true;
+      }
+      const rawName = req.headers['x-filename'] || searchParams.get('filename') || `animer-shot-${Date.now()}.png`;
+      let decodedName = `animer-shot-${Date.now()}.png`;
+      try {
+        decodedName = decodeURIComponent(String(rawName));
+      } catch {
+        decodedName = String(rawName);
+      }
+      const baseName = path
+        .basename(decodedName)
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .replace(/^\.+/, '')
+        .slice(0, 120);
+      const safeName = baseName.toLowerCase().endsWith('.png') ? baseName : `${baseName || `animer-${Date.now()}`}.png`;
+      const targetDir = resolveScreenshotDirectory(config, store);
+      fs.mkdirSync(targetDir, { recursive: true });
+      const targetPath = path.resolve(targetDir, safeName);
+      if (!targetPath.startsWith(`${path.resolve(targetDir)}${path.sep}`)) {
+        sendError(res, 400, '非法的截图文件路径');
+        return true;
+      }
+      const tmpPath = `${targetPath}.tmp`;
+      fs.writeFileSync(tmpPath, buf);
+      fs.renameSync(tmpPath, targetPath);
+      logger?.info?.('screenshot', `Saved screenshot ${safeName} (${buf.length} bytes)`);
+      sendJson(res, 200, {
+        ok: true,
+        fileName: safeName,
+        filePath: targetPath,
+        dir: targetDir,
+        bytes: buf.length,
+      });
+      return true;
+    }
+    if (pathname === '/api/screenshots/open-dir' && method === 'POST') {
+      const targetDir = resolveScreenshotDirectory(config, store);
+      fs.mkdirSync(targetDir, { recursive: true });
+      sendJson(res, 200, externalPlayerService.revealDirectory(targetDir));
       return true;
     }
 

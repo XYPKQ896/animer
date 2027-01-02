@@ -943,6 +943,44 @@ export class SuperResEngine {
     return nextMode;
   }
 
+  /**
+   * Synchronously renders the current frame (without split-screen compare line)
+   * and copies the cropped video viewport onto a 2D target canvas before WebGL clears
+   * the backbuffer (preserveDrawingBuffer stays false for zero playback overhead).
+   */
+  captureFrameToCanvas(targetCanvas) {
+    if (!this.isActive() || !this.gl || !targetCanvas) return false;
+    const ctx2d = targetCanvas.getContext('2d');
+    if (!ctx2d) return false;
+    const prevSplit = this.compareSplit;
+    this.compareSplit = null;
+    try {
+      const ok = this.renderFrame(true);
+      if (!ok || !this.vpW || !this.vpH) return false;
+      this.gl.finish();
+      const srcY = Math.max(0, this.canvas.height - this.vpY - this.vpH);
+      ctx2d.drawImage(
+        this.canvas,
+        this.vpX,
+        srcY,
+        this.vpW,
+        this.vpH,
+        0,
+        0,
+        targetCanvas.width,
+        targetCanvas.height
+      );
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.compareSplit = prevSplit;
+      if (prevSplit !== null) {
+        this.renderFrame(true);
+      }
+    }
+  }
+
   getDebugState() {
     return {
       mode: this.config.mode,

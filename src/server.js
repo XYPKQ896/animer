@@ -11,6 +11,7 @@ import { createBangumiService } from './services/bangumi.js';
 import { createBangumiSyncService } from './services/bangumiSync.js';
 import { createDanmakuService } from './services/danmaku.js';
 import { handleDemoUpstream } from './services/demoUpstream.js';
+import { createEpisodeWatcherService } from './services/episodeWatcher.js';
 import { createExternalPlayerService } from './services/externalPlayer.js';
 import { createICloudSyncService } from './services/icloudSync.js';
 import { createKeychainService } from './services/keychain.js';
@@ -223,9 +224,11 @@ export async function createAppServer(overrides = {}) {
     logger
   );
   const sourcePatrolService = createSourcePatrolService(config, store, sourceManager, logger);
+  const episodeWatcherService = createEpisodeWatcherService(config, store, sourceManager, bangumiService, logger);
 
   await sourceManager.reload();
   sourcePatrolService.reschedule();
+  episodeWatcherService.reschedule();
 
   const handleMediaRoutes = createMediaRoutes({
     config,
@@ -252,6 +255,7 @@ export async function createAppServer(overrides = {}) {
     proxyService,
     sourceManager,
     sourcePatrolService,
+    episodeWatcherService,
     offlineCacheService,
     bangumiSyncService,
     statsService,
@@ -451,6 +455,7 @@ export async function createAppServer(overrides = {}) {
         server.closeAllConnections();
       }
     });
+    episodeWatcherService.close();
     sourcePatrolService.close();
     offlineCacheService.close();
     icloudSyncService.close();
@@ -469,6 +474,7 @@ export async function createAppServer(overrides = {}) {
     bangumiSyncService,
     sourceManager,
     sourcePatrolService,
+    episodeWatcherService,
     offlineCacheService,
     danmakuService,
     externalPlayerService,

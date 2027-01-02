@@ -87,6 +87,7 @@ swiftc \
   -target "$TARGET" \
   -framework Cocoa \
   -framework WebKit \
+  -framework UserNotifications \
   "$ROOT_DIR/macos/AnimerApp.swift" \
   -o "$MACOS_DIR/Animer"
 

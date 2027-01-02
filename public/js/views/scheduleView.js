@@ -54,6 +54,7 @@ export function renderAnimeCard(item, ctx = {}) {
   const {
     fav = null,
     progress = null,
+    updateInfo = null,
     rankIndex = null,
     isAiringToday = false,
     showQuickResume = false,
@@ -76,6 +77,8 @@ export function renderAnimeCard(item, ctx = {}) {
   if (rankIndex !== null && rankIndex !== undefined) {
     const topCls = rankIndex <= 3 ? ` rank-top-${rankIndex}` : '';
     topLeftHtml = `<span class="poster-rank-pill${topCls} tabular">#${rankIndex}</span>`;
+  } else if (updateInfo && Number(updateInfo.unseen_count || 0) > 0 && Number(updateInfo.latest_episode || 0) > 0) {
+    topLeftHtml = `<span class="poster-update-pill tabular">更新至第 ${updateInfo.latest_episode} 话</span>`;
   } else if (isAiringToday && (fav?.status === 'watching' || fav?.status === 'plan')) {
     topLeftHtml = `<span class="poster-today-pill">今日更新</span>`;
   } else if (fav?.status) {

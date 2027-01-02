@@ -819,3 +819,26 @@
   vertical-align: middle;
   box-shadow: 0 0 6px rgba(48, 209, 88, 0.7);
 }
+
+/* Split Screenshot Control & Popover */
+.ctrl-btn-split {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ctrl-split-caret {
+  min-width: 16px;
+  padding: 0 2px;
+  font-size: 10px;
+  opacity: 0.76;
+}
+
+.ctrl-split-caret:hover {
+  opacity: 1;
+}
+
+.screenshot-popover {
+  width: 288px;
+  padding: 11px 13px;
+  overflow-y: auto;
+}

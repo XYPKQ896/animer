@@ -273,6 +273,101 @@ export function buildPlaybackSectionHtml({ settings }) {
         </div>
       </div>
     </section>
+
+    <section class="settings-group" data-group-id="playback-notifications">
+      <h2 class="settings-group-title">追番更新检测与 macOS 系统通知</h2>
+      <div class="settings-card">
+        <div class="settings-row" data-keywords="追番 更新 检测 通知 macos notification 提醒">
+          <div>
+            <div class="settings-label">自动检测「在看」番剧新集更新</div>
+            <div class="settings-hint">低频轮询「在看」番剧的绑定源或高优先级源，发现新集上架后推送 macOS 系统通知并点亮侧栏更新角标（同一集不重复推送）</div>
+          </div>
+          <div class="settings-control">
+            <label class="switch">
+              <input type="checkbox" id="set-ep-watch-enabled" ${settings.episodeWatchEnabled !== false ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-row" data-keywords="追番 检查 频率 间隔 轮询 interval">
+          <div>
+            <div class="settings-label">追番更新检查频率</div>
+            <div class="settings-hint">单部番剧自带节流冷却，避免高频访问源站；上次检测：<span id="set-ep-watch-last">${settings.episodeWatchLastRunAt ? escapeHtml(formatRelativeTime(settings.episodeWatchLastRunAt)) : '尚未检测'}</span></div>
+          </div>
+          <div class="settings-control">
+            <select id="set-ep-watch-interval" class="select" style="width:140px">
+              ${[
+                [30, '每 30 分钟'],
+                [60, '每 1 小时'],
+                [120, '每 2 小时（推荐）'],
+                [360, '每 6 小时'],
+                [720, '每 12 小时'],
+              ]
+                .map(
+                  ([val, lbl]) =>
+                    `<option value="${val}" ${Number(settings.episodeWatchIntervalMinutes || 120) === val ? 'selected' : ''}>${lbl}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-row" data-keywords="通知 权限 测试 立即检测 notification permission test">
+          <div>
+            <div class="settings-label">系统通知权限与测试</div>
+            <div class="settings-hint" id="set-ep-watch-perm-hint">点击通知可自动聚焦 Animer 窗口并直达新集播放页；如未弹出横幅请在 macOS「系统设置 → 通知 → Animer」允许通知</div>
+          </div>
+          <div class="settings-control" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="btn-ep-watch-perm">请求通知权限</button>
+            <button type="button" class="btn btn-sm" id="btn-ep-watch-check">立即检测更新</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-ep-watch-test">发送测试通知</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-group" data-group-id="playback-screenshot">
+      <h2 class="settings-group-title">一键截图与剪贴板（快捷键 G）</h2>
+      <div class="settings-card">
+        <div class="settings-row" data-keywords="截图 模式 纯净 合成 弹幕 字幕 剪贴板 screenshot G">
+          <div>
+            <div class="settings-label">默认截图模式</div>
+            <div class="settings-hint">播放器内按 <code>G</code> 一键截图写入系统剪贴板，按 <code>Shift + G</code> 快速切换模式；原生 macOS 客户端直写 <code>NSPasteboard</code></div>
+          </div>
+          <div class="settings-control">
+            <select id="set-screenshot-mode" class="select" style="width:200px">
+              <option value="composite" ${(settings.screenshotMode || 'composite') === 'composite' ? 'selected' : ''}>合成画面（视频 + 弹幕 + 字幕）</option>
+              <option value="clean" ${settings.screenshotMode === 'clean' ? 'selected' : ''}>纯净画面（仅视频 / 超分帧）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-row" data-keywords="截图 保存 本地 目录 归档 screenshot save disk">
+          <div>
+            <div class="settings-label">截图时同时保存到本地目录</div>
+            <div class="settings-hint">开启后除复制剪贴板外，同步将 PNG 归档到本地磁盘（默认 <code>~/Pictures/Animer</code>）</div>
+          </div>
+          <div class="settings-control">
+            <label class="switch">
+              <input type="checkbox" id="set-screenshot-save-disk" ${settings.screenshotSaveToDisk ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-row" data-keywords="截图 路径 目录 folder screenshot dir">
+          <div>
+            <div class="settings-label">自定义截图保存目录（可选）</div>
+            <div class="settings-hint">留空则默认保存至 <code>~/Pictures/Animer</code></div>
+          </div>
+          <div class="settings-control" style="gap:8px;flex-wrap:wrap">
+            <input type="text" id="set-screenshot-dir" class="input" style="width:210px" placeholder="留空使用 ~/Pictures/Animer" value="${escapeHtml(settings.screenshotDir || '')}" />
+            <button type="button" class="btn btn-sm" id="btn-open-screenshots-dir">打开目录</button>
+          </div>
+        </div>
+      </div>
+    </section>
   `;
 }
 
@@ -461,6 +556,19 @@ export function buildDanmakuSectionHtml({ settings }) {
               <option value="0" ${Number(settings.danmakuChConvert ?? 1) === 0 ? 'selected' : ''}>保持原样</option>
             </select>
             <label class="dmk-check-item"><input type="checkbox" id="set-dmk-merge" ${settings.danmakuMerge !== false ? 'checked' : ''} /> 合并重复弹幕</label>
+          </div>
+        </div>
+
+        <div class="settings-row" data-keywords="高能 进度条 热力 曲线 弹幕 密度 heatmap">
+          <div>
+            <div class="settings-label">弹幕高能进度条（热力曲线）</div>
+            <div class="settings-hint">在播放器进度条上方叠加半透明弹幕密度波形，快速定位名场面与高能段落；仅在弹幕/片长变化时重绘，播放零额外开销</div>
+          </div>
+          <div class="settings-control">
+            <label class="switch">
+              <input type="checkbox" id="set-dmk-heatmap" ${settings.danmakuHeatmapEnabled !== false ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </label>
           </div>
         </div>
 

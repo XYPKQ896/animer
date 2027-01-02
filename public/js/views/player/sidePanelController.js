@@ -80,13 +80,18 @@ export function createSidePanelController(ctx) {
 
   function syncDanmakuTabCount() {
     const tabBtn = container.querySelector('#side-tab-danmaku');
-    const processedLen = danmakuEngine
-      ? danmakuEngine.getProcessedComments().length
-      : (state.danmakuData.comments || []).length;
+    const processed = danmakuEngine
+      ? danmakuEngine.getProcessedComments()
+      : state.danmakuData.comments || [];
+    const processedLen = processed.length;
     if (tabBtn) tabBtn.textContent = `弹幕 (${processedLen})`;
     const shieldBtn = container.querySelector('#dmk-open-shield-panel');
     if (shieldBtn) shieldBtn.textContent = `管理关键词 / 正则屏蔽词 (${dmkConfig.shieldRules.length}) →`;
     updateDanmakuStatusPill();
+    if (ctx.heatmap) {
+      const dur = Number.isFinite(video.duration) && video.duration > 5 ? video.duration : 0;
+      if (dur > 0) ctx.heatmap.setData(processed, dur);
+    }
   }
 
   function addDanmakuSearchHistory(keyword) {

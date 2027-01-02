@@ -57,6 +57,8 @@ export function createInitialConfigs(settings = {}) {
     skipOpSeconds: Number(settings.skipOpSeconds || 85),
     showSkipOpPill: settings.showSkipOpPill !== false,
     autoSkipEdSeconds: Math.max(0, Math.min(240, Number(settings.autoSkipEdSeconds || 0))),
+    screenshotMode: settings.screenshotMode === 'clean' ? 'clean' : 'composite',
+    screenshotSaveToDisk: Boolean(settings.screenshotSaveToDisk),
     currentPlaybackRate: Math.max(0.5, Math.min(2.0, Number(settings.playerPlaybackRate ?? 1.0) || 1.0)),
     initialVolume: Math.max(0, Math.min(1, Number(settings.playerVolume ?? 0.9))),
     initialMuted: Boolean(settings.playerMuted),
@@ -83,6 +85,7 @@ export function createInitialConfigs(settings = {}) {
     autoScaleFont: Boolean(settings.danmakuAutoScaleFont),
     merge: settings.danmakuMerge !== false,
     mergeWindowSec: Number(settings.danmakuMergeWindowSec ?? 15),
+    heatmapEnabled: settings.danmakuHeatmapEnabled !== false,
     sourceBilibili: settings.danmakuSourceBilibili !== false,
     sourceAnimeko: settings.danmakuSourceAnimeko !== false,
     sourceTencent: settings.danmakuSourceTencent !== false,
@@ -272,6 +275,7 @@ export function buildPlayerShellHtml({
           </div>
 
           <div class="video-osd" id="video-osd"></div>
+          <div class="screenshot-flash" id="screenshot-flash" aria-hidden="true"></div>
 
           <button type="button" class="skip-op-pill hidden" id="skip-op-floating-btn" title="跳过片头 (S)">
             <span>跳过片头</span>
@@ -282,6 +286,7 @@ export function buildPlayerShellHtml({
           <div class="player-controls" id="player-controls">
             <div class="scrubber-wrap" id="scrubber-wrap">
               <div class="scrubber-hover-tip" id="scrubber-hover-tip">00:00</div>
+              <canvas id="danmaku-heatmap-canvas" class="scrubber-heatmap-canvas ${dmkConfig.heatmapEnabled ? '' : 'hidden'}" aria-hidden="true"></canvas>
               <div class="scrubber-track">
                 <div class="scrubber-rail">
                   <div class="scrubber-buffered" id="scrubber-buffered"></div>
@@ -353,6 +358,7 @@ export function buildPlayerShellHtml({
                         <label class="dmk-check-item"><input type="checkbox" id="dmk-follow-speed" ${dmkConfig.followSpeed ? 'checked' : ''} /> 跟随倍速</label>
                         <label class="dmk-check-item"><input type="checkbox" id="dmk-disable-color" ${dmkConfig.disableColor ? 'checked' : ''} /> 纯白模式</label>
                         <label class="dmk-check-item"><input type="checkbox" id="dmk-auto-scale" ${dmkConfig.autoScaleFont ? 'checked' : ''} /> 字号自适应</label>
+                        <label class="dmk-check-item"><input type="checkbox" id="dmk-heatmap-enabled" ${dmkConfig.heatmapEnabled ? 'checked' : ''} /> 高能进度条</label>
                       </div>
                     </div>
 
@@ -609,6 +615,34 @@ export function buildPlayerShellHtml({
                     <div style="display:flex;gap:6px">
                       <button type="button" class="btn btn-primary btn-sm" id="skip-save-btn" style="flex:1">保存本番记忆</button>
                       <button type="button" class="btn btn-sm" id="skip-reset-btn">恢复默认</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="popover-anchor ctrl-btn-split">
+                  <button class="ctrl-btn" id="ctrl-screenshot-btn" title="一键截图 (G)，Shift+G 切换模式" aria-label="一键截图">${icon('camera')}</button>
+                  <button class="ctrl-btn ctrl-split-caret" id="ctrl-screenshot-menu" title="截图模式与保存设置" aria-label="截图设置">▾</button>
+                  <div class="player-popover screenshot-popover hidden" id="screenshot-popover">
+                    <div class="sr-popover-header">
+                      <span class="sr-popover-title">一键截图</span>
+                      <span class="sr-metrics-bar active" id="screenshot-mode-badge">含弹幕/字幕</span>
+                    </div>
+                    <div class="sr-mode-list" style="margin-bottom:8px">
+                      <button type="button" class="sr-mode-item" data-shot-mode="composite">
+                        <span class="sr-mode-name">合成画面（视频 + 弹幕 + 字幕）</span>
+                        <span class="sr-mode-desc">按屏幕比例叠加当前弹幕与外挂字幕，适合分享名场面</span>
+                      </button>
+                      <button type="button" class="sr-mode-item" data-shot-mode="clean">
+                        <span class="sr-mode-name">纯净画面（仅视频 / 超分帧）</span>
+                        <span class="sr-mode-desc">不含弹幕和字幕，保留原始画质或实时超分细节</span>
+                      </button>
+                    </div>
+                    <label class="dmk-check-item" style="margin-bottom:10px">
+                      <input type="checkbox" id="screenshot-save-disk" />
+                      <span>截图同时保存到本地目录</span>
+                    </label>
+                    <div style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-primary btn-sm" id="screenshot-capture-now" style="flex:1">立即截图 (G)</button>
+                      <button type="button" class="btn btn-sm" id="screenshot-open-dir-btn">打开目录</button>
                     </div>
                   </div>
                 </div>

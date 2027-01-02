@@ -158,6 +158,22 @@ class SqliteBackend {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_offline_anime_ep
         ON offline_episodes (anime_id, episode_number);
 
+      CREATE TABLE IF NOT EXISTS anime_episode_watch (
+        anime_id TEXT PRIMARY KEY,
+        anime_title TEXT NOT NULL DEFAULT '',
+        cover TEXT DEFAULT '',
+        source_id TEXT DEFAULT '',
+        source_name TEXT DEFAULT '',
+        route_name TEXT DEFAULT '',
+        latest_episode REAL NOT NULL DEFAULT 0,
+        latest_episode_title TEXT DEFAULT '',
+        last_notified_episode REAL NOT NULL DEFAULT 0,
+        unseen_count INTEGER NOT NULL DEFAULT 0,
+        last_checked_at INTEGER NOT NULL DEFAULT 0,
+        last_notified_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+
       CREATE TABLE IF NOT EXISTS danmaku_bindings (
         anime_id TEXT NOT NULL,
         episode_number REAL NOT NULL,
@@ -871,6 +887,98 @@ class SqliteBackend {
 
   deleteOfflineEpisode(cacheId) {
     const res = this.db.prepare('DELETE FROM offline_episodes WHERE cache_id = ?').run(String(cacheId));
+    return res.changes > 0;
+  }
+
+  // ---- Per-Anime Episode Update Watch State ----
+  listEpisodeWatchStates() {
+    return this.db
+      .prepare('SELECT * FROM anime_episode_watch ORDER BY unseen_count DESC, updated_at DESC')
+      .all();
+  }
+
+  getEpisodeWatchState(animeId) {
+    if (!animeId) return null;
+    return this.db.prepare('SELECT * FROM anime_episode_watch WHERE anime_id = ?').get(String(animeId)) || null;
+  }
+
+  upsertEpisodeWatchState(row) {
+    const animeId = String(row?.anime_id || '').trim();
+    if (!animeId) return null;
+    const prev = this.getEpisodeWatchState(animeId);
+    const now = Date.now();
+    const merged = {
+      anime_id: animeId,
+      anime_title: String(row.anime_title ?? prev?.anime_title ?? ''),
+      cover: String(row.cover ?? prev?.cover ?? ''),
+      source_id: String(row.source_id ?? prev?.source_id ?? ''),
+      source_name: String(row.source_name ?? prev?.source_name ?? ''),
+      route_name: String(row.route_name ?? prev?.route_name ?? ''),
+      latest_episode: Math.max(0, Number(row.latest_episode ?? prev?.latest_episode ?? 0) || 0),
+      latest_episode_title: String(row.latest_episode_title ?? prev?.latest_episode_title ?? ''),
+      last_notified_episode: Math.max(0, Number(row.last_notified_episode ?? prev?.last_notified_episode ?? 0) || 0),
+      unseen_count: Math.max(0, Math.floor(Number(row.unseen_count ?? prev?.unseen_count ?? 0) || 0)),
+      last_checked_at: Math.max(0, Number(row.last_checked_at ?? prev?.last_checked_at ?? 0) || 0),
+      last_notified_at: Math.max(0, Number(row.last_notified_at ?? prev?.last_notified_at ?? 0) || 0),
+      updated_at: now,
+    };
+    this.db
+      .prepare(`
+        INSERT INTO anime_episode_watch (
+          anime_id, anime_title, cover, source_id, source_name, route_name,
+          latest_episode, latest_episode_title, last_notified_episode,
+          unseen_count, last_checked_at, last_notified_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(anime_id) DO UPDATE SET
+          anime_title = excluded.anime_title,
+          cover = excluded.cover,
+          source_id = excluded.source_id,
+          source_name = excluded.source_name,
+          route_name = excluded.route_name,
+          latest_episode = excluded.latest_episode,
+          latest_episode_title = excluded.latest_episode_title,
+          last_notified_episode = excluded.last_notified_episode,
+          unseen_count = excluded.unseen_count,
+          last_checked_at = excluded.last_checked_at,
+          last_notified_at = excluded.last_notified_at,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        merged.anime_id,
+        merged.anime_title,
+        merged.cover,
+        merged.source_id,
+        merged.source_name,
+        merged.route_name,
+        merged.latest_episode,
+        merged.latest_episode_title,
+        merged.last_notified_episode,
+        merged.unseen_count,
+        merged.last_checked_at,
+        merged.last_notified_at,
+        merged.updated_at
+      );
+    return this.getEpisodeWatchState(animeId);
+  }
+
+  markEpisodeWatchSeen(animeId, seenEpisode = null) {
+    const existing = this.getEpisodeWatchState(animeId);
+    if (!existing) return null;
+    const nextNotified = Math.max(
+      Number(existing.last_notified_episode || 0),
+      Number(existing.latest_episode || 0),
+      Number(seenEpisode || 0) || 0
+    );
+    return this.upsertEpisodeWatchState({
+      ...existing,
+      last_notified_episode: nextNotified,
+      unseen_count: 0,
+    });
+  }
+
+  deleteEpisodeWatchState(animeId) {
+    const res = this.db.prepare('DELETE FROM anime_episode_watch WHERE anime_id = ?').run(String(animeId));
     return res.changes > 0;
   }
 

@@ -526,6 +526,38 @@ export const api = {
   deleteOfflineEpisode: (cacheId) =>
     request(`/api/offline/${encodeURIComponent(cacheId)}`, { method: 'DELETE' }),
 
+  // Episode Update Watcher & Native Notifications
+  getEpisodeUpdates: (consume = false) =>
+    request(`/api/updates/episodes${consume ? '?consume=1' : ''}`),
+  checkEpisodeUpdates: (opts = {}) =>
+    request('/api/updates/episodes/check', { method: 'POST', body: JSON.stringify(opts) }),
+  markEpisodeUpdateSeen: (animeId, episode = null) =>
+    request(`/api/updates/episodes/${encodeURIComponent(animeId)}/seen`, {
+      method: 'POST',
+      body: JSON.stringify(episode !== null ? { episode } : {}),
+    }).catch(() => null),
+  getTestEpisodeNotification: () =>
+    request('/api/updates/episodes/test', { method: 'POST' }),
+
+  // Screenshot Local Disk Save
+  saveScreenshotPng: async (blob, fileName = 'animer-screenshot.png') => {
+    const token = getApiToken();
+    const resp = await fetch('/api/screenshots/save', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Filename': encodeURIComponent(fileName),
+        ...(token ? { 'X-Animer-Token': token } : {}),
+      },
+      body: blob,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data;
+  },
+  openScreenshotsDir: () =>
+    request('/api/screenshots/open-dir', { method: 'POST' }),
+
   // Settings & Data Management
   getSettings: () => cachedRequest('settings', '/api/settings', 60 * 1000),
   updateSettings: (patch) =>

@@ -19,7 +19,7 @@ import {
 import { bindSyncSecurityController } from './settings/syncSecurityController.js';
 import { bindUpdateController } from './settings/updateController.js';
 
-export const FALLBACK_APP_VERSION = '1.8.17';
+export const FALLBACK_APP_VERSION = '1.9.0';
 
 export async function renderSettingsView(container, app = null, params = {}) {
   const navToken = app?.navSeq ?? 0;
@@ -397,6 +397,7 @@ export async function renderSettingsView(container, app = null, params = {}) {
       danmakuSourceDandan: container.querySelector('#set-dmk-src-dandan')?.checked !== false,
       danmakuChConvert: Number(container.querySelector('#set-dmk-chconvert')?.value ?? 1),
       danmakuMerge: container.querySelector('#set-dmk-merge')?.checked !== false,
+      danmakuHeatmapEnabled: container.querySelector('#set-dmk-heatmap')?.checked !== false,
       danmakuShieldRules: shieldRules,
       dandanplayBaseUrl: container.querySelector('#set-dandan-url')?.value.trim() || 'https://api.dandanplay.net',
       dandanplayAppId: container.querySelector('#set-dandan-appid')?.value.trim() || '',
@@ -419,6 +420,11 @@ export async function renderSettingsView(container, app = null, params = {}) {
       subtitleFontSize: Number(container.querySelector('#set-sub-font-size')?.value ?? 24),
       subtitleBgOpacity: Number(container.querySelector('#set-sub-bg-opacity')?.value ?? 0.45),
       subtitleExternalSync: container.querySelector('#set-sub-ext-sync')?.checked !== false,
+      episodeWatchEnabled: container.querySelector('#set-ep-watch-enabled')?.checked !== false,
+      episodeWatchIntervalMinutes: Math.max(30, Math.min(1440, Number(container.querySelector('#set-ep-watch-interval')?.value || 120))),
+      screenshotMode: container.querySelector('#set-screenshot-mode')?.value === 'clean' ? 'clean' : 'composite',
+      screenshotSaveToDisk: Boolean(container.querySelector('#set-screenshot-save-disk')?.checked),
+      screenshotDir: container.querySelector('#set-screenshot-dir')?.value.trim() || '',
       bangumiToken: container.querySelector('#set-bgm-token')?.value.trim() || '',
       bangumiAutoSync: Boolean(container.querySelector('#set-bgm-auto-sync')?.checked),
       bangumiSyncEpisodes: container.querySelector('#set-bgm-sync-eps')?.checked !== false,
@@ -491,6 +497,116 @@ export async function renderSettingsView(container, app = null, params = {}) {
       showToast(`测试出错：${err.message}`);
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // ---- Episode Watch Notification Controls & Screenshot Dir ----
+  const syncNotifPermHint = async () => {
+    const hintEl = container.querySelector('#set-ep-watch-perm-hint');
+    if (!hintEl) return;
+    if (typeof window.__ANIMER_NOTIFY_STATUS__ === 'function') {
+      try {
+        const st = await window.__ANIMER_NOTIFY_STATUS__();
+        if (st?.status === 'authorized') {
+          hintEl.textContent = 'macOS 系统通知权限已授予 · 点击通知可自动聚焦窗口并直达新集播放页';
+        } else if (st?.status === 'denied') {
+          hintEl.textContent = 'macOS 系统通知权限已关闭 · 请在「系统设置 → 通知 → Animer」重新开启';
+        } else if (st?.status === 'notDetermined') {
+          hintEl.textContent = '尚未申请 macOS 系统通知权限 · 点击右侧「请求通知权限」或「发送测试通知」授权';
+        }
+      } catch {
+        // ignore status check error
+      }
+    } else if (typeof window !== 'undefined' && 'Notification' in window) {
+      const p = window.Notification.permission;
+      hintEl.textContent =
+        p === 'granted'
+          ? '浏览器桌面通知已授权（在 Animer.app 客户端内将自动升级为 macOS 原生系统通知）'
+          : '当前为浏览器预览模式（点击「请求通知权限」或「发送测试通知」体验提醒；打包版客户端支持原生 macOS 通知）';
+    }
+  };
+  syncNotifPermHint();
+
+  container.querySelector('#btn-ep-watch-perm')?.addEventListener('click', async () => {
+    if (typeof window.__ANIMER_NOTIFY_REQUEST__ === 'function') {
+      const res = await window.__ANIMER_NOTIFY_REQUEST__();
+      await syncNotifPermHint();
+      showToast(
+        res?.granted
+          ? 'macOS 系统通知权限已开启'
+          : res?.error || '未获得系统通知权限，请在系统设置 → 通知 → Animer 中允许'
+      );
+      return;
+    }
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      const perm = await window.Notification.requestPermission();
+      await syncNotifPermHint();
+      showToast(perm === 'granted' ? '浏览器桌面通知权限已开启' : `通知权限状态：${perm}`);
+      return;
+    }
+    showToast('当前环境不支持系统通知，将自动降级为应用内提示');
+  });
+
+  container.querySelector('#btn-ep-watch-check')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '检测中…';
+    try {
+      await flushSave({ showManualToast: false, refreshNative: false });
+      const res = await api.checkEpisodeUpdates({ force: true });
+      const lastEl = container.querySelector('#set-ep-watch-last');
+      if (lastEl) lastEl.textContent = '刚刚';
+      if (typeof app?.updateLibraryUpdatesBadge === 'function') {
+        app.updateLibraryUpdatesBadge(res.unseenTotal || 0);
+      }
+      const n = (res.newUpdates || []).length;
+      if (n > 0 && typeof app?.dispatchEpisodeNotification === 'function') {
+        for (const item of res.newUpdates) {
+          await app.dispatchEpisodeNotification(item);
+        }
+      }
+      showToast(
+        n > 0
+          ? `检测完成：发现 ${n} 部在看番剧有新集更新`
+          : `检测完成：已核查 ${res.checkedCount || 0} 部在看番剧，暂无新集上架`
+      );
+    } catch (err) {
+      showToast(`检测失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即检测更新';
+    }
+  });
+
+  container.querySelector('#btn-ep-watch-test')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api.getTestEpisodeNotification();
+      if (res?.notification && typeof app?.dispatchEpisodeNotification === 'function') {
+        const delivery = await app.dispatchEpisodeNotification(res.notification);
+        await syncNotifPermHint();
+        if (delivery.channel === 'macos-native') {
+          showToast('已发送 macOS 原生系统测试通知（点击横幅可直达播放页）');
+        } else if (delivery.channel === 'web-notification') {
+          showToast('已发送桌面测试通知（点击通知可直达播放页）');
+        }
+      }
+    } catch (err) {
+      showToast(`发送测试通知失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelector('#btn-open-screenshots-dir')?.addEventListener('click', async () => {
+    try {
+      await flushSave({ showManualToast: false, refreshNative: false });
+      const res = await api.openScreenshotsDir();
+      if (res?.ok) showToast(`已在 Finder 中打开截图目录：${res.path}`);
+      else showToast(res?.path ? `截图目录：${res.path}` : '未能打开截图目录');
+    } catch (err) {
+      showToast(`打开失败：${err.message}`);
     }
   });
 

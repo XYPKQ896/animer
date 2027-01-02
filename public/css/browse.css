@@ -727,3 +727,21 @@
   padding-top: 12px;
   border-top: 1px solid var(--border-hairline);
 }
+
+/* New Episode Update Pill on Library Cards */
+.poster-update-pill {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  padding: 2.5px 8px;
+  border-radius: 7px;
+  background: rgba(16, 46, 26, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(48, 209, 88, 0.52);
+  color: #63f088;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42);
+}

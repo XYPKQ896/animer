@@ -463,6 +463,13 @@ export function bindPlayerControls(ctx) {
     ctrlPip?.classList.toggle('active', inPip);
     showOsd(inPip ? '已进入画中画' : '已退出画中画');
   });
+  const syncHeatmapWithVideo = () => {
+    if (!state.isDestroyed && Number.isFinite(video.duration) && video.duration > 5) {
+      ctx.heatmap?.setData(danmakuEngine?.getProcessedComments() || [], video.duration);
+    }
+  };
+  video.addEventListener('loadedmetadata', syncHeatmapWithVideo);
+  video.addEventListener('durationchange', syncHeatmapWithVideo);
   video.addEventListener('timeupdate', () => updateTimeUI());
   video.addEventListener('progress', () => updateTimeUI());
   video.addEventListener('waiting', () => scheduleBufferingOverlay('正在缓冲视频流…'));
@@ -530,16 +537,26 @@ export function bindPlayerControls(ctx) {
   const updateHoverTip = (ratio) => {
     if (!Number.isFinite(video.duration) || !video.duration) return;
     scrubberTip.style.left = `${ratio * 100}%`;
-    scrubberTip.textContent = formatTime(ratio * video.duration);
+    const timeText = formatTime(ratio * video.duration);
+    const density = ctx.heatmap?.getDensityAtRatio?.(ratio);
+    if (density?.isHighEnergy) {
+      scrubberTip.textContent = `${timeText} · 高能 ${density.count} 条`;
+    } else {
+      scrubberTip.textContent = timeText;
+    }
   };
   scrubberWrap.addEventListener('pointermove', (e) => {
     if (!Number.isFinite(video.duration) || !video.duration) return;
     const ratio = calcScrubRatio(e.clientX);
+    ctx.heatmap?.setHoverRatio?.(ratio);
     updateHoverTip(ratio);
     if (state.isScrubbing) {
       state.scrubRatio = ratio;
       renderScrubberRatio(ratio, ratio * video.duration, video.duration);
     }
+  });
+  scrubberWrap.addEventListener('pointerleave', () => {
+    if (!state.isScrubbing) ctx.heatmap?.setHoverRatio?.(null);
   });
   scrubberWrap.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !Number.isFinite(video.duration) || !video.duration) return;
@@ -676,6 +693,12 @@ export function bindPlayerControls(ctx) {
   bindDmkCheck('dmk-follow-speed', 'followSpeed', 'danmakuFollowSpeed');
   bindDmkCheck('dmk-disable-color', 'disableColor', 'danmakuDisableColor');
   bindDmkCheck('dmk-auto-scale', 'autoScaleFont', 'danmakuAutoScaleFont');
+  container.querySelector('#dmk-heatmap-enabled')?.addEventListener('change', (e) => {
+    dmkConfig.heatmapEnabled = Boolean(e.target.checked);
+    ctx.heatmap?.setEnabled(dmkConfig.heatmapEnabled);
+    if (dmkConfig.heatmapEnabled) syncHeatmapWithVideo();
+    api.updateSettings({ danmakuHeatmapEnabled: dmkConfig.heatmapEnabled }).catch(() => {});
+  });
   bindDmkCheck('dmk-merge', 'merge', 'danmakuMerge', true);
   bindDmkCheck('dmk-hide-scroll', 'hideScroll', 'danmakuHideScroll');
   bindDmkCheck('dmk-hide-top', 'hideTop', 'danmakuHideTop');
@@ -805,6 +828,15 @@ export function bindPlayerControls(ctx) {
       case 'C':
         e.preventDefault();
         ctx.subtitles?.toggleSubtitle();
+        break;
+      case 'g':
+      case 'G':
+        e.preventDefault();
+        if (e.shiftKey) {
+          ctx.screenshot?.toggleMode();
+        } else {
+          ctx.screenshot?.captureScreenshot();
+        }
         break;
       case 'u':
       case 'U': {

@@ -55,6 +55,83 @@ const app = {
     if (badge) badge.textContent = String(count);
   },
 
+  updateLibraryUpdatesBadge(count) {
+    const badge = document.getElementById('nav-library-updates');
+    if (!badge) return;
+    const n = Math.max(0, Number(count || 0));
+    if (n > 0) {
+      badge.textContent = n > 99 ? '99+' : `+${n}`;
+      badge.classList.remove('hidden');
+      badge.title = `${n} 部在看番剧有新集更新`;
+    } else {
+      badge.textContent = '';
+      badge.classList.add('hidden');
+    }
+  },
+
+  async dispatchEpisodeNotification(notif) {
+    if (!notif) return { delivered: false, channel: 'none' };
+    const openTarget = () => {
+      closeModal();
+      if (notif.animeId) {
+        api.markEpisodeUpdateSeen(notif.animeId, notif.episode || null);
+        this.navigate('player', {
+          id: notif.animeId,
+          ep: Number(notif.episode || 1),
+          sourceId: notif.sourceId || '',
+          routeName: notif.routeName || '',
+        });
+      }
+    };
+
+    if (typeof window.__ANIMER_NOTIFY__ === 'function') {
+      try {
+        const res = await window.__ANIMER_NOTIFY__({
+          id: notif.id || `animer-ep-${Date.now()}`,
+          title: notif.title || 'Animer 追番更新',
+          subtitle: notif.subtitle || '',
+          body: notif.body || '点击直达播放页',
+          animeId: String(notif.animeId || ''),
+          episode: Number(notif.episode || 1),
+          sourceId: String(notif.sourceId || ''),
+          routeName: String(notif.routeName || ''),
+        });
+        if (res?.ok) return { delivered: true, channel: 'macos-native', status: res.status };
+      } catch {
+        // fall through to Web Notification / Toast
+      }
+    }
+
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      try {
+        let perm = window.Notification.permission;
+        if (perm === 'default' && notif.isTest) {
+          perm = await window.Notification.requestPermission();
+        }
+        if (perm === 'granted') {
+          const n = new window.Notification(notif.title || 'Animer 追番更新', {
+            body: [notif.subtitle, notif.body].filter(Boolean).join(' · '),
+            icon: '/img/app-icon.png',
+          });
+          n.onclick = () => {
+            window.focus();
+            openTarget();
+          };
+          return { delivered: true, channel: 'web-notification', status: 'granted' };
+        }
+      } catch {
+        // fall through to Toast
+      }
+    }
+
+    showToast(`${notif.title}${notif.subtitle ? ` · ${notif.subtitle}` : ''}`, {
+      duration: 6500,
+      actionLabel: '立即观看',
+      onAction: openTarget,
+    });
+    return { delivered: true, channel: 'toast', status: 'fallback' };
+  },
+
   async navigate(route, params = {}, { pushHistory = true } = {}) {
     const navToken = ++this.navSeq;
     if (typeof this.currentTeardown === 'function') {
@@ -243,6 +320,33 @@ async function bootstrap() {
   };
   window.__ANIMER_NAV_BACK__ = () => app.goBack();
   window.__ANIMER_NAV_FORWARD__ = () => app.goForward();
+  window.__ANIMER_ON_NOTIFICATION_CLICK__ = (payload) => {
+    if (!payload || !payload.animeId) return;
+    closeModal();
+    api.markEpisodeUpdateSeen(payload.animeId, payload.episode || null).then((r) => {
+      if (r && typeof r.unseenTotal === 'number') app.updateLibraryUpdatesBadge(r.unseenTotal);
+    });
+    app.navigate('player', {
+      id: String(payload.animeId),
+      ep: Number(payload.episode || 1),
+      sourceId: String(payload.sourceId || ''),
+      routeName: String(payload.routeName || ''),
+    });
+  };
+  const pollEpisodeUpdates = async () => {
+    try {
+      const res = await api.getEpisodeUpdates(true);
+      app.updateLibraryUpdatesBadge(res?.unseenTotal || 0);
+      if (res?.enabled && Array.isArray(res.pendingNotifications)) {
+        for (const notif of res.pendingNotifications) {
+          await app.dispatchEpisodeNotification(notif);
+        }
+      }
+    } catch {
+      // ignore offline or transient poll error
+    }
+  };
+  window.__ANIMER_POLL_EPISODE_UPDATES__ = pollEpisodeUpdates;
   window.__ANIMER_ON_SYSTEM_WAKE__ = (phase) => {
     if (phase !== 'healthy') return;
     api
@@ -255,6 +359,7 @@ async function bootstrap() {
         if (txt) txt.textContent = `代理就绪 · ${health.storageEngine === 'sqlite' ? 'SQLite' : 'JSON'}`;
       })
       .catch(() => {});
+    pollEpisodeUpdates();
   };
 
   // Global macOS & Web shortcuts: Cmd+K search, Cmd+, settings, Cmd+[/] back/forward, Esc close modal
@@ -343,6 +448,8 @@ async function bootstrap() {
 
   // Silent background update check (never blocks startup or pops errors when offline)
   setTimeout(async () => {
+    pollEpisodeUpdates();
+    setInterval(pollEpisodeUpdates, 3 * 60 * 1000);
     try {
       const { settings } = await api.getSettings();
       if (settings.autoCheckUpdates === false) return;
