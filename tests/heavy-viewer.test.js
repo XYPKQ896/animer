@@ -270,7 +270,10 @@ test('Heavy-viewer API: skip markers, offline MP4/HLS cache + Range 206 + traver
     assert.equal(afterResp.status, 404);
   });
 
-  await t.test('3. Offline protected HLS (.m3u8) cache rewrites segments to local offline URLs', async () => {
+  await t.test('3. Offline protected HLS (.m3u8) cache rewrites segments to local offline URLs via async I/O', async (st) => {
+    const syncWriteSpy = st.mock.method(fs, 'writeFileSync');
+    const asyncWriteSpy = st.mock.method(fs.promises, 'writeFile');
+
     const startResp = await fetch(`${origin}/api/offline/download`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -291,6 +294,18 @@ test('Heavy-viewer API: skip markers, offline MP4/HLS cache + Range 206 + traver
     assert.equal(done.stream_type, 'hls');
     assert.equal(done.entry_file, 'playlist.m3u8');
     assert.ok(done.total_segments >= 1);
+
+    // Verify zero synchronous writes under offlineRoot; all segments + playlist.m3u8 written via fs.promises.writeFile
+    const offlinePrefix = app.offlineCacheService.offlineRoot;
+    const syncOfflineWrites = syncWriteSpy.mock.calls.filter((c) =>
+      String(c.arguments[0] || '').startsWith(offlinePrefix)
+    );
+    const asyncOfflineWrites = asyncWriteSpy.mock.calls
+      .map((c) => String(c.arguments[0] || ''))
+      .filter((p) => p.startsWith(offlinePrefix));
+    assert.equal(syncOfflineWrites.length, 0, 'HLS caching must not call fs.writeFileSync under offlineRoot');
+    assert.ok(asyncOfflineWrites.some((p) => path.basename(p).startsWith('seg_0000')));
+    assert.ok(asyncOfflineWrites.some((p) => path.basename(p) === 'playlist.m3u8'));
 
     const m3u8Text = await (await fetch(`${origin}${done.playUrl}`)).text();
     assert.ok(m3u8Text.includes('#EXTM3U'));

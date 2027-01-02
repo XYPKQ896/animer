@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.9.0)"
+        description: "Release version (e.g. 1.9.1)"
         required: false
-        default: "1.9.0"
+        default: "1.9.1"
   push:
     tags:
       - "v*"
@@ -35,7 +35,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.9.0' }}"
+            VER="${{ github.event.inputs.version || '1.9.1' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
@@ -108,11 +108,13 @@ jobs:
           X64_ZIP_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-x64.app.zip" | awk '{print $1}')"
           X64_ZIP_SIZE="$(stat -f%z "dist/Animer-${ANIMER_VERSION}-x64.app.zip")"
 
-          # 3. Lightweight Delta Hot-Update (~650 KB: src/ + public/ + sources/ + assets/ + package.json + .swift-sha256)
+          # 3. Lightweight Delta Hot-Update (~550 KB: src/ + public/ + sources/ + runtime assets/shaders/ + package.json + .swift-sha256)
           SWIFT_SHA="$(shasum -a 256 macos/AnimerApp.swift | awk '{print $1}')"
           DELTA_STAGE="${NODE_TMP}/delta-stage/animer"
           mkdir -p "$DELTA_STAGE"
           cp -R src public sources assets package.json "$DELTA_STAGE/"
+          rm -rf "$DELTA_STAGE/assets/demo" "$DELTA_STAGE/assets/icon/Animer-1024.png"
+          rmdir "$DELTA_STAGE/assets/icon" 2>/dev/null || true
           echo "$SWIFT_SHA" > "$DELTA_STAGE/.swift-sha256"
           ditto -c -k --sequesterRsrc --keepParent "$DELTA_STAGE" "dist/Animer-${ANIMER_VERSION}-delta.zip"
           DELTA_SHA="$(shasum -a 256 "dist/Animer-${ANIMER_VERSION}-delta.zip" | awk '{print $1}')"
@@ -241,6 +243,18 @@ jobs:
             exit 1
           fi
           wait "$SERVER_PID" || true
+          echo "==> Verifying slimmed delta.zip contents:"
+          DELTA_SMOKE="$(mktemp -d)"
+          ditto -xk "dist/Animer-${ANIMER_VERSION}-delta.zip" "$DELTA_SMOKE" || { rm -rf "$DELTA_SMOKE"; echo "::error::ditto failed to extract delta.zip"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/src/server.js" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing src/server.js"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/public/index.html" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing public/index.html"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/package.json" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing package.json"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/.swift-sha256" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing .swift-sha256"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/assets/shaders/animer-cas.glsl" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing assets/shaders/animer-cas.glsl"; exit 1; }
+          test -f "$DELTA_SMOKE/animer/assets/shaders/animer-anime4k.glsl" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip missing assets/shaders/animer-anime4k.glsl"; exit 1; }
+          test ! -e "$DELTA_SMOKE/animer/assets/demo" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip should exclude assets/demo"; exit 1; }
+          test ! -e "$DELTA_SMOKE/animer/assets/icon/Animer-1024.png" || { rm -rf "$DELTA_SMOKE"; echo "::error::delta.zip should exclude assets/icon/Animer-1024.png"; exit 1; }
+          rm -rf "$DELTA_SMOKE"
           echo "==> Smoke test PASSED"
 
       - name: Upload DMG, PKG, app.zip, delta.zip, and latest.json artifacts

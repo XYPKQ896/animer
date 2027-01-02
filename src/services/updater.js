@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -77,6 +77,122 @@ function applyMirrorPrefix(url, mirrorPrefix) {
   return `${normalized}${url}`;
 }
 
+export function buildSwiftcArgs(swiftSourcePath, outputBinaryPath, arch = process.arch) {
+  const swiftArch = arch === 'x64' || arch === 'x86_64' ? 'x86_64' : 'arm64';
+  return [
+    '-O',
+    '-target',
+    `${swiftArch}-apple-macosx13.0`,
+    '-framework',
+    'Cocoa',
+    '-framework',
+    'WebKit',
+    '-framework',
+    'UserNotifications',
+    swiftSourcePath,
+    '-o',
+    outputBinaryPath,
+  ];
+}
+
+export function parseCodesignInfo(output = '') {
+  const text = String(output || '');
+  if (!text.trim() || /code object is not signed at all/i.test(text)) {
+    return {
+      signed: false,
+      signatureType: 'unsigned',
+      isAdHoc: false,
+      isFormalSigned: false,
+      authority: '',
+      teamIdentifier: '',
+      hasHardenedRuntime: false,
+    };
+  }
+
+  const authorities = [];
+  for (const m of text.matchAll(/^Authority=(.+)$/gm)) {
+    const val = m[1].trim();
+    if (val && val !== '(unavailable)') {
+      authorities.push(val);
+    }
+  }
+  const primaryAuthority = authorities[0] || '';
+  const teamMatch = /^TeamIdentifier=(.+)$/m.exec(text);
+  const rawTeam = teamMatch ? teamMatch[1].trim() : '';
+  const teamIdentifier = rawTeam && !/^not set$/i.test(rawTeam) ? rawTeam : '';
+
+  const isAdHoc =
+    /^Signature=adhoc$/im.test(text) ||
+    /^CodeDirectory\b[^\n]*flags=[^\n]*\badhoc\b/im.test(text);
+  const hasHardenedRuntime = /^CodeDirectory\b[^\n]*flags=[^\n]*\bruntime\b/im.test(text);
+  const hasSignatureSize = /^Signature size=\d+/im.test(text);
+
+  if (isAdHoc) {
+    return {
+      signed: true,
+      signatureType: 'adhoc',
+      isAdHoc: true,
+      isFormalSigned: false,
+      authority: '',
+      teamIdentifier,
+      hasHardenedRuntime,
+    };
+  }
+
+  const isFormalSigned = Boolean(primaryAuthority || teamIdentifier || hasSignatureSize);
+  if (isFormalSigned) {
+    const isDeveloperId = /^Developer ID Application:/i.test(primaryAuthority);
+    return {
+      signed: true,
+      signatureType: isDeveloperId ? 'developer-id' : 'formal',
+      isAdHoc: false,
+      isFormalSigned: true,
+      authority: primaryAuthority,
+      teamIdentifier,
+      hasHardenedRuntime,
+    };
+  }
+
+  return {
+    signed: false,
+    signatureType: 'unknown',
+    isAdHoc: false,
+    isFormalSigned: false,
+    authority: '',
+    teamIdentifier: '',
+    hasHardenedRuntime,
+  };
+}
+
+export function detectMacAppSignature(
+  bundlePath,
+  { platform = process.platform, spawnSyncFn = spawnSync } = {}
+) {
+  const unavailable = {
+    signed: false,
+    signatureType: 'unavailable',
+    isAdHoc: false,
+    isFormalSigned: false,
+    authority: '',
+    teamIdentifier: '',
+    hasHardenedRuntime: false,
+  };
+  if (platform !== 'darwin' || !bundlePath || !fs.existsSync(bundlePath)) {
+    return unavailable;
+  }
+  try {
+    const res = spawnSyncFn('codesign', ['-dvv', bundlePath], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    if (res?.error) return unavailable;
+    const combined = `${res?.stdout || ''}\n${res?.stderr || ''}`;
+    return parseCodesignInfo(combined);
+  } catch {
+    return unavailable;
+  }
+}
+
 export function selectBestUpdatePackage({
   manifest = null,
   releaseAssets = [],
@@ -84,6 +200,7 @@ export function selectBestUpdatePackage({
   arch = process.arch,
   installMode = 'macos-app',
   mirrorPrefix = '',
+  isFormalSigned = false,
 } = {}) {
   const targetArch = arch === 'x64' || arch === 'x86_64' ? 'x64' : 'arm64';
   const list = Array.isArray(releaseAssets) ? releaseAssets : [];
@@ -160,8 +277,10 @@ export function selectBestUpdatePackage({
   const cleanLocalSwift = cleanHex(localSwiftSha);
   const cleanRemoteSwift = cleanHex(manifest?.swiftSha256);
   const swiftChanged = Boolean(cleanLocalSwift && cleanRemoteSwift && cleanLocalSwift !== cleanRemoteSwift);
+  const formalSignatureBlocked = installMode === 'macos-app' && Boolean(isFormalSigned);
   const deltaEligible = Boolean(
     deltaUrl &&
+      !formalSignatureBlocked &&
       (installMode === 'portable-dir' ||
         (cleanLocalSwift && cleanRemoteSwift && cleanLocalSwift === cleanRemoteSwift))
   );
@@ -183,6 +302,12 @@ export function selectBestUpdatePackage({
     deltaAvailable: Boolean(finalDeltaUrl),
     deltaEligible: useDelta,
     swiftChanged,
+    formalSigned: formalSignatureBlocked,
+    deltaBlockedReason: formalSignatureBlocked
+      ? 'formal-signature'
+      : swiftChanged
+        ? 'swift-changed'
+        : '',
     arch: targetArch,
   };
 }
@@ -326,12 +451,27 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
   const appRes = path.join(stagedApp, 'Contents', 'Resources', 'app');
   fs.mkdirSync(appRes, { recursive: true });
 
-  for (const item of ['src', 'public', 'sources', 'assets', 'package.json', '.swift-sha256']) {
+  for (const item of ['src', 'public', 'sources', 'package.json', '.swift-sha256']) {
     const srcItem = path.join(sourceTreeDir, item);
     if (!fs.existsSync(srcItem)) continue;
     const dstItem = path.join(appRes, item);
     fs.rmSync(dstItem, { recursive: true, force: true });
     fs.cpSync(srcItem, dstItem, { recursive: true });
+  }
+
+  // Merge assets/ per top-level entry so slimmed delta packages (only runtime assets like
+  // assets/shaders/) update those entries without deleting existing assets/demo/ or assets/icon/.
+  const srcAssets = path.join(sourceTreeDir, 'assets');
+  if (fs.existsSync(srcAssets) && fs.statSync(srcAssets).isDirectory()) {
+    const dstAssets = path.join(appRes, 'assets');
+    fs.mkdirSync(dstAssets, { recursive: true });
+    for (const entry of fs.readdirSync(srcAssets)) {
+      if (entry === '.DS_Store') continue;
+      const srcEntry = path.join(srcAssets, entry);
+      const dstEntry = path.join(dstAssets, entry);
+      fs.rmSync(dstEntry, { recursive: true, force: true });
+      fs.cpSync(srcEntry, dstEntry, { recursive: true });
+    }
   }
 
   // Update Info.plist version string if package.json version changed
@@ -361,23 +501,12 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
     const oldHash = fs.existsSync(hashFile) ? fs.readFileSync(hashFile, 'utf8').trim() : '';
     if (newHash !== oldHash) {
       try {
-        const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
-        execFileSync(
-          'swiftc',
-          [
-            '-O',
-            '-target',
-            `${arch}-apple-macosx13.0`,
-            '-framework',
-            'Cocoa',
-            '-framework',
-            'WebKit',
-            newSwift,
-            '-o',
-            path.join(stagedApp, 'Contents', 'MacOS', 'Animer'),
-          ],
-          { stdio: 'pipe' }
+        const swiftcArgs = buildSwiftcArgs(
+          newSwift,
+          path.join(stagedApp, 'Contents', 'MacOS', 'Animer'),
+          process.arch
         );
+        execFileSync('swiftc', swiftcArgs, { stdio: 'pipe' });
         fs.writeFileSync(hashFile, `${newHash}\n`, 'utf8');
       } catch {
         // Keep existing native shell binary if swiftc is not installed; JS/UI update still succeeds!
@@ -420,11 +549,33 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
 export function createUpdaterService(config, store) {
   const installInfo = detectInstallMode(config);
 
+  function detectCurrentSignature() {
+    if (installInfo.mode !== 'macos-app') {
+      return {
+        signed: false,
+        signatureType: 'unavailable',
+        isAdHoc: false,
+        isFormalSigned: false,
+        authority: '',
+        teamIdentifier: '',
+        hasHardenedRuntime: false,
+      };
+    }
+    if (typeof config?.detectAppSignature === 'function') {
+      return config.detectAppSignature(installInfo.bundlePath);
+    }
+    return detectMacAppSignature(installInfo.bundlePath);
+  }
+
+  const initialSig = detectCurrentSignature();
+
   let state = {
     status: 'idle', // idle | checking | available | up_to_date | downloading | staging | ready | applying | error
     currentVersion: config.version,
     installMode: installInfo.mode,
     bundlePath: installInfo.bundlePath,
+    signatureType: initialSig.signatureType,
+    isFormalSigned: Boolean(initialSig.isFormalSigned),
     latest: null,
     progress: 0,
     downloadedBytes: 0,
@@ -441,6 +592,8 @@ export function createUpdaterService(config, store) {
       currentVersion: state.currentVersion,
       installMode: state.installMode,
       bundlePath: state.bundlePath,
+      signatureType: state.signatureType,
+      isFormalSigned: Boolean(state.isFormalSigned),
       latest: state.latest,
       progress: state.progress,
       downloadedBytes: state.downloadedBytes,
@@ -479,6 +632,9 @@ export function createUpdaterService(config, store) {
       const swiftShaPath = path.join(installInfo.appDir, '.swift-sha256');
       const localSwiftSha = fs.existsSync(swiftShaPath) ? fs.readFileSync(swiftShaPath, 'utf8').trim() : '';
       const targetArch = config.arch || process.arch;
+      const sigInfo = detectCurrentSignature();
+      state.signatureType = sigInfo.signatureType;
+      state.isFormalSigned = Boolean(sigInfo.isFormalSigned);
 
       if (manifestUrl) {
         if (!isHttpUrl(manifestUrl)) throw new Error('自定义更新清单地址必须以 http:// 或 https:// 开头');
@@ -492,6 +648,7 @@ export function createUpdaterService(config, store) {
           arch: targetArch,
           installMode: installInfo.mode,
           mirrorPrefix,
+          isFormalSigned: sigInfo.isFormalSigned,
         });
         latestInfo = {
           version: String(data.version || '').replace(/^v/i, ''),
@@ -555,6 +712,7 @@ export function createUpdaterService(config, store) {
           arch: targetArch,
           installMode: installInfo.mode,
           mirrorPrefix,
+          isFormalSigned: sigInfo.isFormalSigned,
         });
         const fallbackUrl =
           selected.downloadUrl ||
@@ -611,6 +769,16 @@ export function createUpdaterService(config, store) {
 
     // If running inside an installed macOS Animer.app and given a source zip, build a complete staged Animer.app!
     if (installInfo.mode === 'macos-app' && payload.kind === 'source-tree') {
+      const sigInfo = detectCurrentSignature();
+      state.signatureType = sigInfo.signatureType;
+      state.isFormalSigned = Boolean(sigInfo.isFormalSigned);
+      if (sigInfo.isFormalSigned) {
+        const err = new Error(
+          '当前 Animer.app 使用正式证书签名（如 Apple Developer ID），为避免破坏公证状态与系统通知权限，已跳过增量覆写与 ad-hoc 重签，请改用完整 Animer-*.app.zip 或 .dmg 更新包。'
+        );
+        err.code = 'FORMAL_SIGNATURE_REQUIRES_FULL_APP';
+        throw err;
+      }
       const stageAppRoot = path.join(workDir, 'staged-app');
       fs.mkdirSync(stageAppRoot, { recursive: true });
       stagedPath = stageNewMacAppFromSource(installInfo.bundlePath, payload.path, stageAppRoot);
@@ -631,8 +799,20 @@ export function createUpdaterService(config, store) {
     return getStatus();
   }
 
-  async function downloadAndStage({ downloadUrl = '', assetName = '', expectedSha256 = '', preferFull = false } = {}) {
-    const useFullOverride = Boolean(preferFull && !downloadUrl && state.latest?.fullDownloadUrl);
+  async function downloadAndStage({
+    downloadUrl = '',
+    assetName = '',
+    expectedSha256 = '',
+    preferFull = false,
+    _isFallbackRetry = false,
+  } = {}) {
+    const sigInfo = detectCurrentSignature();
+    state.signatureType = sigInfo.signatureType;
+    state.isFormalSigned = Boolean(sigInfo.isFormalSigned);
+    const forceFullForFormalSig = installInfo.mode === 'macos-app' && Boolean(sigInfo.isFormalSigned);
+    const useFullOverride = Boolean(
+      (preferFull || forceFullForFormalSig) && !downloadUrl && state.latest?.fullDownloadUrl
+    );
     const targetUrl = downloadUrl || (useFullOverride ? state.latest.fullDownloadUrl : state.latest?.downloadUrl) || '';
     if (!isHttpUrl(targetUrl)) {
       throw new Error('缺少有效的更新包下载地址');
@@ -690,6 +870,21 @@ export function createUpdaterService(config, store) {
       });
     } catch (err) {
       fs.rmSync(workDir, { recursive: true, force: true });
+      if (
+        err?.code === 'FORMAL_SIGNATURE_REQUIRES_FULL_APP' &&
+        !_isFallbackRetry &&
+        state.latest?.fullDownloadUrl &&
+        state.latest.fullDownloadUrl !== targetUrl
+      ) {
+        state.message = '检测到当前应用为正式签名，已自动回退下载完整安装包…';
+        return downloadAndStage({
+          downloadUrl: state.latest.fullDownloadUrl,
+          assetName: state.latest.fullAssetName,
+          expectedSha256: state.latest.fullSha256,
+          preferFull: true,
+          _isFallbackRetry: true,
+        });
+      }
       state.status = 'error';
       state.error = err.message;
       state.message = `下载更新失败：${err.message}`;
@@ -797,12 +992,21 @@ TARGET=${shellQuote(targetDir)}
 SRC=${shellQuote(srcDir)}
 WORKDIR=${shellQuote(workDir)}
 
-for item in src public sources assets scripts macos package.json README.md; do
+for item in src public sources scripts macos package.json README.md; do
   if [ -e "$SRC/$item" ]; then
     rm -rf "$TARGET/$item"
     cp -R "$SRC/$item" "$TARGET/$item"
   fi
 done
+if [ -d "$SRC/assets" ]; then
+  mkdir -p "$TARGET/assets"
+  for asset_entry in "$SRC/assets"/*; do
+    [ -e "$asset_entry" ] || continue
+    base_name="$(basename "$asset_entry")"
+    rm -rf "$TARGET/assets/$base_name"
+    cp -R "$asset_entry" "$TARGET/assets/$base_name"
+  done
+fi
 rm -rf "$WORKDIR"
 kill -TERM ${nodePid} 2>/dev/null || true
 `;

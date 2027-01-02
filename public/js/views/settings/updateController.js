@@ -103,6 +103,7 @@ export function bindUpdateController({ container, initialUpdateStatus }) {
               <div class="settings-label" style="color:var(--accent-text);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span>发现新版本 v${escapeHtml(s.latest.version)}</span>
                 ${isDelta ? '<span class="tag tag-ok" style="font-size:11px">轻量增量热更新 · 免重下 40 MB 运行时</span>' : ''}
+                ${!isDelta && s.latest.deltaBlockedReason === 'formal-signature' ? '<span class="tag tag-blue" style="font-size:11px">正式签名应用 · 自动使用完整包以保留公证与通知权限</span>' : ''}
               </div>
               <div class="settings-hint">
                 安装包：<code>${escapeHtml(s.latest.assetName || '自动匹配')}</code>

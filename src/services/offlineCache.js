@@ -185,7 +185,7 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
     }
     if (Array.isArray(comments) && comments.length > 0) {
       const target = path.join(cacheDir, 'danmaku.json');
-      fs.writeFileSync(
+      await fs.promises.writeFile(
         target,
         JSON.stringify({
           savedAt: Date.now(),
@@ -259,7 +259,7 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
         out.end();
       });
 
-      fs.renameSync(partPath, finalPath);
+      await fs.promises.rename(partPath, finalPath);
       return {
         entryFile,
         totalBytes: downloadedBytes,
@@ -345,7 +345,9 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
           throw new Error(`分片下载失败 (${current.localName}: HTTP ${r.status})`);
         }
         const buf = Buffer.from(await r.arrayBuffer());
-        fs.writeFileSync(path.join(cacheDir, current.localName), buf);
+        if (signal.aborted) throw new Error('下载已取消');
+        await fs.promises.writeFile(path.join(cacheDir, current.localName), buf, { signal });
+        if (signal.aborted) throw new Error('下载已取消');
         downloadedBytes += buf.length;
         if (current.isSegment) {
           downloadedSegments += 1;
@@ -364,9 +366,10 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
     const concurrency = Math.min(HLS_CONCURRENCY, Math.max(1, downloadTasks.length));
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
+    if (signal.aborted) throw new Error('下载已取消');
     const localPlaylist = rewritePlaylistToLocal(rawPlaylist, playlistUrl, urlToLocalFile, cacheId);
     const playlistBuf = Buffer.from(localPlaylist, 'utf8');
-    fs.writeFileSync(path.join(cacheDir, 'playlist.m3u8'), playlistBuf);
+    await fs.promises.writeFile(path.join(cacheDir, 'playlist.m3u8'), playlistBuf, { signal });
     downloadedBytes += playlistBuf.length;
 
     return {
