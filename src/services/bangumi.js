@@ -560,14 +560,14 @@ export function createBangumiService(config, store) {
             10000
           );
           if (!legacyResp.ok) throw new Error(`Bangumi search HTTP ${resp.status}`);
-          const legacyData = await legacyResp.json();
+          const legacyData = /** @type {any} */ (await legacyResp.json());
           const items = (legacyData.list || []).map(normalizeSubjectCard);
           const result = { source: 'bangumi', offline: false, total: legacyData.results || items.length, items };
           store.setCache(cacheKey, result, 15 * 60 * 1000);
           return result;
         }
 
-        const data = await resp.json();
+        const data = /** @type {any} */ (await resp.json());
         const items = (data.data || []).map(normalizeSubjectCard);
         const result = { source: 'bangumi', offline: false, total: data.total || items.length, items };
         store.setCache(cacheKey, result, 15 * 60 * 1000);
@@ -623,8 +623,8 @@ export function createBangumiService(config, store) {
     ]);
 
     if (!subResp.ok) throw new Error(`Bangumi subject HTTP ${subResp.status}`);
-    const rawSub = await subResp.json();
-    const rawEps = epResp.ok ? await epResp.json() : { data: [] };
+    const rawSub = /** @type {any} */ (await subResp.json());
+    const rawEps = /** @type {any} */ (epResp.ok ? await epResp.json() : { data: [] });
 
     const base = normalizeSubjectCard(rawSub);
     const episodes = (rawEps.data || []).map((ep) => ({
@@ -743,7 +743,7 @@ export function createBangumiService(config, store) {
       10000
     );
     if (!resp.ok) throw new Error(`Bangumi discover HTTP ${resp.status}`);
-    const data = await resp.json();
+    const data = /** @type {any} */ (await resp.json());
     const items = (data.data || []).map(normalizeSubjectCard);
     const result = {
       source: 'bangumi',

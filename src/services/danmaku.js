@@ -177,7 +177,7 @@ export function createDanmakuService(config, store) {
     const errors = [];
     for (const s of settled) {
       if (s.animes?.length) animes.push(...s.animes);
-      if (s.error) errors.push(s.error);
+      if ('error' in s && s.error) errors.push(s.error);
     }
     return { animes, errors };
   }
@@ -538,7 +538,7 @@ export function createDanmakuService(config, store) {
     if (provider === 'dandanplay' || (includeMainland && dandanConfigured)) {
       tasks.push(
         dandanplay
-          .searchEpisodes('葬送的芙莉莲', 1)
+          .searchEpisodes('葬送的芙莉莲', '1')
           .then((res) => {
             const n = (res.animes || []).length;
             return {
@@ -556,7 +556,9 @@ export function createDanmakuService(config, store) {
       );
     }
 
-    const checks = await Promise.all(tasks);
+    const checks = /** @type {Array<{ provider: string, ok: boolean, message: string, needsCredentials?: boolean }>} */ (
+      await Promise.all(tasks)
+    );
     const anyOk = checks.some((c) => c.ok);
     const needsCredentials = checks.some((c) => c.needsCredentials);
     return {

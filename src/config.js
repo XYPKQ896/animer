@@ -22,6 +22,12 @@ function resolveDefaultDataDir() {
   return path.join(ROOT_DIR, 'data');
 }
 
+/**
+ * Builds the normalized runtime configuration object.
+ *
+ * @param {Record<string, any>} [overrides]
+ * @returns {import('./types/animer.d.ts').AnimerConfig}
+ */
 export function createConfig(overrides = {}) {
   const dataDir = overrides.dataDir ? path.resolve(overrides.dataDir) : resolveDefaultDataDir();
   const userSourcesDir = overrides.userSourcesDir
@@ -40,7 +46,7 @@ export function createConfig(overrides = {}) {
 
   return {
     appName: 'Animer',
-    version: '1.9.1',
+    version: '1.10.0',
     host,
     port,
     apiToken: overrides.apiToken || process.env.ANIMER_API_TOKEN || crypto.randomBytes(24).toString('hex'),
@@ -60,10 +66,13 @@ export function createConfig(overrides = {}) {
     icloudBackupDir: overrides.icloudBackupDir || process.env.ANIMER_ICLOUD_DIR || '',
     appBundlePath: overrides.appBundlePath || process.env.ANIMER_APP_BUNDLE || '',
     detectAppSignature: typeof overrides.detectAppSignature === 'function' ? overrides.detectAppSignature : null,
+    ipcSocketDir: overrides.ipcSocketDir || '',
+    externalPlayerPollIntervalMs: Number(overrides.externalPlayerPollIntervalMs || 0),
+    externalPlayerStartupTimeoutMs: Number(overrides.externalPlayerStartupTimeoutMs || 0),
     parentPid: Number(overrides.parentPid || process.env.ANIMER_PARENT_PID || 0),
     bangumiBaseUrl: overrides.bangumiBaseUrl || process.env.BANGUMI_API_BASE || 'https://api.bgm.tv',
     githubApiBase: overrides.githubApiBase || 'https://api.github.com',
-    bangumiUserAgent: 'XYPKQ896/animer/1.9.1 (https://github.com/XYPKQ896/animer)',
+    bangumiUserAgent: 'XYPKQ896/animer/1.10.0 (https://github.com/XYPKQ896/animer)',
     dandanplayBaseUrl: overrides.dandanplayBaseUrl || process.env.DANDANPLAY_API_BASE || 'https://api.dandanplay.net',
     bilibiliApiBase: overrides.bilibiliApiBase || process.env.BILIBILI_API_BASE || 'https://api.bilibili.com',
     bilibiliCommentBase: overrides.bilibiliCommentBase || process.env.BILIBILI_COMMENT_BASE || 'https://comment.bilibili.com',

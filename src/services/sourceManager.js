@@ -766,6 +766,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     }
     if (safeName.endsWith('.source.mjs')) {
       if (!isScriptPluginsAllowed()) {
+        /** @type {import('../types/animer.d.ts').HttpError} */
         const err = new Error(
           '安全策略当前禁止保存或执行自定义 JS 脚本源（.source.mjs）。请先在「设置 → 账号与云同步」开启「允许执行自定义 JS 脚本动漫源」。'
         );
@@ -773,6 +774,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
         throw err;
       }
       if (!confirmScriptRisk) {
+        /** @type {import('../types/animer.d.ts').HttpError} */
         const err = new Error('保存 .source.mjs 脚本源前须显式确认脚本风险（confirmScriptRisk: true）');
         err.statusCode = 400;
         throw err;
@@ -780,6 +782,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     }
     const contentStr = String(content ?? '');
     if (Buffer.byteLength(contentStr, 'utf8') > 512 * 1024) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('规则文件内容不能超过 512 KB');
       err.statusCode = 413;
       throw err;
@@ -793,6 +796,7 @@ export function createSourceManager(config, store, proxyService, getServerOrigin
     const baseDir = path.resolve(config.userSourcesDir);
     const targetPath = path.resolve(baseDir, safeName);
     if (!targetPath.startsWith(`${baseDir}${path.sep}`)) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('非法文件路径');
       err.statusCode = 400;
       throw err;

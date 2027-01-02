@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "strictNullChecks": false,
+    "noImplicitThis": true,
+    "strictBindCallApply": true,
+    "noFallthroughCasesInSwitch": true,
+    "alwaysStrict": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/types/**/*.d.ts",
+    "src/config.js",
+    "src/utils/http.js",
+    "src/utils/ssrf.js",
+    "src/utils/logger.js",
+    "src/utils/subjectMeta.js",
+    "src/db/storeShared.js",
+    "src/db/store.js",
+    "src/db/jsonFallbackBackend.js",
+    "src/services/proxy.js",
+    "src/services/proxy/m3u8Rewriter.js",
+    "src/services/proxy/imageProxy.js",
+    "src/services/externalPlayer.js",
+    "src/services/updater.js",
+    "src/services/offlineCache.js",
+    "src/routes/mediaRoutes.js",
+    "src/routes/sourceRoutes.js",
+    "src/routes/userDataRoutes.js",
+    "src/server.js"
+  ],
+  "exclude": ["node_modules", "dist", "data"]
+}

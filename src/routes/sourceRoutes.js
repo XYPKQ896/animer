@@ -1,5 +1,11 @@
 import { readJsonBody, sendError, sendJson } from '../utils/http.js';
 
+/**
+ * Creates REST handlers for anime source plugins, smart-matching, health patrol, and community imports.
+ *
+ * @param {{ config: import('../types/animer.d.ts').AnimerConfig, store: import('../types/animer.d.ts').AnimerStore, sourceManager: any, sourcePatrolService: any, ruleImporter: any, externalPlayerService: import('../types/animer.d.ts').ExternalPlayerService }} deps
+ * @returns {import('../types/animer.d.ts').RouteHandler}
+ */
 export function createSourceRoutes({
   config,
   store,

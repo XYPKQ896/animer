@@ -267,7 +267,7 @@ export function createBilibiliProvider({ config, store }) {
       );
       parseSetCookieHeaders(spiResp, jar);
       if (spiResp.ok) {
-        const spi = await spiResp.json().catch(() => null);
+        const spi = /** @type {any} */ (await spiResp.json().catch(() => null));
         if (spi?.data?.b_3) jar.set('buvid3', spi.data.b_3);
         if (spi?.data?.b_4) jar.set('buvid4', spi.data.b_4);
       }
@@ -309,7 +309,7 @@ export function createBilibiliProvider({ config, store }) {
     if (!resp.ok) {
       throw new Error(`获取 B站 WBI 密钥失败 (HTTP ${resp.status})`);
     }
-    const data = await resp.json();
+    const data = /** @type {any} */ (await resp.json());
     // /nav returns code=-101 when unauthenticated, while STILL providing valid data.wbi_img keys!
     const imgUrl = data?.data?.wbi_img?.img_url || '';
     const subUrl = data?.data?.wbi_img?.sub_url || '';
@@ -328,6 +328,11 @@ export function createBilibiliProvider({ config, store }) {
     return cachedWbiKeys;
   }
 
+  /**
+   * @param {string} url
+   * @param {{ needCookie?: boolean, forceRefreshCookie?: boolean }} [opts]
+   * @returns {Promise<any>}
+   */
   async function fetchBilibiliJson(url, { needCookie = false, forceRefreshCookie = false } = {}) {
     const headers = {
       'User-Agent': DEFAULT_USER_AGENT,
@@ -341,17 +346,20 @@ export function createBilibiliProvider({ config, store }) {
     }
     const resp = await fetchWithTimeout(url, { headers }, 9000);
     if (!resp.ok) {
+      /** @type {any} */
       const err = new Error(`B站接口返回 HTTP ${resp.status}`);
       err.httpStatus = resp.status;
       throw err;
     }
-    const data = await resp.json();
+    const data = /** @type {any} */ (await resp.json());
     if (data && data.code !== undefined && data.code !== 0) {
+      /** @type {any} */
       const err = new Error(data.message || `B站接口错误码 ${data.code}`);
       err.biliCode = Number(data.code);
       throw err;
     }
     if (data?.data?.v_voucher) {
+      /** @type {any} */
       const err = new Error('B站触发风控校验 (v_voucher / -352)');
       err.biliCode = -352;
       throw err;

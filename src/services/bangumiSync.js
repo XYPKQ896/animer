@@ -129,7 +129,7 @@ export function createBangumiSyncService(config, store, logger = null) {
           error: `Bangumi 认证服务返回 HTTP ${resp.status}`,
         };
       }
-      const data = await resp.json();
+      const data = /** @type {any} */ (await resp.json());
       const user = {
         id: Number(data.id || 0),
         username: String(data.username || ''),
@@ -177,7 +177,7 @@ export function createBangumiSyncService(config, store, logger = null) {
         if (offset === 0) throw new Error(`拉取 Bangumi 剧集列表失败 (HTTP ${resp.status})`);
         break;
       }
-      const data = await resp.json();
+      const data = /** @type {any} */ (await resp.json());
       const rows = Array.isArray(data?.data) ? data.data : [];
       for (const ep of rows) {
         if (!ep?.id) continue;
@@ -204,6 +204,7 @@ export function createBangumiSyncService(config, store, logger = null) {
     }
     const token = getToken();
     if (!token) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('未配置 Bangumi Access Token');
       err.statusCode = 400;
       throw err;
@@ -220,6 +221,7 @@ export function createBangumiSyncService(config, store, logger = null) {
       9000
     );
     if (!resp.ok) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error(`推送 Bangumi 收藏状态失败 (HTTP ${resp.status})`);
       err.statusCode = resp.status === 401 || resp.status === 403 ? 401 : 502;
       throw err;
@@ -235,6 +237,7 @@ export function createBangumiSyncService(config, store, logger = null) {
     }
     const token = getToken();
     if (!token) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('未配置 Bangumi Access Token');
       err.statusCode = 400;
       throw err;
@@ -259,6 +262,7 @@ export function createBangumiSyncService(config, store, logger = null) {
       9000
     );
     if (!resp.ok) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error(`同步 Bangumi 点格子失败 (HTTP ${resp.status})`);
       err.statusCode = resp.status === 401 || resp.status === 403 ? 401 : 502;
       throw err;
@@ -302,7 +306,7 @@ export function createBangumiSyncService(config, store, logger = null) {
       if (!resp.ok) {
         throw new Error(`拉取 Bangumi 收藏列表失败 (HTTP ${resp.status})`);
       }
-      const data = await resp.json();
+      const data = /** @type {any} */ (await resp.json());
       const rows = Array.isArray(data?.data) ? data.data : [];
       for (const entry of rows) {
         if (!entry?.subject_id) continue;
@@ -318,6 +322,7 @@ export function createBangumiSyncService(config, store, logger = null) {
     const safeDir = ['pull', 'push', 'both'].includes(direction) ? direction : 'both';
     const token = getToken();
     if (!token) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('请先在「设置 → Bangumi 账号双向同步」中填写个人 Access Token');
       err.statusCode = 400;
       throw err;
@@ -325,6 +330,7 @@ export function createBangumiSyncService(config, store, logger = null) {
 
     const auth = await getAuthStatus({ forceRefresh: true });
     if (!auth.connected || !auth.user?.username) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error(auth.error || 'Bangumi Token 验证失败，请检查令牌是否有效');
       err.statusCode = 401;
       throw err;

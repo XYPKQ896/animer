@@ -467,6 +467,7 @@ export function createStatsService(config, store, bangumiService = null, logger 
         weekday: dt.getDay(),
         month: dt.getMonth() + 1,
         dayOfMonth: dt.getDate(),
+        level: 0,
       });
     }
     const levelThreshold = Math.max(2400, maxDaySec); // 40+ min scales smoothly

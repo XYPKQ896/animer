@@ -19,7 +19,7 @@ import {
 import { bindSyncSecurityController } from './settings/syncSecurityController.js';
 import { bindUpdateController } from './settings/updateController.js';
 
-export const FALLBACK_APP_VERSION = '1.9.1';
+export const FALLBACK_APP_VERSION = '1.10.0';
 
 export async function renderSettingsView(container, app = null, params = {}) {
   const navToken = app?.navSeq ?? 0;

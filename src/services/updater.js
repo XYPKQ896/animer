@@ -77,6 +77,14 @@ function applyMirrorPrefix(url, mirrorPrefix) {
   return `${normalized}${url}`;
 }
 
+/**
+ * Builds swiftc CLI arguments for recompiling the native macOS shell.
+ *
+ * @param {string} swiftSourcePath
+ * @param {string} outputBinaryPath
+ * @param {string} [arch]
+ * @returns {string[]}
+ */
 export function buildSwiftcArgs(swiftSourcePath, outputBinaryPath, arch = process.arch) {
   const swiftArch = arch === 'x64' || arch === 'x86_64' ? 'x86_64' : 'arm64';
   return [
@@ -95,6 +103,12 @@ export function buildSwiftcArgs(swiftSourcePath, outputBinaryPath, arch = proces
   ];
 }
 
+/**
+ * Parses `codesign -dvv` stderr output into a normalized signature descriptor.
+ *
+ * @param {string} [output]
+ * @returns {import('../types/animer.d.ts').AppCodeSignInfo}
+ */
 export function parseCodesignInfo(output = '') {
   const text = String(output || '');
   if (!text.trim() || /code object is not signed at all/i.test(text)) {
@@ -164,10 +178,18 @@ export function parseCodesignInfo(output = '') {
   };
 }
 
+/**
+ * Detects the code-signing posture of an installed macOS `.app` bundle.
+ *
+ * @param {string} bundlePath
+ * @param {{ platform?: string, spawnSyncFn?: typeof spawnSync }} [opts]
+ * @returns {import('../types/animer.d.ts').AppCodeSignInfo}
+ */
 export function detectMacAppSignature(
   bundlePath,
   { platform = process.platform, spawnSyncFn = spawnSync } = {}
 ) {
+  /** @type {import('../types/animer.d.ts').AppCodeSignInfo} */
   const unavailable = {
     signed: false,
     signatureType: 'unavailable',
@@ -193,6 +215,12 @@ export function detectMacAppSignature(
   }
 }
 
+/**
+ * Selects the optimal update package (lightweight delta vs architecture-matched full bundle).
+ *
+ * @param {{ manifest?: Record<string, any> | null, releaseAssets?: any[], localSwiftSha?: string, arch?: string, installMode?: string, mirrorPrefix?: string, isFormalSigned?: boolean }} [opts]
+ * @returns {import('../types/animer.d.ts').UpdateSelectionResult}
+ */
 export function selectBestUpdatePackage({
   manifest = null,
   releaseAssets = [],
@@ -546,6 +574,14 @@ function stageNewMacAppFromSource(currentBundlePath, sourceTreeDir, stageRoot) {
   return stagedApp;
 }
 
+/**
+ * Creates the in-app self-updater service supporting GitHub Releases, custom manifests,
+ * delta hot-updates, formal-signature preservation, and rollback-safe bundle swaps.
+ *
+ * @param {import('../types/animer.d.ts').AnimerConfig} config
+ * @param {import('../types/animer.d.ts').AnimerStore} store
+ * @returns {import('../types/animer.d.ts').UpdaterService}
+ */
 export function createUpdaterService(config, store) {
   const installInfo = detectInstallMode(config);
 
@@ -641,7 +677,7 @@ export function createUpdaterService(config, store) {
         await assertSafeUpstreamUrl(manifestUrl, ssrfOpts);
         const resp = await fetchWithTimeout(manifestUrl, { headers: { Accept: 'application/json' } }, 10000);
         if (!resp.ok) throw new Error(`拉取更新清单失败 (HTTP ${resp.status})`);
-        const data = await resp.json();
+        const data = /** @type {any} */ (await resp.json());
         const selected = selectBestUpdatePackage({
           manifest: data,
           localSwiftSha,
@@ -681,7 +717,7 @@ export function createUpdaterService(config, store) {
         if (!resp.ok) {
           throw new Error(`GitHub Release 接口返回 HTTP ${resp.status}`);
         }
-        const release = await resp.json();
+        const release = /** @type {any} */ (await resp.json());
         const releaseAssets = Array.isArray(release.assets) ? release.assets : [];
 
         // Best-effort fetch sibling latest.json so we get deltaUrl, swiftSha256, x64 URLs, and SHA-256 digests
@@ -773,6 +809,7 @@ export function createUpdaterService(config, store) {
       state.signatureType = sigInfo.signatureType;
       state.isFormalSigned = Boolean(sigInfo.isFormalSigned);
       if (sigInfo.isFormalSigned) {
+        /** @type {import('../types/animer.d.ts').HttpError} */
         const err = new Error(
           '当前 Animer.app 使用正式证书签名（如 Apple Developer ID），为避免破坏公证状态与系统通知权限，已跳过增量覆写与 ad-hoc 重签，请改用完整 Animer-*.app.zip 或 .dmg 更新包。'
         );

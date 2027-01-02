@@ -20,9 +20,10 @@
    - 支持换源换线路保留当前进度、倍速（`0.5×–2.0×`）、宽屏/全屏、全套键盘快捷键及**精确到秒的断点续播**
    - **一键截图直出剪贴板（`G` / `Shift + G`）**：支持「纯净画面（兼容 WebGL 超分画布）」与「合成画面（叠加当前帧弹幕与外挂字幕）」双模式；原生 macOS 客户端经 `NSPasteboard` 直接写入系统剪贴板，并支持可选同步保存到本地目录
    - **追番更新检测与 macOS 原生通知**：低频轮询「在看」番剧的新集上架（带去重与单番冷却节流），通过 `UNUserNotificationCenter` 推送系统横幅通知并点亮更新角标，点击通知自动聚焦窗口直达新集播放页
-4. **外置播放器联动（IINA / mpv）**
+4. **外置播放器联动（IINA / mpv）与进度双向回传**
    - 自动探测本机已安装的 **IINA**（`iina-cli` / `IINA.app`）与 **mpv**（`/opt/homebrew/bin/mpv` 等）
-   - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题与防盗链请求头
+   - 一键调用外置播放器播放当前剧集，默认通过本地代理流传入，自动继承当前秒数、标题、超分着色器、音质预设、外挂字幕与防盗链请求头
+   - 启动 `mpv` / `iina-cli` 时自动挂载临时 Unix Domain Socket（`--input-ipc-server`），低频轮询播放进度并自动回写本地观看历史、更新追番统计，达到完播阈值自动触发 Bangumi 进度同步，播放器退出后自动清理临时 Socket 与定时器
 5. **独立弹幕支持（大陆优先免配置四引擎 + 巴哈姆特兜底 + 弹弹play API v2）**
    - **开箱即用大陆优先**：免配置依次匹配 **B站（WBI 签名 + Protobuf 兜底）→ Animeko 大陆公益弹幕库（Bangumi ID 精确匹配，覆盖 B站未引进日漫）→ 腾讯视频 → 爱奇艺**，未命中再由巴哈姆特动画疯兜底；设置中支持一键切换「**仅大陆弹幕**」（完全屏蔽台湾巴哈姆特）
    - **Kazumi 同款管理能力**：支持 `BiliBili / Animeko / 腾讯视频 / 爱奇艺 / Gamer 巴哈 / 弹弹play` 独立开关、相同弹幕滑动窗口合并（`×N` 计数）、关键词与 `/正则/` 屏蔽词库、两级选番选集与**跨集固定弹幕源**、弹幕搜索历史及粘贴直链（`B站 BV/ep/ss`、`bgm.tv/ep/...`、`v.qq.com`、`iqiyi.com`、`ani.gamer.com.tw`）一键直载
@@ -49,13 +50,13 @@ npm run install:macos
 1. 生成 Retina 高清 macOS 应用图标（`AppIcon.icns`）；
 2. 将当前 Node 运行时内嵌进 `Animer.app`（**打包后不再依赖系统 Node，可复制到任意 Apple Silicon Mac 直接运行**）；
 3. 安装到 **`/Applications/Animer.app`**（可直接在「启动台 Launchpad / 聚焦搜索 Spotlight / 程序坞 Dock」打开）；
-4. 同步在 `dist/` 生成可分享的 **`Animer-1.9.1-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
+4. 同步在 `dist/` 生成可分享的 **`Animer-1.10.0-arm64.dmg`** 拖拽安装包，并自动启动 Animer。
 
 ### 方式二：单独打包 `.dmg` 或 `.pkg` 安装文件
 
 ```bash
-npm run package:dmg   # 生成 dist/Animer-1.9.1-arm64.dmg（双击拖入「应用程序」）
-npm run package:pkg   # 生成 dist/Animer-1.9.1-arm64.pkg（双击向导式安装）
+npm run package:dmg   # 生成 dist/Animer-1.10.0-arm64.dmg（双击拖入「应用程序」）
+npm run package:pkg   # 生成 dist/Animer-1.10.0-arm64.pkg（双击向导式安装）
 ```
 
 > 也可以直接推送到 GitHub，通过内置的 `.github/workflows/release-macos.yml` 在云端 `macos-15` 自动构建 **Apple Silicon (`arm64`)**、**Intel (`x64`)** 安装包与约 **650 KB** 的轻量增量热更新包（`*-delta.zip`）。如需消除首次安装的 Gatekeeper 拦截提示，只需在仓库 Secrets 中配置 Apple Developer ID 与公证凭据（`APPLE_CERT_P12_BASE64`、`APPLE_CERT_PASSWORD`、`APPLE_SIGN_IDENTITY`、`APPLE_NOTARY_APPLE_ID`、`APPLE_NOTARY_TEAM_ID`、`APPLE_NOTARY_PASSWORD`），CI 将自动完成 Hardened Runtime 签名与 Apple 公证（Notarization + Staple）。
@@ -158,8 +159,9 @@ animer/
 └── tests/                        # 后端自动化集成测试
 ```
 
-运行测试：
+运行测试与零构建静态类型检查（JSDoc + `tsc --noEmit`）：
 
 ```bash
+npm run typecheck
 npm test
 ```

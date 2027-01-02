@@ -516,6 +516,7 @@ class SqliteBackend {
   // ---- Source States ----
   listSourceStates() {
     const rows = this.db.prepare('SELECT * FROM source_states').all();
+    /** @type {Record<string, import('../types/animer.d.ts').SourceStateRecord>} */
     const map = {};
     for (const row of rows) {
       map[row.source_id] = {
@@ -1409,6 +1410,12 @@ export function createJsonFallbackStore(jsonPath) {
   return new JsonFallbackBackend(jsonPath);
 }
 
+/**
+ * Creates the SQLite (or JSON fallback) persistence store.
+ *
+ * @param {{ dbPath?: string, jsonFallbackPath?: string }} config
+ * @returns {import('../types/animer.d.ts').AnimerStore}
+ */
 export function createStore(config) {
   if (sqliteModule && sqliteModule.DatabaseSync) {
     return new SqliteBackend(config.dbPath);

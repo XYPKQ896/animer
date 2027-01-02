@@ -14,6 +14,10 @@ import { guessMediaMime, inspectMediaPlaylist, rewriteM3u8 } from './proxy/m3u8R
  * supports byte-range seeking (206 Partial Content), and recursively rewrites HLS (.m3u8)
  * master playlists, media playlists, init maps (#EXT-X-MAP), encryption keys (#EXT-X-KEY),
  * alternate media renditions (#EXT-X-MEDIA), and media segments (.ts / .m4s / .mp4 / disguised).
+ *
+ * @param {Partial<import('../types/animer.d.ts').AnimerConfig>} [config]
+ * @param {{ getDemoAllowedPrefixes?: () => string[] }} [opts]
+ * @returns {import('../types/animer.d.ts').ProxyService}
  */
 export function createProxyService(config = {}, opts = {}) {
   const getDemoAllowedPrefixes =
@@ -435,8 +439,10 @@ export function createProxyService(config = {}, opts = {}) {
     const controller = new AbortController();
     activeAbortControllers.add(controller);
 
-    let resolveHeaders;
-    let rejectHeaders;
+    /** @type {(value: any) => void} */
+    let resolveHeaders = () => {};
+    /** @type {(reason?: any) => void} */
+    let rejectHeaders = () => {};
     const headersPromise = new Promise((resFn, rejFn) => {
       resolveHeaders = resFn;
       rejectHeaders = rejFn;
@@ -444,7 +450,8 @@ export function createProxyService(config = {}, opts = {}) {
     // Prevent unhandled rejection when background prefetch fails/aborts with no foreground waiter
     headersPromise.catch(() => {});
 
-    let resolveComplete;
+    /** @type {(value: any) => void} */
+    let resolveComplete = () => {};
     const completePromise = new Promise((resFn) => {
       resolveComplete = resFn;
     });

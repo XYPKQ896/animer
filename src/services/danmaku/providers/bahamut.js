@@ -122,7 +122,7 @@ export function createBahamutProvider({ config, store }) {
         9000
       );
       if (resp.ok) {
-        const json = await resp.json().catch(() => null);
+        const json = /** @type {any} */ (await resp.json().catch(() => null));
         const anime = json?.data?.anime;
         if (anime && !json?.error) {
           const cleanTitle = String(anime.title || '').replace(/\[\d+\]$/g, '').trim();

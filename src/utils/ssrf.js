@@ -7,7 +7,13 @@ const DNS_CACHE_TTL_MS = 60 * 1000;
 const DNS_CACHE_MAX = 500;
 const dnsCache = new Map(); // host -> { addresses: string[], expiresAt: number }
 
+/**
+ * @param {number} statusCode
+ * @param {string} message
+ * @returns {import('../types/animer.d.ts').HttpError}
+ */
 function makeHttpError(statusCode, message) {
+  /** @type {import('../types/animer.d.ts').HttpError} */
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
@@ -189,10 +195,16 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /**
  * Performs an HTTP(S) fetch with SSRF validation on the initial URL AND every redirect hop.
  * Prevents redirect-based SSRF (e.g. public URL -> 302 -> http://127.0.0.1 or cloud metadata).
+ *
+ * @param {string} url
+ * @param {Record<string, any>} [options]
+ * @param {number} [timeoutMs]
+ * @param {{ allowPrivate?: boolean, allowedLocalPrefixes?: string[], maxRedirects?: number }} [ssrfOpts]
  */
 export async function fetchSafeUpstream(url, options = {}, timeoutMs = 12000, ssrfOpts = {}) {
   const maxRedirects = Number.isInteger(ssrfOpts.maxRedirects) ? ssrfOpts.maxRedirects : 5;
   let currentUrl = String(url || '');
+  /** @type {Record<string, any>} */
   let currentOpts = {
     ...options,
     headers: options?.headers ? { ...options.headers } : {},

@@ -88,7 +88,7 @@ export function createAnimekoProvider({ config, store }) {
         if (offset === 0) throw new Error(`Bangumi 剧集接口返回 HTTP ${resp.status}`);
         break;
       }
-      const data = await resp.json();
+      const data = /** @type {any} */ (await resp.json());
       const rows = Array.isArray(data?.data) ? data.data : [];
       for (let i = 0; i < rows.length; i++) {
         const ep = rows[i];
@@ -118,7 +118,7 @@ export function createAnimekoProvider({ config, store }) {
       try {
         const subResp = await fetchWithTimeout(`${bangumiBase}/v0/subjects/${numId}`, { headers }, 6000);
         if (subResp.ok) {
-          const sub = await subResp.json().catch(() => null);
+          const sub = /** @type {any} */ (await subResp.json().catch(() => null));
           animeTitle = String(sub?.name_cn || sub?.name || '').trim();
         }
       } catch {
@@ -163,7 +163,7 @@ export function createAnimekoProvider({ config, store }) {
     if (!resp.ok) {
       throw new Error(`Bangumi 搜索接口返回 HTTP ${resp.status}`);
     }
-    const data = await resp.json();
+    const data = /** @type {any} */ (await resp.json());
     const rows = Array.isArray(data?.data) ? data.data : [];
     const scored = [];
     const seen = new Set();
@@ -227,7 +227,7 @@ export function createAnimekoProvider({ config, store }) {
           lastErr = new Error(`Animeko 节点返回 HTTP ${resp.status}`);
           continue;
         }
-        const json = await resp.json();
+        const json = /** @type {any} */ (await resp.json());
         if (!json || !Array.isArray(json.danmakuList)) {
           lastErr = new Error('Animeko 响应缺少 danmakuList');
           continue;

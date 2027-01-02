@@ -1,5 +1,11 @@
 import { readJsonBody, readTextBody, sendError, sendJson } from '../utils/http.js';
 
+/**
+ * Creates REST handlers for proxy, Bangumi metadata/sync, danmaku, and external players.
+ *
+ * @param {{ store: import('../types/animer.d.ts').AnimerStore, proxyService: import('../types/animer.d.ts').ProxyService, bangumiService: any, bangumiSyncService: any, danmakuService: any, externalPlayerService: import('../types/animer.d.ts').ExternalPlayerService, getServerOrigin: () => string }} deps
+ * @returns {import('../types/animer.d.ts').RouteHandler}
+ */
 export function createMediaRoutes({
   store,
   proxyService,
@@ -230,6 +236,10 @@ export function createMediaRoutes({
       sendJson(res, 200, externalPlayerService.detectPlayers());
       return true;
     }
+    if (pathname === '/api/external-players/sessions' && method === 'GET') {
+      sendJson(res, 200, { sessions: externalPlayerService.getActiveSessions() });
+      return true;
+    }
     if (pathname === '/api/external-players/launch' && method === 'POST') {
       const body = await readJsonBody(req, 5 * 1024 * 1024);
       const data = externalPlayerService.launch({
@@ -243,6 +253,7 @@ export function createMediaRoutes({
         superResMode: body.superResMode !== undefined ? body.superResMode : null,
         audioConfig: body.audioConfig !== undefined ? body.audioConfig : null,
         subtitle: body.subtitle || null,
+        tracking: body.tracking || null,
       });
       sendJson(res, 200, data);
       return true;

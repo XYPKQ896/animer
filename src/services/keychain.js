@@ -84,6 +84,7 @@ export function createKeychainService(config, logger = null, deps = {}) {
   function set(account, value) {
     const key = assertValidAccount(account);
     if (!isSupported()) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('当前系统环境不支持 macOS 钥匙串');
       err.statusCode = 400;
       throw err;
@@ -110,6 +111,7 @@ export function createKeychainService(config, logger = null, deps = {}) {
     } catch (err) {
       const msg = String(err.stderr || err.message || '写入钥匙串失败').trim();
       logger?.error('keychain', `写入钥匙串条目 ${key} 失败`, { message: msg });
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const wrapped = new Error(`写入 macOS 钥匙串失败：${msg}`);
       wrapped.statusCode = 500;
       throw wrapped;
@@ -117,6 +119,7 @@ export function createKeychainService(config, logger = null, deps = {}) {
 
     if (/SecKeychain|error:|not allowed|denied|failed|invalid/i.test(stderr)) {
       logger?.error('keychain', `写入钥匙串条目 ${key} 返回错误`, { message: stderr.trim() });
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const wrapped = new Error(`写入 macOS 钥匙串失败：${stderr.trim()}`);
       wrapped.statusCode = 500;
       throw wrapped;
@@ -178,6 +181,7 @@ export function createKeychainService(config, logger = null, deps = {}) {
   function setEnabled(store, enabled) {
     const wantEnable = Boolean(enabled);
     if (wantEnable && !isSupported()) {
+      /** @type {import('../types/animer.d.ts').HttpError} */
       const err = new Error('仅 macOS 环境支持系统钥匙串（/usr/bin/security）托管');
       err.statusCode = 400;
       throw err;

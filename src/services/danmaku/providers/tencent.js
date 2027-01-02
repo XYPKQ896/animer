@@ -67,6 +67,11 @@ export function createTencentProvider({ config, store }) {
   ).replace(/\/$/, '');
   const tencentDanmakuBase = (config.tencentDanmakuBase || 'https://dm.video.qq.com/barrage').replace(/\/$/, '');
 
+  /**
+   * @param {string} endpoint
+   * @param {any} [body]
+   * @returns {Promise<any>}
+   */
   async function fetchTencentJson(endpoint, body = null) {
     const headers = {
       'User-Agent': DEFAULT_USER_AGENT,

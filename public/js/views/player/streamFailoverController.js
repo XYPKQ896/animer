@@ -639,6 +639,22 @@ export function createStreamFailoverController(ctx) {
         superResMode: settings.superResExternalSync !== false ? srConfig.mode : 'off',
         audioConfig: settings.audioExternalSync !== false ? { ...audioConfig } : false,
         subtitle: settings.subtitleExternalSync !== false ? ctx.subtitles?.getExternalSubtitlePayload() : null,
+        tracking:
+          !state.isLocalMode && animeId && state.currentEpisode
+            ? {
+                animeId,
+                episodeNumber: Number(state.currentEpisode.number),
+                episodeTitle: state.currentEpisode.title || '',
+                animeTitle: anime.title || '',
+                animeTitleCn: anime.titleCn || '',
+                cover: anime.cover || '',
+                sourceId: state.currentSourceId || '',
+                sourceName: state.currentSourceName || '',
+                routeName: state.currentRoutes[state.currentRouteIndex]?.name || '',
+                streamUrl: state.currentEpisode.url || '',
+                totalEpisodes: Number(anime.totalEpisodes || state.playerFavRecord?.total_eps || 0),
+              }
+            : null,
       });
       if (res.ok) {
         showToast(res.message);

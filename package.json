@@ -1,6 +1,6 @@
 {
   "name": "animer",
-  "version": "1.9.1",
+  "version": "1.10.0",
   "description": "Lightweight, modern macOS (Apple Silicon) local anime viewer with Bangumi metadata, plugin sources, community rule importer, local streaming proxy, danmaku, and IINA/mpv integration.",
   "type": "module",
   "main": "src/server.js",
@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test tests/*.test.js",
+    "typecheck": "node scripts/typecheck.mjs",
     "build:macos": "bash scripts/build-macos-app.sh",
     "build:macos:standalone": "bash scripts/build-macos-app.sh --bundle-node",
     "install:macos": "bash scripts/install-macos.sh",

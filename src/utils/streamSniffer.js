@@ -117,6 +117,11 @@ function sniffFromHtml(html, pageUrl) {
   return null;
 }
 
+/**
+ * @param {string} pageUrl
+ * @param {any} ctx
+ * @param {{ headers?: Record<string, any>, maxHops?: number }} [opts]
+ */
 export async function sniffStreamFromPlayPage(pageUrl, ctx, { headers = {}, maxHops = 2 } = {}) {
   if (isDirectMediaUrl(pageUrl)) {
     return {

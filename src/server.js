@@ -161,6 +161,11 @@ function backfillCachedSubjectMeta(store) {
   return migrated;
 }
 
+/**
+ * Creates the Animer local HTTP server, SQLite/JSON store, streaming proxy, and background services.
+ *
+ * @param {Record<string, any>} [overrides]
+ */
 export async function createAppServer(overrides = {}) {
   const config = createConfig(overrides);
   const logger = createLogger({ dataDir: config.dataDir });
@@ -211,10 +216,14 @@ export async function createAppServer(overrides = {}) {
   const sourceManager = createSourceManager(config, store, proxyService, getServerOrigin);
   const ruleImporter = createRuleImporter(config, sourceManager);
   const danmakuService = createDanmakuService(config, store);
-  const externalPlayerService = createExternalPlayerService(store, config);
+  const icloudSyncService = createICloudSyncService(config, store, sourceManager, logger);
+  const externalPlayerService = createExternalPlayerService(store, config, {
+    bangumiSyncService,
+    icloudSyncService,
+    logger,
+  });
   const updaterService = createUpdaterService(config, store);
   const statsService = createStatsService(config, store, bangumiService, logger);
-  const icloudSyncService = createICloudSyncService(config, store, sourceManager, logger);
   const offlineCacheService = createOfflineCacheService(
     config,
     store,
@@ -231,7 +240,6 @@ export async function createAppServer(overrides = {}) {
   episodeWatcherService.reschedule();
 
   const handleMediaRoutes = createMediaRoutes({
-    config,
     store,
     proxyService,
     bangumiService,
@@ -265,6 +273,11 @@ export async function createAppServer(overrides = {}) {
     updaterService,
   });
 
+  /**
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('./types/animer.d.ts').AnimerResponse} res
+   * @param {URL} urlObj
+   */
   async function routeApi(req, res, urlObj) {
     const { pathname, searchParams } = urlObj;
     const method = req.method || 'GET';
@@ -437,7 +450,7 @@ export async function createAppServer(overrides = {}) {
     logger.info('server', `Animer v${config.version} listening on ${actualOrigin} (${store.engine}, ${process.platform}/${process.arch})`);
     return {
       origin: actualOrigin,
-      port: server.address().port,
+      port: boundPort,
       host: config.host,
     };
   }
@@ -458,6 +471,7 @@ export async function createAppServer(overrides = {}) {
     episodeWatcherService.close();
     sourcePatrolService.close();
     offlineCacheService.close();
+    externalPlayerService.close();
     icloudSyncService.close();
     proxyService.close();
     store.close();
@@ -504,7 +518,8 @@ if (isMain) {
     setTimeout(() => process.exit(1), 120);
   });
   process.on('unhandledRejection', (reason) => {
-    app.logger.error('process', `Unhandled rejection: ${reason?.stack || reason?.message || reason}`);
+    const errObj = /** @type {any} */ (reason);
+    app.logger.error('process', `Unhandled rejection: ${errObj?.stack || errObj?.message || reason}`);
     console.error('[Animer unhandledRejection]', reason);
   });
 

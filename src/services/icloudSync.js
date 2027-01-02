@@ -96,25 +96,31 @@ function readBackupSummary(filePath, fileName) {
   }
 }
 
+/**
+ * @param {number} statusCode
+ * @param {string} message
+ * @returns {import('../types/animer.d.ts').HttpError}
+ */
+function makeSyncError(statusCode, message) {
+  /** @type {import('../types/animer.d.ts').HttpError} */
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
 function validateCustomSyncDir(rawPath) {
   const s = String(rawPath || '').trim();
   if (!s) return '';
   if (s.includes('\0')) {
-    const err = new Error('同步目录路径包含非法字符');
-    err.statusCode = 400;
-    throw err;
+    throw makeSyncError(400, '同步目录路径包含非法字符');
   }
   const expanded = s.startsWith('~/') ? path.join(os.homedir(), s.slice(2)) : s;
   if (!path.isAbsolute(expanded)) {
-    const err = new Error('自定义同步目录必须为绝对路径（如 /Users/... 或 ~/...）');
-    err.statusCode = 400;
-    throw err;
+    throw makeSyncError(400, '自定义同步目录必须为绝对路径（如 /Users/... 或 ~/...）');
   }
   const resolved = path.resolve(expanded);
   if (FORBIDDEN_DIRS.has(resolved)) {
-    const err = new Error('不能将系统核心目录设置为同步目录');
-    err.statusCode = 400;
-    throw err;
+    throw makeSyncError(400, '不能将系统核心目录设置为同步目录');
   }
   return resolved;
 }
@@ -271,9 +277,7 @@ export function createICloudSyncService(config, store, sourceManager = null, log
   function backupNow({ reason = 'manual' } = {}) {
     const target = resolveSyncTarget();
     if (!target.available) {
-      const err = new Error(target.reason || '同步目录不可用');
-      err.statusCode = 400;
-      throw err;
+      throw makeSyncError(400, target.reason || '同步目录不可用');
     }
 
     const settings = store.getSettings();
@@ -348,51 +352,39 @@ export function createICloudSyncService(config, store, sourceManager = null, log
   async function restoreBackup({ snapshotName = '', mode = 'merge', allowScriptSources = null } = {}) {
     const target = resolveSyncTarget();
     if (!target.available) {
-      const err = new Error(target.reason || '同步目录不可用');
-      err.statusCode = 400;
-      throw err;
+      throw makeSyncError(400, target.reason || '同步目录不可用');
     }
 
     const cleanSnap = String(snapshotName || '').trim();
     let targetFile = path.join(target.syncDir, LATEST_FILENAME);
     if (cleanSnap && cleanSnap !== LATEST_FILENAME) {
       if (!SNAPSHOT_NAME_RE.test(cleanSnap) || path.basename(cleanSnap) !== cleanSnap) {
-        const err = new Error('无效的备份快照文件名');
-        err.statusCode = 400;
-        throw err;
+        throw makeSyncError(400, '无效的备份快照文件名');
       }
       targetFile = path.join(target.syncDir, SNAPSHOTS_DIRNAME, cleanSnap);
     }
 
     if (!fs.existsSync(targetFile)) {
-      const err = new Error('未找到对应的 iCloud 备份文件');
-      err.statusCode = 404;
-      throw err;
+      throw makeSyncError(404, '未找到对应的 iCloud 备份文件');
     }
 
     let envelope;
     try {
       envelope = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
     } catch {
-      const err = new Error('备份文件损坏或尚未从 iCloud 同步完成（JSON 解析失败）');
-      err.statusCode = 400;
-      throw err;
+      throw makeSyncError(400, '备份文件损坏或尚未从 iCloud 同步完成（JSON 解析失败）');
     }
 
     const payload = envelope?.payload && typeof envelope.payload === 'object' ? envelope.payload : envelope;
     const meta = envelope?.meta || {};
     if (!payload || typeof payload !== 'object' || (!Array.isArray(payload.favorites) && !Array.isArray(payload.watch_history))) {
-      const err = new Error('备份文件格式无效');
-      err.statusCode = 400;
-      throw err;
+      throw makeSyncError(400, '备份文件格式无效');
     }
 
     if (meta.sha256) {
       const actualHash = sha256Hex(JSON.stringify(payload));
       if (actualHash !== meta.sha256) {
-        const err = new Error('备份文件校验失败（SHA-256 不匹配），文件可能未完全同步或已被篡改');
-        err.statusCode = 400;
-        throw err;
+        throw makeSyncError(400, '备份文件校验失败（SHA-256 不匹配），文件可能未完全同步或已被篡改');
       }
     }
 

@@ -284,6 +284,10 @@ export function createIqiyiProvider({ config, store }) {
     }
   }
 
+  /**
+   * @param {string} endpoint
+   * @returns {Promise<any>}
+   */
   async function fetchIqiyiJson(endpoint) {
     const resp = await fetchWithTimeout(
       endpoint,

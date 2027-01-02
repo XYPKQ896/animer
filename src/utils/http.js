@@ -43,6 +43,10 @@ export function timingSafeTokenEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+/**
+ * @param {import('../types/animer.d.ts').AnimerResponse} res
+ * @param {{ origin?: string, allowAny?: boolean }} [opts]
+ */
 export function setCorsHeaders(res, { origin = '', allowAny = false } = {}) {
   if (allowAny) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -55,6 +59,12 @@ export function setCorsHeaders(res, { origin = '', allowAny = false } = {}) {
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
 }
 
+/**
+ * @param {import('../types/animer.d.ts').AnimerResponse} res
+ * @param {number} statusCode
+ * @param {any} payload
+ * @param {{ corsOrigin?: string }} [opts]
+ */
 export function sendJson(res, statusCode, payload, { corsOrigin = '' } = {}) {
   const effectiveOrigin = corsOrigin || res._animerCorsOrigin || '';
   setCorsHeaders(res, { origin: effectiveOrigin, allowAny: false });
@@ -69,6 +79,13 @@ export function sendJson(res, statusCode, payload, { corsOrigin = '' } = {}) {
   res.end(body);
 }
 
+/**
+ * @param {import('../types/animer.d.ts').AnimerResponse} res
+ * @param {number} statusCode
+ * @param {string} message
+ * @param {any} [details]
+ * @param {{ corsOrigin?: string }} [opts]
+ */
 export function sendError(res, statusCode, message, details = null, opts = {}) {
   sendJson(
     res,
@@ -81,6 +98,11 @@ export function sendError(res, statusCode, message, details = null, opts = {}) {
   );
 }
 
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [maxBytes]
+ * @returns {Promise<Record<string, any>>}
+ */
 export async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -183,7 +205,12 @@ export function isHttpUrl(value) {
   }
 }
 
+/**
+ * @param {Record<string, any>} [headers]
+ * @returns {Record<string, string>}
+ */
 export function sanitizeHeaderMap(headers = {}) {
+  /** @type {Record<string, string>} */
   const clean = {};
   if (!headers || typeof headers !== 'object') return clean;
   for (const [k, v] of Object.entries(headers)) {

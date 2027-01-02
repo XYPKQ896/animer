@@ -3,13 +3,304 @@ import Darwin
 import UserNotifications
 import WebKit
 
+/// URL & IP/DNS SSRF validator mirroring backend src/utils/ssrf.js for the offscreen WKWebView sniffer.
+enum SnifferUrlGuard {
+    static func normalizeHost(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("[") && s.hasSuffix("]") && s.count >= 2 {
+            s = String(s.dropFirst().dropLast())
+        }
+        if let zoneIdx = s.firstIndex(of: "%") {
+            s = String(s[..<zoneIdx])
+        }
+        while s.hasSuffix(".") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    static func isPrivateIpv4Octets(_ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32) -> Bool {
+        if a == 0 { return true } // 0.0.0.0/8
+        if a == 10 { return true } // 10.0.0.0/8 (RFC1918)
+        if a == 100 && b >= 64 && b <= 127 { return true } // 100.64.0.0/10 (CGNAT / Tailscale)
+        if a == 127 { return true } // 127.0.0.0/8 (loopback)
+        if a == 169 && b == 254 { return true } // 169.254.0.0/16 (link-local & cloud metadata)
+        if a == 172 && b >= 16 && b <= 31 { return true } // 172.16.0.0/12 (RFC1918)
+        if a == 192 && b == 0 && (c == 0 || c == 2) { return true } // 192.0.0.0/24, 192.0.2.0/24
+        if a == 192 && b == 168 { return true } // 192.168.0.0/16 (RFC1918)
+        if a == 198 && (b == 18 || b == 19) { return true } // 198.18.0.0/15 (benchmarking)
+        if a >= 224 { return true } // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+        _ = d
+        return false
+    }
+
+    static func parseIpv4Octets(_ host: String) -> (UInt32, UInt32, UInt32, UInt32)? {
+        var addr = in_addr()
+        guard inet_aton(host, &addr) != 0 else { return nil }
+        let ip = UInt32(bigEndian: addr.s_addr)
+        return ((ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff)
+    }
+
+    static func parseIpv6Bytes(_ host: String) -> [UInt8]? {
+        var addr6 = in6_addr()
+        guard inet_pton(AF_INET6, host, &addr6) == 1 else { return nil }
+        return withUnsafeBytes(of: &addr6) { Array($0) }
+    }
+
+    static func isPrivateIpv6Bytes(_ b: [UInt8]) -> Bool {
+        guard b.count == 16 else { return true }
+        let allZero = b.allSatisfy { $0 == 0 }
+        if allZero { return true } // ::
+        let prefix15Zero = b[0..<15].allSatisfy { $0 == 0 }
+        if prefix15Zero && b[15] == 1 { return true } // ::1
+
+        // ::ffff:0:0/96 (IPv4-mapped IPv6)
+        let prefix10Zero = b[0..<10].allSatisfy { $0 == 0 }
+        if prefix10Zero && b[10] == 0xff && b[11] == 0xff {
+            return isPrivateIpv4Octets(UInt32(b[12]), UInt32(b[13]), UInt32(b[14]), UInt32(b[15]))
+        }
+        // ::a.b.c.d (IPv4-compatible IPv6)
+        if b[0..<12].allSatisfy({ $0 == 0 }) {
+            return isPrivateIpv4Octets(UInt32(b[12]), UInt32(b[13]), UInt32(b[14]), UInt32(b[15]))
+        }
+        // 64:ff9b::/96 (NAT64 well-known prefix)
+        if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4..<12].allSatisfy({ $0 == 0 }) {
+            return isPrivateIpv4Octets(UInt32(b[12]), UInt32(b[13]), UInt32(b[14]), UInt32(b[15]))
+        }
+
+        if (b[0] & 0xfe) == 0xfc { return true } // fc00::/7 ULA private
+        if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 { return true } // fe80::/10 link-local
+        if b[0] == 0xff { return true } // ff00::/8 multicast
+        return false
+    }
+
+    static func isIpLiteral(_ rawHost: String) -> Bool {
+        let clean = normalizeHost(rawHost)
+        guard !clean.isEmpty else { return false }
+        return parseIpv4Octets(clean) != nil || parseIpv6Bytes(clean) != nil
+    }
+
+    static func isBlockedHostname(_ rawHost: String) -> Bool {
+        let clean = normalizeHost(rawHost)
+        if clean.isEmpty { return true }
+        if clean == "localhost"
+            || clean.hasSuffix(".localhost")
+            || clean.hasSuffix(".local")
+            || clean.hasSuffix(".internal")
+            || clean == "metadata"
+            || clean == "instance-data"
+            || clean == "metadata.google.internal"
+            || clean == "ip6-localhost"
+            || clean == "ip6-loopback" {
+            return true
+        }
+        if let v4 = parseIpv4Octets(clean) {
+            return isPrivateIpv4Octets(v4.0, v4.1, v4.2, v4.3)
+        }
+        if let v6 = parseIpv6Bytes(clean) {
+            return isPrivateIpv6Bytes(v6)
+        }
+        return false
+    }
+
+    static func isSafeUrlSync(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return false
+        }
+        guard let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return !isBlockedHostname(host)
+    }
+
+    static func resolvesToPrivateIp(_ rawHost: String) -> Bool {
+        let clean = normalizeHost(rawHost)
+        if isBlockedHostname(clean) { return true }
+        if isIpLiteral(clean) { return false }
+
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(clean, nil, &hints, &res) == 0, let head = res else {
+            return false
+        }
+        defer { freeaddrinfo(head) }
+
+        var ptr: UnsafeMutablePointer<addrinfo>? = head
+        while let cur = ptr {
+            if let sa = cur.pointee.ai_addr {
+                if cur.pointee.ai_family == AF_INET {
+                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+                    if isPrivateIpv4Octets((ip >> 24) & 0xff, (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff) {
+                        return true
+                    }
+                } else if cur.pointee.ai_family == AF_INET6 {
+                    var sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                    let bytes = withUnsafeBytes(of: &sin6.sin6_addr) { Array($0) }
+                    if isPrivateIpv6Bytes(bytes) {
+                        return true
+                    }
+                }
+            }
+            ptr = cur.pointee.ai_next
+        }
+        return false
+    }
+}
+
+/// Isolated navigation & UI delegate for the offscreen sniffer WKWebView.
+/// Enforces SSRF validation on every navigation/redirect, blocks downloads/popups/dialogs/file pickers/media capture.
+final class SnifferWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private let maxNavigations = 15
+    private var navigationCount = 0
+    private let validateUrlAsync: (URL, @escaping (Bool) -> Void) -> Void
+    private let onBlocked: (String) -> Void
+    private let onDirectMediaUrl: (String) -> Void
+    private let mediaUrlRegex = try? NSRegularExpression(
+        pattern: #"\.(m3u8|mp4|m4v|webm)(\?|$|#)"#,
+        options: [.caseInsensitive]
+    )
+
+    init(
+        validateUrlAsync: @escaping (URL, @escaping (Bool) -> Void) -> Void,
+        onBlocked: @escaping (String) -> Void,
+        onDirectMediaUrl: @escaping (String) -> Void
+    ) {
+        self.validateUrlAsync = validateUrlAsync
+        self.onBlocked = onBlocked
+        self.onDirectMediaUrl = onDirectMediaUrl
+    }
+
+    private func isMediaUrlString(_ str: String) -> Bool {
+        guard let re = mediaUrlRegex else { return false }
+        let range = NSRange(str.startIndex..<str.endIndex, in: str)
+        return re.firstMatch(in: str, options: [], range: range) != nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            onBlocked("Blocked download navigation in offscreen sniffer")
+            decisionHandler(.cancel)
+            return
+        }
+        navigationCount += 1
+        if navigationCount > maxNavigations {
+            onBlocked("Blocked excessive redirects (\(navigationCount)) in offscreen sniffer")
+            decisionHandler(.cancel)
+            return
+        }
+        guard let url = navigationAction.request.url, SnifferUrlGuard.isSafeUrlSync(url) else {
+            onBlocked("Blocked unsafe sniffer navigation URL: \(navigationAction.request.url?.absoluteString ?? "nil")")
+            decisionHandler(.cancel)
+            return
+        }
+        validateUrlAsync(url) { [weak self] isSafe in
+            if !isSafe {
+                self?.onBlocked("Blocked sniffer navigation resolving to private IP: \(url.host ?? url.absoluteString)")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if let respUrl = navigationResponse.response.url {
+            if !SnifferUrlGuard.isSafeUrlSync(respUrl) {
+                onBlocked("Blocked unsafe sniffer response URL: \(respUrl.absoluteString)")
+                decisionHandler(.cancel)
+                return
+            }
+            if !navigationResponse.canShowMIMEType {
+                let raw = respUrl.absoluteString
+                if isMediaUrlString(raw) {
+                    onDirectMediaUrl(raw)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        // Strictly forbid popup windows or opening external browser from offscreen sniffer
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(false)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(.deny)
+    }
+}
+
 final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var serverProcess: Process?
     private var snifferWebView: WKWebView?
+    private var snifferDelegate: SnifferWebViewDelegate?
     private var snifferRequestId: String?
     private var snifferTimeout: DispatchWorkItem?
+    private let snifferDnsLock = NSLock()
+    private var snifferDnsCache: [String: (safe: Bool, expiresAt: Date)] = [:]
     private var activityToken: NSObjectProtocol?
     private var isAlwaysOnTop: Bool = false
     private var pinMenuItem: NSMenuItem?
@@ -454,17 +745,70 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         if message.name == "animerSniffHit",
            let foundUrl = message.body as? String,
            !foundUrl.isEmpty {
-            finishMediaSniffer(url: foundUrl)
+            if let parsed = URL(string: foundUrl), SnifferUrlGuard.isSafeUrlSync(parsed) {
+                finishMediaSniffer(url: foundUrl)
+            } else {
+                appendNativeLog(level: "WARN", message: "Ignored unsafe sniffed media URL: \(foundUrl)")
+            }
+        }
+    }
+
+    private func validateSniffUrlAsync(_ url: URL, completion: @escaping (Bool) -> Void) {
+        guard SnifferUrlGuard.isSafeUrlSync(url), let rawHost = url.host else {
+            completion(false)
+            return
+        }
+        let host = SnifferUrlGuard.normalizeHost(rawHost)
+        if SnifferUrlGuard.isIpLiteral(host) {
+            completion(true)
+            return
+        }
+
+        let now = Date()
+        snifferDnsLock.lock()
+        if let hit = snifferDnsCache[host] {
+            if hit.expiresAt > now {
+                snifferDnsLock.unlock()
+                completion(hit.safe)
+                return
+            }
+            snifferDnsCache.removeValue(forKey: host)
+        }
+        snifferDnsLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let isSafe = !SnifferUrlGuard.resolvesToPrivateIp(host)
+            if let self = self {
+                self.snifferDnsLock.lock()
+                if self.snifferDnsCache.count >= 200 {
+                    self.snifferDnsCache.removeAll(keepingCapacity: true)
+                }
+                self.snifferDnsCache[host] = (safe: isSafe, expiresAt: Date().addingTimeInterval(60.0))
+                self.snifferDnsLock.unlock()
+            }
+            DispatchQueue.main.async {
+                completion(isSafe)
+            }
         }
     }
 
     private func teardownSniffer() {
         snifferTimeout?.cancel()
         snifferTimeout = nil
+        snifferDelegate = nil
         if let wv = snifferWebView {
-            wv.stopLoading()
-            wv.configuration.userContentController.removeScriptMessageHandler(forName: "animerSniffHit")
             snifferWebView = nil
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+            wv.stopLoading()
+            wv.pauseAllMediaPlayback(completionHandler: nil)
+            wv.closeAllMediaPresentations(completionHandler: nil)
+            wv.configuration.userContentController.removeAllUserScripts()
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: "animerSniffHit")
+            wv.loadHTMLString("", baseURL: nil)
+            wv.removeFromSuperview()
+            let dataStore = wv.configuration.websiteDataStore
+            dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
         }
     }
 
@@ -475,92 +819,168 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         teardownSniffer()
         snifferRequestId = id
 
-        guard let targetUrl = URL(string: pageUrl) else {
+        guard let targetUrl = URL(string: pageUrl), SnifferUrlGuard.isSafeUrlSync(targetUrl) else {
+            appendNativeLog(level: "WARN", message: "Blocked unsafe sniffer target URL: \(pageUrl)")
             finishMediaSniffer(url: nil)
             return
         }
-
-        let sniffCfg = WKWebViewConfiguration()
-        sniffCfg.websiteDataStore = .nonPersistent()
-        sniffCfg.mediaTypesRequiringUserActionForPlayback = []
-        sniffCfg.userContentController.add(self, name: "animerSniffHit")
-
-        let snifferJs = #"""
-        (function() {
-          if (window.__animerHooked) return;
-          window.__animerHooked = true;
-          var mediaRe = /\.(m3u8|mp4|m4v|webm)(\?|$|#)/i;
-          var badRe = /(doubleclick|googlesyndication|adservice|analytics|cnzz)/i;
-          var sent = false;
-          function report(u) {
-            if (sent || !u || typeof u !== 'string') return;
-            var abs = u;
-            try { abs = new URL(u, location.href).href; } catch (e) {}
-            if (!/^https?:\/\//i.test(abs)) return;
-            if (badRe.test(abs)) return;
-            if (mediaRe.test(abs)) {
-              sent = true;
-              try { window.webkit.messageHandlers.animerSniffHit.postMessage(abs); } catch (e) {}
-            }
-          }
-          var origFetch = window.fetch;
-          if (origFetch) {
-            window.fetch = function(input) {
-              var u = typeof input === 'string' ? input : (input && input.url);
-              report(u);
-              return origFetch.apply(this, arguments);
-            };
-          }
-          var origOpen = XMLHttpRequest.prototype.open;
-          XMLHttpRequest.prototype.open = function(method, url) {
-            report(url);
-            return origOpen.apply(this, arguments);
-          };
-          var origSetAttr = Element.prototype.setAttribute;
-          Element.prototype.setAttribute = function(name, value) {
-            if (name && String(name).toLowerCase() === 'src') report(String(value));
-            return origSetAttr.apply(this, arguments);
-          };
-          function scanDom() {
-            if (sent) return;
-            var nodes = document.querySelectorAll('video, source');
-            for (var i = 0; i < nodes.length; i++) {
-              report(nodes[i].currentSrc || nodes[i].src || nodes[i].getAttribute('src'));
-            }
-            if (window.performance && performance.getEntriesByType) {
-              var entries = performance.getEntriesByType('resource');
-              for (var j = 0; j < entries.length; j++) {
-                report(entries[j].name);
-              }
-            }
-          }
-          setInterval(scanDom, 450);
-          document.addEventListener('DOMContentLoaded', scanDom);
-        })();
-        """#
-
-        let hookScript = WKUserScript(source: snifferJs, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-        sniffCfg.userContentController.addUserScript(hookScript)
-
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 640), configuration: sniffCfg)
-        if let ua = headers["User-Agent"] ?? headers["user-agent"], !ua.isEmpty {
-            wv.customUserAgent = ua
-        }
-        snifferWebView = wv
-
-        var request = URLRequest(url: targetUrl)
-        for (k, v) in headers {
-            if k.lowercased() != "host" {
-                request.setValue(v, forHTTPHeaderField: k)
-            }
-        }
-        wv.load(request)
 
         let timeoutWork = DispatchWorkItem { [weak self] in
             self?.finishMediaSniffer(url: nil)
         }
         snifferTimeout = timeoutWork
         DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: timeoutWork)
+
+        validateSniffUrlAsync(targetUrl) { [weak self] isSafe in
+            guard let self = self, !self.isShuttingDown, self.snifferRequestId == id else {
+                return
+            }
+            guard isSafe else {
+                self.appendNativeLog(level: "WARN", message: "Blocked sniffer target resolving to private IP: \(targetUrl.host ?? pageUrl)")
+                self.finishMediaSniffer(url: nil)
+                return
+            }
+
+            let sniffCfg = WKWebViewConfiguration()
+            sniffCfg.websiteDataStore = .nonPersistent()
+            sniffCfg.mediaTypesRequiringUserActionForPlayback = []
+            sniffCfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+            sniffCfg.preferences.isElementFullscreenEnabled = false
+            sniffCfg.suppressesIncrementalRendering = true
+            sniffCfg.userContentController.add(self, name: "animerSniffHit")
+
+            let snifferJs = #"""
+            (function() {
+              if (window.__animerHooked) return;
+              window.__animerHooked = true;
+              var mediaRe = /\.(m3u8|mp4|m4v|webm)(\?|$|#)/i;
+              var badRe = /(doubleclick|googlesyndication|adservice|analytics|cnzz)/i;
+              var sent = false;
+              var scanTimer = null;
+
+              // Suppress background side effects (audio output, popups, dialogs, WebAudio)
+              try {
+                window.open = function() { return null; };
+                window.alert = function() {};
+                window.confirm = function() { return false; };
+                window.prompt = function() { return null; };
+                window.print = function() {};
+              } catch (e) {}
+              try {
+                var origAudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (origAudioCtx) {
+                  var SilentAudioCtx = function() {
+                    var ctx = new origAudioCtx();
+                    try { ctx.suspend(); } catch (e) {}
+                    return ctx;
+                  };
+                  if (window.AudioContext) window.AudioContext = SilentAudioCtx;
+                  if (window.webkitAudioContext) window.webkitAudioContext = SilentAudioCtx;
+                }
+              } catch (e) {}
+              function muteEl(el) {
+                if (!el) return;
+                try {
+                  el.muted = true;
+                  el.defaultMuted = true;
+                  el.volume = 0;
+                } catch (e) {}
+              }
+              try {
+                var origPlay = HTMLMediaElement.prototype.play;
+                if (origPlay) {
+                  HTMLMediaElement.prototype.play = function() {
+                    muteEl(this);
+                    return origPlay.apply(this, arguments);
+                  };
+                }
+              } catch (e) {}
+
+              function report(u) {
+                if (sent || !u || typeof u !== 'string') return;
+                var abs = u;
+                try { abs = new URL(u, location.href).href; } catch (e) {}
+                if (!/^https?:\/\//i.test(abs)) return;
+                if (badRe.test(abs)) return;
+                if (mediaRe.test(abs)) {
+                  sent = true;
+                  if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+                  try { window.webkit.messageHandlers.animerSniffHit.postMessage(abs); } catch (e) {}
+                }
+              }
+              var origFetch = window.fetch;
+              if (origFetch) {
+                window.fetch = function(input) {
+                  var u = typeof input === 'string' ? input : (input && input.url);
+                  report(u);
+                  return origFetch.apply(this, arguments);
+                };
+              }
+              var origOpen = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function(method, url) {
+                report(url);
+                return origOpen.apply(this, arguments);
+              };
+              var origSetAttr = Element.prototype.setAttribute;
+              Element.prototype.setAttribute = function(name, value) {
+                if (name && String(name).toLowerCase() === 'src') report(String(value));
+                return origSetAttr.apply(this, arguments);
+              };
+              function scanDom() {
+                if (sent) return;
+                var mediaNodes = document.querySelectorAll('video, audio');
+                for (var m = 0; m < mediaNodes.length; m++) {
+                  muteEl(mediaNodes[m]);
+                }
+                var nodes = document.querySelectorAll('video, source');
+                for (var i = 0; i < nodes.length; i++) {
+                  report(nodes[i].currentSrc || nodes[i].src || nodes[i].getAttribute('src'));
+                }
+                if (window.performance && performance.getEntriesByType) {
+                  var entries = performance.getEntriesByType('resource');
+                  for (var j = 0; j < entries.length; j++) {
+                    report(entries[j].name);
+                  }
+                }
+              }
+              scanTimer = setInterval(scanDom, 450);
+              document.addEventListener('DOMContentLoaded', scanDom);
+            })();
+            """#
+
+            let hookScript = WKUserScript(source: snifferJs, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            sniffCfg.userContentController.addUserScript(hookScript)
+
+            let delegate = SnifferWebViewDelegate(
+                validateUrlAsync: { [weak self] url, cb in
+                    guard let self = self else { cb(false); return }
+                    self.validateSniffUrlAsync(url, completion: cb)
+                },
+                onBlocked: { [weak self] msg in
+                    self?.appendNativeLog(level: "WARN", message: msg)
+                },
+                onDirectMediaUrl: { [weak self] mediaUrl in
+                    self?.finishMediaSniffer(url: mediaUrl)
+                }
+            )
+            self.snifferDelegate = delegate
+
+            let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 640), configuration: sniffCfg)
+            wv.navigationDelegate = delegate
+            wv.uiDelegate = delegate
+            if let ua = headers["User-Agent"] ?? headers["user-agent"], !ua.isEmpty {
+                wv.customUserAgent = ua
+            }
+            self.snifferWebView = wv
+
+            var request = URLRequest(url: targetUrl)
+            for (k, v) in headers {
+                if k.lowercased() != "host" {
+                    request.setValue(v, forHTTPHeaderField: k)
+                }
+            }
+            wv.load(request)
+        }
     }
 
     private func finishMediaSniffer(url: String?) {
@@ -1211,7 +1631,9 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         if let url = navigationAction.request.url,
            let host = url.host,
            host != "127.0.0.1" && host != "localhost" {
-            NSWorkspace.shared.open(url)
+            if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -1219,7 +1641,9 @@ final class AnimerAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = navigationAction.request.url {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
             NSWorkspace.shared.open(url)
         }
         return nil

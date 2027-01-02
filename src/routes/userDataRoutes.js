@@ -32,6 +32,13 @@ function isPngBuffer(buf) {
   );
 }
 
+/**
+ * Creates REST handlers for favorites, watch history, settings, updates, screenshots, offline cache,
+ * stats, diagnostics, keychain, iCloud sync, and the in-app updater.
+ *
+ * @param {{ config: import('../types/animer.d.ts').AnimerConfig, store: import('../types/animer.d.ts').AnimerStore, logger: import('../types/animer.d.ts').Logger, proxyService: import('../types/animer.d.ts').ProxyService, sourceManager: any, sourcePatrolService: any, episodeWatcherService: any, offlineCacheService: any, bangumiSyncService: any, statsService: any, keychainService: any, icloudSyncService: any, externalPlayerService: import('../types/animer.d.ts').ExternalPlayerService, updaterService: import('../types/animer.d.ts').UpdaterService }} deps
+ * @returns {import('../types/animer.d.ts').RouteHandler}
+ */
 export function createUserDataRoutes({
   config,
   store,

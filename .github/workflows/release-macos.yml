@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.9.1)"
+        description: "Release version (e.g. 1.10.0)"
         required: false
-        default: "1.9.1"
+        default: "1.10.0"
   push:
     tags:
       - "v*"
@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Run static type check (JSDoc + tsc --noEmit)
+        run: npm run typecheck
+
       - name: Run automated tests
         run: npm test
 
@@ -35,7 +38,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="${{ github.event.inputs.version || '1.9.1' }}"
+            VER="${{ github.event.inputs.version || '1.10.0' }}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 

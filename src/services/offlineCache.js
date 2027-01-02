@@ -22,7 +22,13 @@ export function makeOfflineCacheId(animeId, episodeNumber) {
   return `ep_${safeAnime}_${safeEp}`;
 }
 
+/**
+ * @param {number} statusCode
+ * @param {string} message
+ * @returns {import('../types/animer.d.ts').HttpError}
+ */
 function makeHttpError(statusCode, message) {
+  /** @type {import('../types/animer.d.ts').HttpError} */
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
@@ -232,7 +238,7 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (!out.write(buf)) {
             await new Promise((resolve, reject) => {
-              out.once('drain', resolve);
+              out.once('drain', () => resolve(undefined));
               out.once('error', reject);
             });
           }
@@ -254,7 +260,7 @@ export function createOfflineCacheService(config, store, sourceManager, danmakuS
       }
 
       await new Promise((resolve, reject) => {
-        out.on('finish', resolve);
+        out.on('finish', () => resolve(undefined));
         out.on('error', reject);
         out.end();
       });

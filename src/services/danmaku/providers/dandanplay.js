@@ -53,6 +53,7 @@ export function createDandanplayProvider({ store, getCredentials }) {
   async function requestDandan(apiPath, queryParams = {}) {
     const { baseUrl, appId, appSecret, isOfficialHost } = getCredentials();
     if (isOfficialHost && (!appId || !appSecret)) {
+      /** @type {import('../../../types/animer.d.ts').HttpError} */
       const err = new Error('未配置弹弹play AppId / AppSecret');
       err.code = 'MISSING_CREDENTIALS';
       throw err;
@@ -76,6 +77,7 @@ export function createDandanplayProvider({ store, getCredentials }) {
 
     if (resp.status === 401 || resp.status === 403) {
       const detail = resp.headers.get('x-error-message') || `HTTP ${resp.status}`;
+      /** @type {import('../../../types/animer.d.ts').HttpError} */
       const err = new Error(`弹弹play 鉴权失败 (${detail})`);
       err.code = 'AUTH_FAILED';
       throw err;
