@@ -1,6 +1,29 @@
-# Animer
+<p align="center">
+  <img src="public/img/app-icon.png" width="96" height="96" alt="Animer App Icon" />
+</p>
 
-轻量、干净、贴合 macOS（Apple Silicon）桌面审美的本地看番软件。将**番剧元数据**、**插件化动漫源**、**本地防盗链流媒体代理**、**弹幕**与**外置播放器联动**完全解耦，零 `npm install` 依赖即可秒级启动。
+<h1 align="center">Animer</h1>
+
+<p align="center">
+  轻量、干净、贴合 macOS（Apple Silicon / Intel）桌面审美的本地看番软件<br />
+  <strong>零运行时依赖 · 零前端打包 · Bangumi 元数据 · 插件化动漫源 · 本地防盗链代理 · 多引擎弹幕 · WebGL 超分 · IINA/mpv 双向进度同步</strong>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/schedule.png" alt="Animer 今日放送界面" width="100%" />
+</p>
+
+> 将**番剧元数据**、**插件化动漫源**、**本地防盗链流媒体代理**、**多引擎弹幕**、**WebGL GPU 超分 / Web Audio DSP** 与**外置播放器双向进度回传**完全解耦，零 `npm install` 依赖即可秒级启动。
+
+## 界面预览
+
+| 番剧详情页（氛围头图 · 官方分集 · 智能选源） | 内置影院播放器（实时弹幕 · 高能进度条 · 超分/音质/截图） |
+| :---: | :---: |
+| ![番剧详情页](docs/screenshots/detail.png) | ![内置影院播放器](docs/screenshots/player.png) |
+
+| 搜索发现（季度新番筛选与题材标签） | macOS 风格分类设置中心（实时检索与自动保存） |
+| :---: | :---: |
+| ![搜索发现](docs/screenshots/discover.png) | ![macOS 风格分类设置中心](docs/screenshots/settings.png) |
 
 ## 核心特性
 
